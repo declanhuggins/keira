@@ -31,7 +31,7 @@ GitHub runs the checks with read-only permissions. A separate job in the `distri
 
 ## Website handoff
 
-Maintain [keiraengine.com](https://keiraengine.com/) in the separate [keira-website repository](https://github.com/declanhuggins/keira-website). Cloudflare Workers Builds reads public GitHub release metadata at build time. This check needs no GitHub token and makes no requests from a visitor’s browser.
+Maintain [keiraengine.com](https://keiraengine.com/) in the separate [keiraengine-com repository](https://github.com/declanhuggins/keiraengine-com). Cloudflare Workers Builds reads public GitHub release metadata at build time. This check needs no GitHub token and makes no requests from a visitor’s browser.
 
 1. **Before opening the repository**, review the history, notices, bundled licenses and [media permissions](WEBSITE_SCENE_PREVIEWS.md). Confirm the issue chooser, main branch rules, version tag protections and distribution environment. Check that the production site serves `/guide/`, `/support/`, `/compatibility/`, `/privacy/` and the `/help` redirect. Verify that the [app links](IDENTITY.md) reach those pages and [Updates](https://app.keiraengine.com/updates) reaches the installation section. A private preview alone cannot validate these destinations.
 2. **When the native repository becomes public**, enable private vulnerability reporting in GitHub and test [the reporting path](../SECURITY.md) as a visitor. In the website checkout, run `npm run release:sync` and `npm run check:source`. Review the change to `app/release.json` in a website pull request. Verify the GitHub link, three issue forms and security policy. The installation guide stays in place until a stable build ships.

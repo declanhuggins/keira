@@ -143,7 +143,7 @@ publication and visibility changes under maintainer control. Preserve signing,
 branch protections and review history. Never copy Workshop recordings or the
 separate product site into the native Git history.
 
-For website changes, use the separate [keira-website](https://github.com/declanhuggins/keira-website)
+For website changes, use the separate [keiraengine-com](https://github.com/declanhuggins/keiraengine-com)
 checkout. Older checkouts of this native repository may still contain ignored
 Next.js files. Keep site changes in the website repository and follow the
 [Cloudflare release handoff](docs/MAC_RELEASES.md#website-handoff).
