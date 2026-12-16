@@ -1,6 +1,6 @@
 # Contributing to Keira
 
-If a wallpaper renders incorrectly, the [wallpaper report](https://github.com/declanhuggins/Keira/issues/new?template=wallpaper.yml) is the best place to start. Include the Workshop ID and the smallest visible difference. Search [existing issues](https://github.com/declanhuggins/Keira/issues) first. Please follow the [security policy](SECURITY.md) for confidential reports.
+If a wallpaper renders incorrectly, the [wallpaper report](https://github.com/declanhuggins/keira/issues/new?template=wallpaper.yml) is the best place to start. Include the Workshop ID and the smallest visible difference. Search [existing issues](https://github.com/declanhuggins/keira/issues) first. Please follow the [security policy](SECURITY.md) for confidential reports.
 
 ## Working on a change
 

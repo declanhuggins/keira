@@ -17,7 +17,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   checks:
-    if: github.ref == 'refs/heads/main' && github.repository == 'declanhuggins/Keira'
+    if: github.ref == 'refs/heads/main' && github.repository == 'declanhuggins/keira'
     uses: ./.github/workflows/check.yml
 
   draft:

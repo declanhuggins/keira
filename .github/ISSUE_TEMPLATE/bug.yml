@@ -5,9 +5,9 @@ body:
   - type: markdown
     attributes:
       value: |
-        If only one wallpaper is affected, use the [wallpaper compatibility form](https://github.com/declanhuggins/Keira/issues/new?template=wallpaper.yml).
+        If only one wallpaper is affected, use the [wallpaper compatibility form](https://github.com/declanhuggins/keira/issues/new?template=wallpaper.yml).
 
-        **Treat every report as public.** Keep wallpaper files private. Remove personal paths, Steam credentials, pairing codes, QR codes and tokens from anything you share. [Report security vulnerabilities privately](https://github.com/declanhuggins/Keira/blob/main/SECURITY.md).
+        **Treat every report as public.** Keep wallpaper files private. Remove personal paths, Steam credentials, pairing codes, QR codes and tokens from anything you share. [Report security vulnerabilities privately](https://github.com/declanhuggins/keira/blob/main/SECURITY.md).
   - type: textarea
     id: behavior
     attributes:

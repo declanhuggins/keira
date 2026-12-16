@@ -5,8 +5,8 @@ body:
   - type: markdown
     attributes:
       value: |
-        [Search existing requests](https://github.com/declanhuggins/Keira/issues?q=is%3Aissue+label%3Aenhancement) to see if someone has suggested this already.
-        Keep personal information and wallpaper files out of public issues. [Report security vulnerabilities privately](https://github.com/declanhuggins/Keira/blob/main/SECURITY.md).
+        [Search existing requests](https://github.com/declanhuggins/keira/issues?q=is%3Aissue+label%3Aenhancement) to see if someone has suggested this already.
+        Keep personal information and wallpaper files out of public issues. [Report security vulnerabilities privately](https://github.com/declanhuggins/keira/blob/main/SECURITY.md).
   - type: textarea
     id: goal
     attributes:

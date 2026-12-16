@@ -10,7 +10,7 @@ Play supported Wallpaper Engine projects, build collections and choose what play
 
 <p align="center">
   <a href="https://keiraengine.com/">Website</a> ·
-  <a href="https://github.com/declanhuggins/Keira/releases">Releases</a> ·
+  <a href="https://github.com/declanhuggins/keira/releases">Releases</a> ·
   <a href="docs/MAC_GUIDE.md">Mac guide</a> ·
   <a href="docs/COMPATIBILITY.md">Compatibility</a> ·
   <a href="#support">Support</a>
@@ -20,7 +20,7 @@ Play supported Wallpaper Engine projects, build collections and choose what play
 
 **Apple silicon · macOS 14 or later**
 
-Check [GitHub Releases](https://github.com/declanhuggins/Keira/releases) for a signed and notarized Mac build. If the list is empty, a public build hasn’t shipped yet.
+Check [GitHub Releases](https://github.com/declanhuggins/keira/releases) for a signed and notarized Mac build. If the list is empty, a public build hasn’t shipped yet.
 
 To install a release, download the file ending in `-macOS-arm64.zip`. Open the ZIP and drag **Keira.app** into **Applications**. The source archives are for developers.
 
@@ -40,13 +40,13 @@ See [supported formats](docs/COMPATIBILITY.md) before importing a project. Keira
 
 If a wallpaper is missing, check [Steam downloads](docs/STEAM_DOWNLOADS.md). If playback stops, check the [menu bar and playback rules](docs/MAC_GUIDE.md#menu-bar) before filing a report.
 
-[Search existing issues](https://github.com/declanhuggins/Keira/issues) by symptom or Workshop ID. If you can reproduce the problem, choose the form that fits.
+[Search existing issues](https://github.com/declanhuggins/keira/issues) by symptom or Workshop ID. If you can reproduce the problem, choose the form that fits.
 
 | What happened? | Where to go |
 | --- | --- |
-| One wallpaper looks wrong or fails to load | [Report a wallpaper](https://github.com/declanhuggins/Keira/issues/new?template=wallpaper.yml) |
-| Something in Keira or the companion stopped working | [Report a bug](https://github.com/declanhuggins/Keira/issues/new?template=bug.yml) |
-| You have a suggestion | [Request a feature](https://github.com/declanhuggins/Keira/issues/new?template=feature.yml) |
+| One wallpaper looks wrong or fails to load | [Report a wallpaper](https://github.com/declanhuggins/keira/issues/new?template=wallpaper.yml) |
+| Something in Keira or the companion stopped working | [Report a bug](https://github.com/declanhuggins/keira/issues/new?template=bug.yml) |
+| You have a suggestion | [Request a feature](https://github.com/declanhuggins/keira/issues/new?template=feature.yml) |
 | You found a security or privacy vulnerability | [Report it privately](SECURITY.md) |
 
 Please share a public Workshop link instead of uploading wallpaper files. Remove account details, local paths, pairing codes and tokens from diagnostics.

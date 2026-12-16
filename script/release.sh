@@ -65,7 +65,7 @@ spctl --assess --type execute --verbose=4 "$unpacked/Keira.app"
 if [[ "$with_updates" == 1 ]]; then
   sparkle="$(./script/prepare_sparkle.sh)"
   printf '%s\n' "$key" | "$sparkle/bin/generate_appcast" --ed-key-file - --maximum-deltas 0 \
-    --download-url-prefix "https://github.com/declanhuggins/Keira/releases/download/v$version/" "$out"
+    --download-url-prefix "https://github.com/declanhuggins/keira/releases/download/v$version/" "$out"
   printf '%s\n' "$key" | "$sparkle/bin/sign_update" --verify --ed-key-file - "$out/appcast.xml"
   unset key
   grep -q 'sparkle:edSignature=' "$out/appcast.xml"
