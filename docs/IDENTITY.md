@@ -7,8 +7,23 @@ provider and extension use `KeiraWallpaperProvider` and `KeiraWallpaperExtension
 Keep the Swift module, icon asset and signed identifiers stable. The installer
 normalizes Library folder casing on case-insensitive volumes. Existing data on
 case-sensitive volumes stays in its original directory. The primary domain is
-[keiraengine.com](https://keiraengine.com), with
-[getkeira.app](https://getkeira.app) as the alternate domain.
+[keiraengine.com](https://keiraengine.com). The app opens stable links on
+[app.keiraengine.com](https://app.keiraengine.com/) for [updates](https://app.keiraengine.com/updates),
+[help](https://app.keiraengine.com/help), [support](https://app.keiraengine.com/support)
+and [privacy](https://app.keiraengine.com/privacy). Keep these paths working for
+older installations when the website changes.
+
+The [app link Worker](../script/app-links/links.mjs) only accepts known paths.
+It checks the production website for the support and privacy pages and the
+installation section of the Mac guide. Until those are available it serves
+short local pages. It has no access to private releases, the preview or any
+paired device. The website controls when a download appears.
+
+Test changes with `node --test script/Tests/app-links.test.mjs`. To preview the
+bundle use `npx wrangler deploy --dry-run --config script/app-links/wrangler.json`.
+For an authorized rollout use the same command without `--dry-run`, then check
+each link above. This Worker has its own custom domain and deploys independently
+of the website.
 
 ## Canonical identities
 

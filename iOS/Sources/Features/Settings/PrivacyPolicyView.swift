@@ -44,8 +44,8 @@ struct PrivacyPolicyView: View {
                 Text("Effective August 14, 2026")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Link("View policy online", destination: URL(string: "https://keiraengine.com/privacy")!)
-                Link("Privacy questions", destination: URL(string: "https://keiraengine.com/support")!)
+                Link("View policy online", destination: URL(string: "https://app.keiraengine.com/privacy")!)
+                Link("Privacy questions", destination: URL(string: "https://app.keiraengine.com/support")!)
             }
         }
         .navigationTitle("Privacy")

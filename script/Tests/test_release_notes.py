@@ -28,4 +28,5 @@ class MacReleaseTests(unittest.TestCase):
             self.assertIn("Keira-1.2.3-macOS-arm64.zip", body)
             self.assertIn("Keira-1.2.3-source.tar.gz", body)
             self.assertIn("SHA256SUMS", body)
+            self.assertIn("https://app.keiraengine.com/support/", body)
             self.assertEqual("supports signed automatic updates" in body, updates)

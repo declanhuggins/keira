@@ -126,7 +126,7 @@ struct SettingsView: View {
                 NavigationLink("Privacy Details") {
                     PrivacyPolicyView()
                 }
-                Link("Privacy Policy Online", destination: URL(string: "https://keiraengine.com/privacy")!)
+                Link("Privacy Policy Online", destination: URL(string: "https://app.keiraengine.com/privacy")!)
                 Text("Independent software. Not affiliated with Wallpaper Engine, Valve, Steam, or Apple.")
                     .font(.caption)
                     .foregroundStyle(.secondary)

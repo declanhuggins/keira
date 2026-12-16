@@ -34,7 +34,7 @@ def notes(version, updates):
 
 Download **Keira-{version}-macOS-arm64.zip** from Assets. Open the ZIP, drag **Keira.app** into Applications and open it there. This build is signed with Developer ID and notarized by Apple. {update}
 
-[Mac guide](https://keiraengine.com/guide/) · [Wallpaper compatibility](https://keiraengine.com/compatibility/) · [Support](https://keiraengine.com/support/)
+[Mac guide](https://keiraengine.com/guide/) · [Wallpaper compatibility](https://keiraengine.com/compatibility/) · [Support](https://app.keiraengine.com/support/)
 
 For a source build, use `Keira-{version}-source.tar.gz`. The `SHA256SUMS` file lists checksums for the distribution files. The separate experimental Lock Screen extension is excluded from the app.
 

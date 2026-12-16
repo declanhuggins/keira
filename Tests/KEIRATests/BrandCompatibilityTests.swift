@@ -9,11 +9,10 @@ final class KEIRAIdentityTests: XCTestCase {
             "Keira Engine for Interactive Rendering & Animation"
         )
         XCTAssertEqual(KEIRABrand.websiteURL.absoluteString, "https://keiraengine.com")
-        XCTAssertEqual(KEIRABrand.secondaryWebsiteURL.absoluteString, "https://getkeira.app")
-        XCTAssertEqual(KEIRABrand.updatesURL, KEIRABrand.secondaryWebsiteURL)
-        XCTAssertEqual(KEIRABrand.supportURL.absoluteString, "https://keiraengine.com/support")
-        XCTAssertEqual(KEIRABrand.privacyURL.absoluteString, "https://keiraengine.com/privacy")
-        XCTAssertEqual(KEIRABrand.helpURL.absoluteString, "https://keiraengine.com/help")
+        XCTAssertEqual(KEIRABrand.updatesURL.absoluteString, "https://app.keiraengine.com/updates")
+        XCTAssertEqual(KEIRABrand.supportURL.absoluteString, "https://app.keiraengine.com/support")
+        XCTAssertEqual(KEIRABrand.privacyURL.absoluteString, "https://app.keiraengine.com/privacy")
+        XCTAssertEqual(KEIRABrand.helpURL.absoluteString, "https://app.keiraengine.com/help")
     }
 
     func testPackagedNamesAndSharedIconMatchTheBrand() throws {
