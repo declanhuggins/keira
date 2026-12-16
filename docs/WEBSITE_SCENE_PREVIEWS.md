@@ -1,6 +1,6 @@
 # Homepage Scene previews
 
-## Paired recordings for private review
+## Paired recordings on keiraengine.com
 
 The homepage features five Steam Workshop Scene projects. Each title links to the original Workshop project. The information dialog links the underlying illustration or photograph. The companion crop example also uses the Mt. Fuji recording.
 
@@ -94,9 +94,9 @@ separately. Do not interpret the bar as a percentage of engine features.
 
 ### Mac feature screenshots
 
-The December 16 captures under `public/media/action/` are native Keira windows. The collection editor shows a temporary Daydreams collection with five thumbnails from Favorites. The Displays pane uses the Mac’s built-in screen with a sample Landscapes assignment and two temporary profiles. Both use isolated preferences. The Discover window shows Seyul’s Steam Workshop page in the running app, with Fujiyoshida selected. Only the three window captures are included, with the desktop backgrounds applied separately in CSS.
+The December 16 captures under `public/media/action/` are native Keira windows. The collection editor shows a temporary Daydreams collection with five thumbnails from Favorites. The Displays pane uses the Mac’s built-in screen with a sample Landscapes assignment and two temporary profiles. Both use isolated preferences. The Discover window shows Seyul’s Steam Workshop page in the running app, with Fujiyoshida selected. These three captures show only the app windows. CSS adds the desktop backgrounds. The other six images show the library, compact view and settings at two sizes.
 
-These recordings came from a private renderer review. Verify permission for promotional use before publishing. No source packages are included in the site. The [private comparison workflow](SCENE_AB_TESTING.md) remains separate from the website export.
+On December 16, 2026, the maintainer approved the five credited comparisons and nine app screenshots for [keiraengine.com](https://keiraengine.com/). Keep the credits with the recordings and review replacement media before publishing it. The site does not distribute Workshop source packages. The [private comparison workflow](SCENE_AB_TESTING.md) remains separate from the website export.
 
 ## Earlier Wallpaper Engine examples
 
