@@ -1,0 +1,14 @@
+changelog:
+  categories:
+    - title: Wallpaper compatibility
+      labels: [compatibility, renderer]
+    - title: New features
+      labels: [enhancement]
+    - title: Fixes
+      labels: [bug]
+    - title: iPhone, iPad and desktop bridge
+      labels: [companion]
+    - title: Documentation and website
+      labels: [documentation, website]
+    - title: Other changes
+      labels: ["*"]

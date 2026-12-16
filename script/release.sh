@@ -12,7 +12,7 @@ if [[ "${2:-}" == --print-build ]]; then echo "$build"; exit 0; fi
   { echo 'Requires Apple silicon and a Developer ID Application identity.' >&2; exit 1; }
 [[ -z "$(git status --porcelain --untracked-files=normal)" ]] || { echo 'Use a clean checkout.' >&2; exit 1; }
 : "${NOTARY_KEY_FILE:?}" "${NOTARY_KEY_ID:?}" "${NOTARY_ISSUER_ID:?}"
-export KEIRA_RENDERER=mit
+export KEIRA_RENDERER=mit KEIRA_SCENE_FONTS=freetype
 with_updates="${KEIRA_WITH_SPARKLE:-0}"
 case "$with_updates" in
   1)
@@ -27,12 +27,16 @@ export KEIRA_RELEASE_VERSION="$version" KEIRA_RELEASE_BUILD="$build"
 out="$PWD/dist/release-$version"
 mkdir -p dist
 mkdir "$out"
-python3 script/source_archive.py --prefix "Keira-$version" --output "$out/Keira-$version-source.tar.gz"
+python3 script/source_archive.py
 ./script/build_and_run.sh --release --staged --build-only
 app="$PWD/dist/Keira.app"
 [[ ! -e "$app" ]] || { echo 'Use a fresh distribution directory.' >&2; exit 1; }
 mv dist/Keira-staged.app "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
+[[ "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" == "$version" ]]
+[[ "$(plutil -extract CFBundleVersion raw "$app/Contents/Info.plist")" == "$build" ]]
+[[ "$(lipo -archs "$app/Contents/MacOS/Keira")" == "arm64" ]]
+[[ -s "$app/Contents/Helpers/KEIRASceneRenderer.app/Contents/Resources/Licenses/FreeType-LICENSE.txt" ]]
 codesign -dv --verbose=4 "$app" 2>&1 | grep -Fx "Authority=$KEIRA_SIGNING_IDENTITY"
 if codesign -d --entitlements :- "$app" 2>/dev/null | grep -q 'get-task-allow'; then exit 1; fi
 ./script/Tests/BundledSceneRendererTests.sh "$app" mit
@@ -52,16 +56,23 @@ xcrun stapler staple "$app"
 xcrun stapler validate "$app"
 spctl --assess --type execute --verbose=4 "$app"
 ditto -c -k --sequesterRsrc --keepParent "$app" "$archive"
+# Verify the bytes a user will extract after stapling.
+unpacked=$(mktemp -d "$PWD/dist/verification.XXXXXXXX")
+ditto -x -k "$archive" "$unpacked"
+codesign --verify --deep --strict "$unpacked/Keira.app"
+xcrun stapler validate "$unpacked/Keira.app"
+spctl --assess --type execute --verbose=4 "$unpacked/Keira.app"
 if [[ "$with_updates" == 1 ]]; then
   sparkle="$(./script/prepare_sparkle.sh)"
   printf '%s\n' "$key" | "$sparkle/bin/generate_appcast" --ed-key-file - --maximum-deltas 0 \
-    --download-url-prefix "https://github.com/declanhuggins/keira/releases/download/v$version/" "$out"
-  printf '%s\n' "$key" | "$sparkle/bin/sign_update" --verify -f - "$out/appcast.xml"
+    --download-url-prefix "https://github.com/declanhuggins/Keira/releases/download/v$version/" "$out"
+  printf '%s\n' "$key" | "$sparkle/bin/sign_update" --verify --ed-key-file - "$out/appcast.xml"
   unset key
   grep -q 'sparkle:edSignature=' "$out/appcast.xml"
   grep -Fq "v$version/$(basename "$archive")" "$out/appcast.xml"
 fi
 (
+  python3 script/source_archive.py --prefix "Keira-$version" --output "$out/Keira-$version-source.tar.gz"
   cd "$out"
   files=(*.zip *.tar.gz)
   if [[ "$with_updates" == 1 ]]; then files+=(appcast.xml); fi
