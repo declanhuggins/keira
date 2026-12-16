@@ -20,7 +20,9 @@ Play supported Wallpaper Engine projects, build collections and choose what play
 
 **Apple silicon · macOS 14 or later**
 
-Keira is in development. The first signed and notarized Mac app will appear on [GitHub Releases](https://github.com/declanhuggins/Keira/releases). There’s no public download yet.
+Check [GitHub Releases](https://github.com/declanhuggins/Keira/releases) for a signed and notarized Mac build. If the list is empty, a public build hasn’t shipped yet.
+
+To install a release, download the file ending in `-macOS-arm64.zip`. Open the ZIP and drag **Keira.app** into **Applications**. The source archives are for developers.
 
 You can use personal videos, photos and Apple Aerials without Steam. Downloading Wallpaper Engine projects from the Workshop requires a Steam account that owns Wallpaper Engine.
 
