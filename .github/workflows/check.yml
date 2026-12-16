@@ -1,0 +1,40 @@
+name: Checks
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: read
+concurrency:
+  group: checks-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  source:
+    name: Source and release checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ./script/Tests/ReleaseTests.sh
+      - run: python3 -m unittest script/Tests/test_compare_workshop_scenes.py script/Tests/test_recorded_renderer_reference.py
+      - run: npm test --prefix Companion
+
+  mac:
+    name: Mac, renderer and iOS
+    runs-on: xcode-27
+    timeout-minutes: 65
+    env:
+      KEIRA_RENDERER: mit
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: xcodebuild -version && ./script/codex_setup.sh
+      - run: python3 -m unittest script/Tests/test_weekend_benchmark.py script/Tests/test_profile_desktop_playback.py
+      - name: Test native components and build the signed bundles
+        run: ./script/codex_check.sh --full

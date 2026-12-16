@@ -43,7 +43,18 @@ if [[ "$mode" == "full" ]]; then
   ./NativeWallpaperExtension/script/test_video_renderer.sh
 
   printf '%s\n' '==> Running Scene renderer tests'
-  ./script/build_scene_renderer.sh test --configuration Debug
+  # Hosted macOS VMs can lack a Metal device. Keep compilation and all
+  # hardware-independent tests on those runners. Local full checks stay strict.
+  metal=available
+  if [[ "${GITHUB_ACTIONS:-}" == true && "${KEIRA_RENDERER:-}" == mit ]]; then
+    metal=$(swift -e 'import Metal; print(MTLCreateSystemDefaultDevice() == nil ? "absent" : "available")')
+  fi
+  if [[ "$metal" == absent ]]; then
+    echo "::warning::No Metal device on this runner. Verify GPU playback and export on a physical Mac before release."
+    swift test --package-path KeiraRenderer
+  else
+    ./script/build_scene_renderer.sh test --configuration Debug
+  fi
   source ./script/renderer_selection.sh
   select_keira_renderer "$repository_root"
   if [[ "$RENDERER_MODE" == compatibility ]]; then
