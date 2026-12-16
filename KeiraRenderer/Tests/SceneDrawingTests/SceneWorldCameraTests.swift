@@ -54,6 +54,7 @@ final class SceneWorldCameraTests: XCTestCase {
     }
 
     func testPerspectiveDepthClippingAndOcclusionDoNotDependOnDrawOrder() throws {
+        try requireMeshOutput()
         let red = sheet("1 0 0", at: "0 0 2", scale: 0.25)
         let blue = sheet("0 0 1", at: "0 0 0")
         for order in [[red, blue], [blue, red]] {
@@ -67,6 +68,7 @@ final class SceneWorldCameraTests: XCTestCase {
     }
 
     func testOffAxisCameraAndPointLightShareWorldUnitsAtDifferentResolutions() throws {
+        try requireMeshOutput()
         var surface = sheet("1 1 1", at: "0 1 -1", scale: 0.5)
         surface["angles"] = "0 1.57079633 0"
         surface["lighting"] = true
@@ -85,6 +87,7 @@ final class SceneWorldCameraTests: XCTestCase {
     }
 
     func testShotInterpolationCutLoopAndSeeking() throws {
+        try requireMeshOutput()
         let shots: [Object] = [["duration": 2, "transforms": [key(0, 0), key(2, 2)]],
                                ["duration": 2, "transforms": [key(-1, 0), key(-2, 2)]]]
         try write(["paths": shots], file: "shots.json")
@@ -97,6 +100,7 @@ final class SceneWorldCameraTests: XCTestCase {
     }
 
     func testExplicitOrthographicCanvasIgnoresEditorCamera() throws {
+        try requireMeshOutput()
         let composition = try scene([sheet("0 0 1", at: "40 40 0", scale: 4)],
                                     camera: ["eye": "0 0 0"], general: ["orthogonalprojection": ["width": 80, "height": 80]])
         XCTAssertEqual(composition.canvasSize, CGSize(width: 80, height: 80))

@@ -92,10 +92,16 @@ provider_team="$(signature_value TeamIdentifier "$PROVIDER_HOST")"
 [[ "$(signature_value TeamIdentifier "$EXTENSION_BUNDLE")" == "$provider_team" ]] ||
   fail "extension TeamIdentifier differs from Keira"
 
-if signature_details "$APP_BUNDLE" | /usr/bin/grep -q 'flags=.*runtime'; then
-  signature_details "$PROVIDER_HOST" | /usr/bin/grep -q 'flags=.*runtime' ||
+has_hardened_runtime() {
+  # Drain codesign completely. With pipefail, grep -q can turn an early
+  # match into a failure when codesign is still writing the remaining fields.
+  signature_details "$1" | /usr/bin/grep 'flags=.*runtime' >/dev/null
+}
+
+if has_hardened_runtime "$APP_BUNDLE"; then
+  has_hardened_runtime "$PROVIDER_HOST" ||
     fail "release provider host is missing hardened runtime"
-  signature_details "$EXTENSION_BUNDLE" | /usr/bin/grep -q 'flags=.*runtime' ||
+  has_hardened_runtime "$EXTENSION_BUNDLE" ||
     fail "release extension is missing hardened runtime"
 fi
 

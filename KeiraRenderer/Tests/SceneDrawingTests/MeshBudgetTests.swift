@@ -32,6 +32,7 @@ final class MeshBudgetTests: XCTestCase {
     }
 
     func testEffectCheckpointStaysOutsideMeshesWhenSeparatorVanishes() throws {
+        try requireMeshOutput()
         let tint: Object = ["file": "effects/tint/effect.json",
                             "passes": [["constantshadervalues": ["color": "1 1 1"]]]]
         let flat: Object = ["image": "base.png", "effects": [tint]]
@@ -48,6 +49,7 @@ final class MeshBudgetTests: XCTestCase {
     }
 
     func testHiddenVariantsAndSeparatorsDoNotConsumeMeshBatches() throws {
+        try requireMeshOutput()
         var objects: [Object] = []
         for i in 0..<10 {
             if i > 0 {
@@ -69,6 +71,7 @@ final class MeshBudgetTests: XCTestCase {
     }
 
     func testCoplanarBatchKeepsPaintOrderAndNeverMergesDifferentDepths() throws {
+        try requireMeshOutput()
         let green: Object = ["image": "base.png", "lighting": true, "color": "0 1 0"]
         let barrier: Object = ["image": "base.png", "blending": "screen"]
         var objects: [Object] = [green]
@@ -109,7 +112,7 @@ final class MeshBudgetTests: XCTestCase {
     }
 
     func testStackOfLargeProjectedTexturesCompactsButRetainsMapSamplingAndOrder() throws {
-        guard MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("Metal unavailable") }
+        try requireMeshOutput()
         let plane = try SceneMesh.plane(size: size, anchor: .zero)
         let pass = try MeshPass(meshes: [plane])
         let large = CGRect(x: 0, y: 0, width: 4096, height: 2160)

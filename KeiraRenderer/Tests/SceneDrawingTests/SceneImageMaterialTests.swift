@@ -60,6 +60,7 @@ final class SceneImageMaterialTests: XCTestCase {
     }
 
     func testGenericImage4EmissiveColorMaskAndTimeline() throws {
+        try requireMeshOutput()
         let timeline: Object = ["mode": "single", "fps": 1, "keyframes": [
             ["frame": 0, "value": 0], ["frame": 1, "value": 1]]]
         let parameters: Object = ["emissiveColor": "1 0 0", "emissiveBrightness": ["animation": timeline, "value": 0]]
@@ -75,6 +76,7 @@ final class SceneImageMaterialTests: XCTestCase {
     }
 
     func testGenericImage2ReflectionMaskAndQualitySwitch() throws {
+        try requireMeshOutput()
         func load(_ map: String, enabled: Bool = true) throws -> SceneComposition {
             try scene("genericimage2", maps: ["red.png", NSNull(), map],
                       flags: ["LIGHTING": 0, "REFLECTION": 1, "VERSION": 2],
@@ -88,6 +90,7 @@ final class SceneImageMaterialTests: XCTestCase {
     }
 
     func testGenericImage3SpecularTintAndNormalMap() throws {
+        try requireMeshOutput()
         let light: Object = ["light": "directional", "intensity": 16]
         func load(_ maps: [Any]) throws -> SceneComposition {
             try scene("genericimage3", maps: maps, flags: ["LIGHTING": 1],

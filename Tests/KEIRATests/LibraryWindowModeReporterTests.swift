@@ -230,8 +230,11 @@ final class LibraryWindowModeReporterTests: XCTestCase {
       isSidebarPresented: true,
       isInspectorPresented: false
     )
+    // Center the expanded footprint so screen-edge clamping cannot move the fixed edge.
+    let visible = try XCTUnwrap(NSScreen.main?.visibleFrame)
+    let x = (visible.midX + revealedMinimumWidth / 2).rounded() - 216
     let window = NSWindow(
-      contentRect: NSRect(x: 700, y: 180, width: 216, height: 620),
+      contentRect: NSRect(x: x, y: visible.minY + 20, width: 216, height: 620),
       styleMask: [.titled, .resizable],
       backing: .buffered,
       defer: false
@@ -279,8 +282,11 @@ final class LibraryWindowModeReporterTests: XCTestCase {
       isSidebarPresented: false,
       isInspectorPresented: true
     )
+    // Center the expanded footprint so screen-edge clamping cannot move the fixed edge.
+    let visible = try XCTUnwrap(NSScreen.main?.visibleFrame)
+    let x = (visible.midX - revealedMinimumWidth / 2).rounded()
     let window = NSWindow(
-      contentRect: NSRect(x: 700, y: 180, width: 216, height: 620),
+      contentRect: NSRect(x: x, y: visible.minY + 20, width: 216, height: 620),
       styleMask: [.titled, .resizable],
       backing: .buffered,
       defer: false
