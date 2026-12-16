@@ -328,13 +328,25 @@ final class WallpaperEditorTests: XCTestCase {
               return Array.from(c.getContext('2d').getImageData(c.width/2,c.height/2,1,1).data);
             })()
             """
-            let pixel = try await view.evaluateJavaScript(sample)
-            let green = try XCTUnwrap(pixel as? [Int])
+            @MainActor func centerPixel(when matches: ([Int]) -> Bool) async throws -> [Int] {
+                let end = clock.now.advanced(by: .seconds(8))
+                var pixel: [Int]
+                repeat {
+                    let result = try await view.evaluateJavaScript(sample)
+                    pixel = try XCTUnwrap(result as? [Int])
+                    guard pixel.count == 4 else { throw CocoaError(.coderReadCorrupt) }
+                    if matches(pixel) { return pixel }
+                    await Task.yield()
+                } while clock.now < end
+                return pixel
+            }
+            let green = try await centerPixel { $0[1] > $0[0] }
             XCTAssertGreaterThan(green[1], green[0], "A lit green triangle covers the red shader")
             let id = try XCTUnwrap(wallpaper.properties.first { $0.id.hasPrefix("layer") }?.id)
-            _ = try await view.evaluateJavaScript("window.wallpaperPropertyListener.applyUserProperties({\(id):{value:false}})")
-            let background = try await view.evaluateJavaScript(sample)
-            XCTAssertEqual(background as? [Int], [255,0,0,255])
+            // Keep the host's state in sync even if didFinish is still delivering defaults.
+            renderer.applyUserProperties([id: .bool(false)])
+            let background = try await centerPixel { $0 == [255, 0, 0, 255] }
+            XCTAssertEqual(background, [255, 0, 0, 255])
         }
     }
 }
