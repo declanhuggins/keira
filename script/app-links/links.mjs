@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+/* global AbortSignal, Headers, Response, URL, fetch */
 const site = "https://keiraengine.com";
 const pages = new Map([
   ["/", "/"],
@@ -49,11 +50,12 @@ function page(wordmark, content, title) {
 @media(prefers-color-scheme:dark){:root{background:#10141d;--ink:#eef2fc;--link:#99baff;--rule:#343d50}}
 body{font:1.08rem/1.6 system-ui,sans-serif;max-width:39rem;margin:0 auto;padding:clamp(1.25rem,6vw,5rem) 1.4rem}
 svg{display:block;width:6rem;height:auto}svg [fill]{fill:var(--ink)}
-h1{font-size:clamp(2rem,6vw,3.15rem);letter-spacing:-.045em;margin:1.2em 0 .4em;line-height:1.1}
+h1{font-size:clamp(2rem,6vw,3.15rem);letter-spacing:-.035em;margin:1.2em 0 .4em;line-height:1.1}
 h2{font-size:1.24rem;letter-spacing:-.02em;line-height:1.25;margin:1.65em 0 .35em}
 p{margin:.5em 0 1em}a{color:var(--link);text-underline-offset:.2em}
 nav{margin-top:2.5rem;border-top:1px solid var(--rule);padding-top:1rem;display:flex;flex-wrap:wrap;gap:.5rem 1.5rem;font-size:.95rem}
 nav a{padding:.5rem 0}
+@media(max-width:26rem){nav{display:grid;grid-template-columns:1fr 1fr;gap:.25rem 1rem}nav a{padding:.7rem 0}}
 </style></head><body>
 <header><a href="${site}/" aria-label="Keira homepage">${wordmark}</a></header>
 <main>${content}</main>
@@ -87,7 +89,7 @@ export async function respond(request, wordmark, get = fetch) {
 
   if (fallback) {
     let ready = false;
-    let unavailable = false;
+    let unavailable;
     try {
       const response = await get(site + target.split("#")[0], {
         method: installation ? "GET" : "HEAD",

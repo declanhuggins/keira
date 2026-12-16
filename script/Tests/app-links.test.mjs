@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+/* global Request, Response */
 import assert from "node:assert/strict";
 import test from "node:test";
 import { respond } from "../app-links/links.mjs";
