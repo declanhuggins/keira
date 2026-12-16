@@ -7,7 +7,7 @@ body:
       value: |
         Use one report per wallpaper so others can find it by Workshop ID. **Treat every report as public.** Keep project files, artwork and full logs private.
 
-        If you suspect a security vulnerability, [report it privately](https://github.com/declanhuggins/Keira/blob/main/SECURITY.md).
+        If you suspect a security vulnerability, [report it privately](https://github.com/declanhuggins/keira/blob/main/SECURITY.md).
   - type: input
     id: wallpaper
     attributes:

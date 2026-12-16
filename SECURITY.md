@@ -4,7 +4,7 @@ Please keep suspected vulnerabilities out of public issues, pull requests and lo
 
 ## Report privately
 
-Use **Security → Report a vulnerability** on the [Keira security page](https://github.com/declanhuggins/Keira/security) when private reporting is available. While the repository is private, contact the maintainer directly through the private channel used to invite you. If the reporting option is unavailable, arrange a private channel with [the maintainer](https://github.com/declanhuggins) before sending details.
+Use **Security → Report a vulnerability** on the [Keira security page](https://github.com/declanhuggins/keira/security) when private reporting is available. While the repository is private, contact the maintainer directly through the private channel used to invite you. If the reporting option is unavailable, arrange a private channel with [the maintainer](https://github.com/declanhuggins) before sending details.
 
 Include the Keira version or commit, operating system, affected component, observed impact and minimal steps to reproduce. Prefer a synthetic example. Omit private files, credentials, pairing codes, personal paths and third-party assets. If a credential was disclosed, revoke it with its provider.
 
