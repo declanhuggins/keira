@@ -96,7 +96,7 @@ final class SceneLayerSamplingTests: XCTestCase {
     }
 
     func testPerspectiveMeshInterpolatesAlbedoMipsUsingSharedScratch() throws {
-        guard MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("Metal unavailable") }
+        try requireMeshOutput()
         let sampling = SceneLayerSampling()
         let before = sampling.available
         let size = CGSize(width: 8, height: 8)

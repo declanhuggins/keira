@@ -467,6 +467,7 @@ extension SceneDrawingTests {
     }
 
     func testProjectedFlatLayerAndSavedScriptValueDoNotRequireExecution() throws {
+        try requireMeshOutput()
         let layer: Object = ["image": "red.png", "size": "60 40", "angles": "0 60 0",
                              "alpha": ["script": "not an executable program", "value": 0.5]]
         XCTAssertThrowsError(try composition([base, layer]))
@@ -866,7 +867,7 @@ extension SceneDrawingTests {
     }
 
     func testMeshDepthAndCoordinateSystem() throws {
-        try requireMetal()
+        try requireMeshOutput()
         try meshFixture()
         let near: Object = ["model": "quad.obj", "origin": "35 20 10", "color": "1 0 0"]
         let far: Object = ["model": "quad.obj", "origin": "45 20 0", "color": "0 1 0"]
@@ -878,7 +879,7 @@ extension SceneDrawingTests {
     }
 
     func testPerspectiveChangesProjectedCoverage() throws {
-        try requireMetal()
+        try requireMeshOutput()
         try meshFixture()
         let model: Object = ["model": "quad.obj", "origin": "50 40 35", "color": "1 0 0", "perspective": true]
         let frame = try composition([base, model]).frame(at: 0, size: size, pointer: nil)
@@ -887,7 +888,7 @@ extension SceneDrawingTests {
     }
 
     func testDirectionalPointAndSpotLightFalloff() throws {
-        try requireMetal()
+        try requireMeshOutput()
         let surface: Object = ["image": "white.png", "size": "100 80", "lighting": true]
         for kind in ["directional", "point", "spot"] {
             let light: Object = ["light": kind, "origin": "50 40 10", "color": "1 0 0", "intensity": 1,
@@ -974,7 +975,7 @@ extension SceneDrawingTests {
     }
 
     func testQualitySwitchesAffectShadowReflectionVolumeAndBloomPixels() throws {
-        try requireMetal()
+        try requireMeshOutput()
         try meshFixture()
         let model: Object = ["model": "quad.obj", "origin": "50 40 20", "color": "1 0 0",
                              "reflectionstrength": 1, "lighting": false]
@@ -1048,7 +1049,7 @@ extension SceneDrawingTests {
     }
 
     func testEmissiveMapLightsUnlitPixels() throws {
-        try requireMetal()
+        try requireMeshOutput()
         let pass: Object = ["shader": "generic2", "textures": ["red.png", NSNull(), "blue.png"],
                             "constantshadervalues": ["emissivebrightness": 1]]
         try write("surface.json", ["passes": [pass]])

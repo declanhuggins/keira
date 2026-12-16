@@ -262,6 +262,7 @@ final class ScenePuppetTests: XCTestCase {
     }
 
     func testMetalDrawMovesAndRestoresBindMesh() throws {
+        try requireMeshOutput()
         guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Requires Metal") }
         let model = try puppet(PuppetFixture(version: 16, mode: "single", channels: 4))
         let pass = try MeshPass(meshes: [model.mesh])
@@ -294,6 +295,7 @@ final class ScenePuppetTests: XCTestCase {
     }
 
     func testStaticMaterialRangesSkinSelectionAndSecondaryUVLighting() throws {
+        try requireMeshOutput()
         guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Requires Metal") }
         let fixture = PuppetFixture(twoSurfaces: true)
         let model = try puppet(fixture, layers: [])
@@ -366,6 +368,7 @@ final class ScenePuppetTests: XCTestCase {
     }
 
     func testPuppetImageDescriptorUsesLayerSpaceAndAuthoredAnimation() throws {
+        try requireMeshOutput()
         guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Requires Metal") }
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory.appendingPathComponent("materials"),

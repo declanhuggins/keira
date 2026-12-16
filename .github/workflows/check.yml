@@ -23,6 +23,7 @@ jobs:
       - run: ./script/Tests/ReleaseTests.sh
       - run: python3 -m unittest script/Tests/test_compare_workshop_scenes.py script/Tests/test_recorded_renderer_reference.py
       - run: npm test --prefix Companion
+      - run: node --test script/Tests/app-links.test.mjs
 
   mac:
     name: Mac, renderer and iOS
@@ -37,4 +38,6 @@ jobs:
       - run: xcodebuild -version && ./script/codex_setup.sh
       - run: python3 -m unittest script/Tests/test_weekend_benchmark.py script/Tests/test_profile_desktop_playback.py
       - name: Test native components and build the signed bundles
+        env:
+          KEIRA_RUNNER: ${{ runner.environment }}
         run: ./script/codex_check.sh --full
