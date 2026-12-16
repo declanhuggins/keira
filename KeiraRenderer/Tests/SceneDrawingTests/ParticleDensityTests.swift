@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: MIT
+
+import CoreImage
+import SceneInput
+import XCTest
+@testable import SceneDrawing
+
+final class ParticleDensityTests: XCTestCase {
+    private let output = CGRect(x: 0, y: 0, width: 128, height: 64)
+
+    private func system(_ emitter: Object, count: Any = 1, size: Any = 1, maxCount: Int = 100_000,
+                        lifetime: Object = ["name": "lifetimerandom", "min": 4],
+                        operators: [Object] = []) throws -> SpriteSystem {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let image = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 4, height: 4))
+        try CIContext().writePNGRepresentation(of: image, to: folder.appending(path: "point.png"), format: .RGBA8,
+                                               colorSpace: XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)))
+        let spec: Object = [
+            "material": "point.png", "maxcount": maxCount, "emitter": [emitter], "initializer": [lifetime],
+            "operator": operators
+        ]
+        let url = folder.appending(path: "test.json")
+        try JSONSerialization.data(withJSONObject: spec).write(to: url)
+        let archive = try SceneArchive(manifestURL: url)
+        return try SpriteSystem("test.json", layer: ["instanceoverride": ["count": count, "size": size]],
+                                resources: SceneResources(archive), bindings: Bindings([:]))
+    }
+
+    private func samples(_ system: SpriteSystem, _ t: Double, budget: ParticleFrameBudget = ParticleFrameBudget()) throws -> [CGPoint] {
+        var points = [CGPoint]()
+        var canvas = CIImage(color: .black).cropped(to: output)
+        _ = try system.draw(system.material.texture.first, time: t, transform: .init(translationX: 64, y: 32),
+                            blend: .normal, canvas: &canvas, budget: budget, sink: { image, matrix, _, _, _ in
+            let box = image.extent.applying(matrix)
+            points.append(CGPoint(x: box.midX, y: box.midY))
+        })
+        return points
+    }
+
+    func testPageBoundaryAndFullyCulledTailKeepEarlierSprites() throws {
+        let pass = try SpritePass()
+        let view = CGRect(x: 0, y: 0, width: 4, height: 2)
+        let canvas = CIImage(color: .black).cropped(to: view)
+        let sprite = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 2, height: 2))
+        let batch = pass.batch(view, over: canvas, normalMap: nil, refraction: 0, budget: ParticleFrameBudget())
+        for _ in 0..<4096 {
+            try batch.append(sprite, .identity, Vector(1, 0, 0, 1), 1, .normal)
+        }
+        try batch.append(sprite, .init(translationX: 50, y: 0), .white, 1, .normal)
+        XCTAssertEqual(batch.instances.count, 4096)
+        try batch.append(sprite, .init(translationX: 2, y: 0), Vector(0, 0, 1, 1), 1, .normal)
+        try batch.append(sprite, .init(translationX: 50, y: 0), .white, 1, .normal)
+        XCTAssertEqual(batch.instances.count, 1)
+        let image = try pass.draw(batch, over: canvas, normalMap: nil, refraction: 0)
+        var pixels = [UInt8](repeating: 0, count: 32)
+        CIContext().render(image, toBitmap: &pixels, rowBytes: 16, bounds: view, format: .RGBA8,
+                           colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+        XCTAssertEqual(Array(pixels[0..<4]), [255, 0, 0, 255])
+        XCTAssertEqual(Array(pixels[8..<12]), [0, 0, 255, 255])
+    }
+
+    func testFrameLimitsSpanSystemsAndChargeOnlyOccupiedSlots() throws {
+        let dense = try system(["name": "boxrandom", "rate": 100_000])
+        let budget = ParticleFrameBudget()
+        XCTAssertTrue(try samples(dense, 0, budget: budget).isEmpty)
+        XCTAssertEqual(try samples(dense, 0.001, budget: budget).count, 100)
+        try budget.simulate(65_436, work: 1)
+        XCTAssertThrowsError(try samples(dense, 0.001, budget: budget))
+        XCTAssertThrowsError(try samples(dense, 1))
+        XCTAssertThrowsError(try ParticleFrameBudget().simulate(1025, work: 2048))
+        try budget.draw(area: 134_217_728, startsRun: true)
+        XCTAssertThrowsError(try budget.draw(area: 1, startsRun: true))
+        let burst = try system(["name": "boxrandom", "instantaneous": 8500, "rate": 0])
+        XCTAssertEqual(try samples(burst, 1).count, 8500)
+        XCTAssertTrue(try samples(burst, 4).isEmpty)
+        let expired = try system(["name": "boxrandom", "instantaneous": 90_000, "rate": 1])
+        XCTAssertEqual(try samples(expired, 5).count, 4)
+    }
+
+    func testBoxUsesHalfExtentsAndExplicitMinimumPreservesAsymmetry() throws {
+        var emitter: Object = ["name": "boxrandom", "instantaneous": 100, "rate": 0, "distancemax": "48 24 0"]
+        let all = try samples(system(emitter), 0)
+        XCTAssertEqual(all.count, 100)
+        for x in [false, true] {
+            for y in [false, true] {
+                XCTAssertTrue(all.contains { ($0.x > 64) == x && ($0.y > 32) == y })
+            }
+        }
+        emitter["distancemin"] = "10 0 0"
+        let asymmetric = try samples(system(emitter), 0)
+        XCTAssertTrue(asymmetric.allSatisfy { $0.x >= 74 && $0.y >= 32 })
+        emitter["sign"] = "-1 1 0"
+        let signed = try samples(system(emitter), 0)
+        XCTAssertTrue(signed.allSatisfy { $0.x <= 54 && $0.y >= 32 })
+    }
+
+    func testOversubscribedVariableLifetimeKeepsOccupantUntilRenewal() throws {
+        let project = try system(["name": "boxrandom", "rate": 40, "origin": "2 0 0"], count: 1_000_000,
+                                 maxCount: 1, lifetime: ["name": "lifetimerandom", "min": 4, "max": 8],
+                                 operators: [["name": "movement", "gravity": "2 0 0"]])
+        let first = try XCTUnwrap(samples(project, 2).first)
+        XCTAssertEqual(first.x, 70, accuracy: 1e-5)
+        XCTAssertEqual(try samples(project, 18).count, 1)
+        XCTAssertEqual(try samples(project, 2), [first])
+        XCTAssertThrowsError(try samples(project, 1e12))
+    }
+
+    func testAnimatedCountIntegratesPausesAndMirroredCyclesAcrossSeeks() throws {
+        let keys: [Object] = [["frame": 0, "value": 0], ["frame": 1, "value": 0, "back": ["x": -0.5, "y": -0.1]],
+                              ["frame": 2, "value": 2]]
+        let options: Object = ["fps": 1, "length": 2, "mode": "mirror"]
+        let count: Object = ["value": 1, "animation": ["options": options, "c0": keys]]
+        let project = try system(["name": "boxrandom", "rate": 4], count: count)
+        XCTAssertEqual(try samples(project, 1).count, 0)
+        XCTAssertEqual(try samples(project, 2).count, 4)
+        XCTAssertEqual(try samples(project, 4).count, 8)
+        XCTAssertEqual(try samples(project, 8).count, 8)
+        XCTAssertEqual(try samples(project, 2).count, 4)
+        let invalid: Object = ["value": 1, "animation": ["options": options, "c0": [["frame": 0, "value": -1]]]]
+        XCTAssertThrowsError(try system(["name": "boxrandom"], count: invalid))
+    }
+
+    func testAnimatedSizeGatesVisibilityAndRetainsLiveRangeCheck() throws {
+        let emitter: Object = ["name": "boxrandom", "rate": 0, "instantaneous": 1]
+        let keys: [Object] = [
+            ["frame": 0, "value": 0], ["frame": 45, "value": 0], ["frame": 46, "value": 1],
+            ["frame": 60, "value": 1001]
+        ]
+        let options: Object = ["fps": 30, "length": 60, "mode": "mirror"]
+        let size: Object = ["value": 1, "animation": ["options": options, "c0": keys]]
+        let project = try system(emitter, size: size)
+        XCTAssertTrue(try samples(project, 1.5).isEmpty)
+        XCTAssertEqual(try samples(project, 46.0 / 30).count, 1)
+        XCTAssertThrowsError(try samples(project, 2))
+        XCTAssertTrue(try samples(project, 1.5).isEmpty)
+        XCTAssertThrowsError(try system(emitter, size: -1))
+    }
+
+    func testNoiseRemapMovesSpritesDeterministicallyAndRejectsUnknownInputs() throws {
+        let emitter: Object = ["name": "boxrandom", "rate": 0, "instantaneous": 3]
+        let velocity: Object = ["name": "remapvalue", "output": "velocity", "transformfunction": "simplexnoise",
+                                "outputrangemin": "8 -3 0", "outputrangemax": "16 3 0", "transforminputscale": 10]
+        let speed: Object = ["name": "remapvalue", "output": "speed", "flags": 3, "transformfunction": "fbmnoise",
+                             "outputrangemin": -1, "outputrangemax": 1, "transforminputscale": 8]
+        let project = try system(emitter, operators: [velocity, speed, ["name": "movement"]])
+        let first = try samples(project, 1)
+        XCTAssertEqual(first.count, 3)
+        XCTAssertNotEqual(first.first, first.last)
+        XCTAssertTrue(first.allSatisfy { (71...81).contains($0.x) })
+        XCTAssertNotEqual(try samples(project, 2), first)
+        XCTAssertEqual(try samples(project, 1), first)
+        var invalid = velocity
+        invalid["transformfunction"] = "unknown"
+        XCTAssertThrowsError(try system(emitter, operators: [invalid, ["name": "movement"]]))
+    }
+}

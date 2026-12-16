@@ -1,0 +1,240 @@
+// SPDX-License-Identifier: MIT
+
+import CoreGraphics
+import Foundation
+
+/// One scene-wide budget. All handlers in all properties share the same limit,
+/// including the initializers and user-property notifications on the first frame.
+final class ScriptBudget {
+    private var remaining: Int
+    private var depth = 0
+    private let deadline: ContinuousClock.Instant
+
+    init(instructions: Int = 8192, duration: Duration = .milliseconds(12)) {
+        remaining = instructions
+        deadline = .now + duration
+    }
+
+    // Expression trees and nested calls are each limited by the parser.
+    // Also bound their combined stack when a helper is called deep in a tree.
+    func enter() throws {
+        guard depth < 64 else { throw SceneDrawingError.budget("SceneScript stack") }
+        depth += 1
+    }
+
+    func leave() { depth -= 1 }
+
+    func step() throws {
+        guard remaining > 0, remaining % 32 != 0 || ContinuousClock.now <= deadline else {
+            throw SceneDrawingError.budget("SceneScript execution")
+        }
+        remaining -= 1
+    }
+}
+
+final class SceneScriptBinding {
+    let source: String
+    let controls: [String: ScriptValue]
+    let program: SceneScriptProgram
+    let field: String
+    let base: Vector
+    let width: Int
+    let initialState: ScriptState
+    let timeline: Track?
+    var state: ScriptState
+    var value: Vector { state.value }
+
+    init(_ source: String, field: String, base: Vector, width: Int, previous: SceneScriptBinding?,
+         overrides: Object, seed: UInt64, text: String?, timeline: Track?) throws {
+        self.source = source
+        self.field = field
+        self.base = base
+        self.width = width
+        self.timeline = timeline
+        initialState = ScriptState(value: base, text: text, randomState: seed)
+        if let previous, previous.source == source, previous.field == field, previous.width == width {
+            program = previous.program
+            state = previous.state
+            if previous.base != base { state.value = base }
+            if previous.initialState.text != text { state.text = text }
+        } else {
+            program = try SceneScriptProgram(source)
+            state = initialState
+        }
+        var values = program.controls
+        for (name, override) in overrides {
+            switch values[name] {
+            case .number: values[name] = try .number(number(override, field: name, default: 0))
+            case .boolean: values[name] = try .boolean(number(override, field: name, default: 0) != 0)
+            case .vector(_, let width):
+                values[name] = try .vector(components(override, field: name, default: .zero, count: width), width)
+            case .text:
+                guard let text = override as? String, text.utf8.count <= 4096 else { throw ScriptValue.invalid }
+                values[name] = .text(text)
+            default: throw SceneDrawingError.unsupported("undeclared SceneScript control")
+            }
+        }
+        controls = values
+    }
+}
+
+/// The graph registers script-backed tracks in a stable order. New bindings
+/// copy state by value, so a failed graph replacement cannot affect playback.
+final class SceneScripts {
+    private var bindings: [SceneScriptBinding] = []
+    var usesSpectrum: Bool { bindings.contains { $0.program.usesSpectrum } }
+    private var previousBindings: [SceneScriptBinding]
+    private let properties: [String: ScriptValue]
+    private var changed: [String: ScriptValue]
+    private var applied: [String: ScriptValue]
+    private var lastTime: Double?
+    private var lastSize: CGSize?
+    private var lastPointer: CGPoint?
+    private var lastSpectrum = [Float]()
+    private var shared: ScriptShared
+
+    init(properties: [String: String], previous: SceneScripts?) {
+        previousBindings = previous?.bindings ?? []
+        shared = ScriptShared(previous?.shared)
+        lastTime = previous?.lastTime
+        lastSize = previous?.lastSize
+        applied = previous?.applied ?? [:]
+        self.properties = properties.mapValues(ScriptValue.property)
+        let before = applied
+        changed = self.properties.filter { before[$0.key] != $0.value }
+        for key in before.keys where properties[key] == nil { changed[key] = .undefined }
+    }
+
+    func bind(_ source: String, field: String, base: Vector, width: Int, overrides: Object,
+              text: String? = nil, timeline: Track? = nil) throws -> SceneScriptBinding {
+        guard bindings.count < 64, (1...4).contains(width) else {
+            throw SceneDrawingError.budget("SceneScript bindings")
+        }
+        let old = bindings.count < previousBindings.count ? previousBindings[bindings.count] : nil
+        let slot = try SceneScriptBinding(source, field: field, base: base, width: width,
+                                          previous: old, overrides: overrides, seed: UInt64(bindings.count + 1),
+                                          text: text, timeline: timeline)
+        bindings.append(slot)
+        return slot
+    }
+
+    /// Reject scripts on unsupported fields, even when the surrounding object
+    /// would otherwise be ignored as metadata. document() has bounded this tree.
+    func validate(in scene: Object) throws {
+        previousBindings.removeAll()
+        var expected = [String: Int]()
+        func visit(_ value: Any) {
+            if let object = value as? Object {
+                if let source = object["script"] as? String, !source.isEmpty { expected[source, default: 0] += 1 }
+                for child in object.values { visit(child) }
+            } else if let array = value as? [Any] {
+                for child in array { visit(child) }
+            }
+        }
+        visit(scene)
+        for slot in bindings { expected[slot.source, default: 0] -= 1 }
+        guard expected.values.allSatisfy({ $0 == 0 }) else {
+            throw SceneDrawingError.unsupported("SceneScript outside animated property tracks")
+        }
+    }
+
+    func advance(time: Double, canvas: CGSize, size: CGSize, pointer: CGPoint?, spectrum: [Float],
+                 clock: SceneWallClock) throws {
+        guard !bindings.isEmpty else { return }
+        guard spectrum.isEmpty || (spectrum.count == 128 && spectrum.allSatisfy(\.isFinite)) else {
+            throw SceneDrawingError.invalid("SceneScript spectrum")
+        }
+        if time == lastTime, size == lastSize, pointer == lastPointer, spectrum == lastSpectrum, changed.isEmpty {
+            return
+        }
+        let rewind = time < (lastTime ?? time)
+        let frame = ScriptFrame(time: time, delta: max(0, time - (lastTime ?? time)), canvas: canvas,
+                                size: size, pointer: pointer, spectrum: spectrum, properties: properties,
+                                changed: rewind ? properties : changed, resized: lastSize != nil && lastSize != size,
+                                clock: clock, shared: ScriptShared(rewind ? nil : shared))
+        // Publish all outputs together. Repeated track reads in the same draw
+        // (including inherited poses) never invoke the script again.
+        let states = try bindings.map { slot in
+            let evaluator = ScriptEvaluator(slot: slot, frame: frame,
+                                            state: rewind ? slot.initialState : slot.state)
+            return try evaluator.run()
+        }
+        for (slot, state) in zip(bindings, states) { slot.state = state }
+        shared = frame.shared
+        lastTime = time
+        lastSize = size
+        lastPointer = pointer
+        lastSpectrum = spectrum
+        changed = [:]
+        applied = properties
+    }
+}
+
+/// Staged per frame so a failed handler cannot leak shared writes. Keys
+/// resolve directly into Swift storage. No object or namespace references
+/// can escape the individual binding, even via aliasing.
+final class ScriptShared {
+    private var values: [String: ScriptValue]
+
+    init(_ previous: ScriptShared?) { values = previous?.values ?? [:] }
+
+    subscript(_ key: String) -> ScriptValue { values[key] ?? .undefined }
+
+    func set(_ key: String, _ value: ScriptValue) throws {
+        guard key.utf8.count <= 256, values[key] != nil || values.count < 128 else {
+            throw SceneDrawingError.budget("SceneScript shared properties")
+        }
+        switch value {
+        case .number, .boolean, .vector, .text, .undefined: values[key] = try value.checked()
+        default: throw ScriptValue.invalid
+        }
+    }
+}
+
+struct ScriptFrame {
+    let time: Double
+    let delta: Double
+    let canvas: CGSize
+    let size: CGSize
+    let pointer: CGPoint?
+    let spectrum: [Float]
+    let properties: [String: ScriptValue]
+    let changed: [String: ScriptValue]
+    let resized: Bool
+    let clock: SceneWallClock
+    let shared: ScriptShared
+    let budget = ScriptBudget()
+
+    var screenPosition: Vector {
+        let x = min(1, max(0, pointer?.x ?? 0.5))
+        let y = min(1, max(0, pointer?.y ?? 0.5))
+        return Vector(x * size.width, y * size.height, 0, 0)
+    }
+
+    var worldPosition: Vector {
+        let scale = max(size.width / canvas.width, size.height / canvas.height)
+        let screen = screenPosition
+        return Vector(canvas.width / 2 + (screen.x - size.width / 2) / scale,
+                      canvas.height / 2 - (screen.y - size.height / 2) / scale, 0, 0)
+    }
+
+    /// The host supplies 64 left bands followed by 64 right bands only with
+    /// explicit consent. A silent frame is represented by an empty array.
+    func audio(_ channel: ScriptValue.Channel, resolution: Int, index: Double) throws -> ScriptValue {
+        guard let bin = Int(exactly: index), (0..<resolution).contains(bin) else {
+            throw SceneDrawingError.invalid("SceneScript audio index")
+        }
+        guard !spectrum.isEmpty else { return .number(0) }
+        let count = 64 / resolution
+        var level = 0.0
+        for i in (bin * count)..<((bin + 1) * count) {
+            let left = Double(spectrum[i]), right = Double(spectrum[64 + i])
+            switch channel {
+            case .left: level += left
+            case .right: level += right
+            case .average: level += (left + right) / 2
+            }
+        }
+        return .number(level / Double(count))
+    }
+}

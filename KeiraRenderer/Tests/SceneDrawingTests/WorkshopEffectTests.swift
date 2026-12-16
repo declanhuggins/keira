@@ -1,0 +1,905 @@
+// SPDX-License-Identifier: MIT
+
+import CoreImage
+import SceneInput
+import XCTest
+@testable import SceneDrawing
+
+final class WorkshopEffectTests: XCTestCase {
+    private let prefix = "workshop/example/effects/"
+    private let path = "effects/workshop/example/custom/effect.json"
+
+    private func fixture(_ objects: [String: Object], images: [String: CIImage] = [:]) throws -> SceneResources {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        addTeardownBlock { try FileManager.default.removeItem(at: root) }
+        let scene = root.appendingPathComponent("scene.json")
+        var files = objects
+        files["scene.json"] = [:]
+        for (key, object) in files {
+            let file = root.appendingPathComponent(key)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(),
+                                                    withIntermediateDirectories: true)
+            try JSONSerialization.data(withJSONObject: object).write(to: file)
+        }
+        if !images.isEmpty {
+            let context = CIContext(options: [.cacheIntermediates: false])
+            for (name, image) in images {
+                let file = root.appendingPathComponent(name)
+                try FileManager.default.createDirectory(at: file.deletingLastPathComponent(),
+                                                        withIntermediateDirectories: true)
+                try context.writePNGRepresentation(of: image, to: file,
+                                                   format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
+            }
+        }
+        return try SceneResources(SceneArchive(manifestURL: scene))
+    }
+
+    private func single(_ name: String, shader: String? = nil) throws -> SceneResources {
+        let material = "materials/" + prefix + name + ".json"
+        let effect: Object = ["passes": [["material": material]], "dependencies": [material, "absent.frag"]]
+        return try fixture([path: effect, material: ["passes": [["shader": prefix + (shader ?? name)]]]])
+    }
+
+    func testKnownMetadataResolvesWithoutShaderSourceAndPreservesBindings() throws {
+        let resources = try single("tint")
+        let binding = ["user": "tone", "value": "1 1 1"]
+        let pass: Object = ["constantshadervalues": ["color": binding], "textures": [NSNull(), "mask"]]
+        let effect: Object = ["file": path, "visible": true, "passes": [pass]]
+        let desc = try XCTUnwrap(WorkshopEffect.resolve(path: path, effect: effect, resources: resources))
+        XCTAssertEqual(desc["file"] as? String, "effects/tint/effect.json")
+        let output = try XCTUnwrap(try desc.objects("passes", limit: 1).first)
+        XCTAssertEqual((output["constantshadervalues"] as? Object)?["color"] as? [String: String], binding)
+        XCTAssertEqual((output["textures"] as? [Any])?.last as? String, "mask")
+        XCTAssertNil(try WorkshopEffect.resolve(path: path, effect: effect, resources: single("tint", shader: "scroll")))
+        XCTAssertNil(try WorkshopEffect.resolve(path: path, effect: effect, resources: single("unrelated")))
+        XCTAssertNil(try WorkshopEffect.resolve(path: path, effect: effect, resources: single("shake")))
+        XCTAssertNil(try WorkshopEffect.resolve(path: "effects/custom/effect.json", effect: effect, resources: resources))
+    }
+
+    func testPairedBlurRequiresBothAxesAndConsistentRouting() throws {
+        let x = "materials/" + prefix + "blur_precise_gaussian_x.json"
+        let y = "materials/" + prefix + "blur_precise_gaussian_y.json"
+        let shader = prefix + "blur_precise_gaussian"
+        let layout: [Object] = [["material": x, "target": "scratch"],
+                                ["material": y, "bind": [["index": 0, "name": "scratch"], ["index": 1, "name": "input"]]]]
+        let material: Object = ["passes": [["shader": shader]]]
+        let res = try fixture([x: material, y: material, path: ["fbos": [["name": "scratch"]], "passes": layout]])
+        let a: Object = ["constantshadervalues": ["scale": "1 3"]]
+        let b: Object = ["constantshadervalues": ["scale": "1 3"], "combos": ["VERTICAL": 1]]
+        let output = try WorkshopEffect.resolve(path: path, effect: ["passes": [a, b]], resources: res)
+        XCTAssertEqual(output?["file"] as? String, "effects/blur/effect.json")
+        XCTAssertNil(try WorkshopEffect.resolve(path: path, effect: ["passes": [b, a]], resources: res))
+        XCTAssertNil(try WorkshopEffect.resolve(path: path, effect: ["passes": [a]], resources: res))
+        let wrong = try fixture([x: material, y: material, path: ["fbos": [["name": "other"]], "passes": layout]])
+        XCTAssertNil(try WorkshopEffect.resolve(path: path, effect: ["passes": [a, b]], resources: wrong))
+    }
+
+    func testUnknownCommandsOversizeAndTraversalNeverLoadShaderOrForeignMetadata() throws {
+        let res = try single("opacity")
+        let pass: Object = ["constantshadervalues": ["alpha": 1]]
+        for bad in [["command": "copy"], ["textures": Array(repeating: "x", count: 9)]] as [Object] {
+            let update = pass.merging(bad) { _, new in new }
+            XCTAssertThrowsError(try WorkshopEffect.resolve(path: path, effect: ["passes": [update]], resources: res))
+        }
+        let many = ["passes": Array(repeating: pass, count: 17)]
+        XCTAssertThrowsError(try WorkshopEffect.resolve(path: path, effect: many, resources: res))
+        let missing = "materials/" + prefix + "../opacity.json"
+        let other = try fixture([path: ["passes": [["material": missing]]]])
+        XCTAssertNil(try WorkshopEffect.resolve(path: path, effect: ["passes": [pass]], resources: other))
+    }
+
+    func testSpectrumIsSilentWithoutHostAndUsesBothStereoChannels() throws {
+        let values: Object = ["Bar Color": ["user": "accent", "value": "1 0 0"],
+                              "Bar Count": 2, "Bar Spacing": 0.25, "Lower/Upper Bar Bounds": "0 1"]
+        let pass: Object = ["constantshadervalues": values, "combos": ["RESOLUTION": 16]]
+        let resources = try single("simple_audio_bars")
+        let descriptor = try XCTUnwrap(WorkshopEffect.resolve(path: path, effect: ["passes": [pass]], resources: resources))
+        XCTAssertEqual(descriptor["file"] as? String, "effects/audiobars/effect.json")
+        let bars = try WorkshopAudioBars(passes: descriptor.objects("passes", limit: 1),
+                                         bindings: Bindings(["accent": "0 1 0"]))
+        let input = CIImage(color: .white).cropped(to: CGRect(x: 10, y: 20, width: 128, height: 64))
+        let context = CIContext(options: [.cacheIntermediates: false, .workingColorSpace: NSNull()])
+        func pixel(_ image: CIImage, x: Int, y: Int) -> [UInt8] {
+            var bytes = [UInt8](repeating: 0, count: 4)
+            context.render(image, toBitmap: &bytes, rowBytes: 4, bounds: CGRect(x: x, y: y, width: 1, height: 1),
+                           format: .RGBA8, colorSpace: nil)
+            return bytes
+        }
+        let silent = try bars.apply(to: input, time: 0, spectrum: [])
+        XCTAssertEqual(pixel(silent, x: 40, y: 30), [0, 0, 0, 0])
+        var spectrum = [Float](repeating: 0, count: 128)
+        for index in 64..<96 { spectrum[index] = 1 }
+        let image = try bars.apply(to: input, time: 0, spectrum: spectrum)
+        XCTAssertEqual(image.extent, input.extent)
+        XCTAssertEqual(pixel(image, x: 40, y: 30), [0, 255, 0, 255])
+        XCTAssertEqual(pixel(image, x: 40, y: 70), [0, 0, 0, 0])
+        XCTAssertEqual(pixel(image, x: 100, y: 30), [0, 0, 0, 0])
+        XCTAssertEqual(pixel(image, x: 74, y: 30), [0, 0, 0, 0])
+        XCTAssertThrowsError(try bars.apply(to: input, time: 0, spectrum: [0]))
+        spectrum[0] = .nan
+        XCTAssertThrowsError(try bars.apply(to: input, time: 0, spectrum: spectrum))
+        XCTAssertThrowsError(try bars.apply(to: CIImage(color: .black), time: 0, spectrum: []))
+    }
+
+    func testLayerRequestsSpectrumAndRadialBarsRemainBounded() throws {
+        let values: Object = ["Bar Color": "0 1 1", "Bar Count": 1_000_000, "Bar Spacing": 0,
+                              "Bar Bounds": "0 1", "Circle Start/End Angles": "0 360", "Radius": 1]
+        let pass: Object = ["constantshadervalues": values]
+        let resources = try single("simple_audio_bars")
+        let layer = try XCTUnwrap(LayerEffect(["file": path, "passes": [pass]], bindings: Bindings([:]),
+                                             resources: resources))
+        XCTAssertTrue(layer.usesSpectrum)
+        XCTAssertFalse(layer.isStatic)
+        let input = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 128, height: 128))
+        let output = try layer.apply(to: input, time: 0, canvas: input, spectrum: [Float](repeating: 1, count: 128))
+        let context = CIContext(options: [.cacheIntermediates: false, .workingColorSpace: NSNull()])
+        var bytes = [UInt8](repeating: 0, count: 128 * 4)
+        context.render(output, toBitmap: &bytes, rowBytes: bytes.count,
+                       bounds: CGRect(x: 0, y: 64, width: 128, height: 1), format: .RGBA8, colorSpace: nil)
+        XCTAssertEqual(bytes[64 * 4 + 3], 0)
+        XCTAssertGreaterThan(bytes[12 * 4 + 3], 10)
+        XCTAssertGreaterThan(bytes[110 * 4 + 3], 10)
+    }
+
+    func testColorGradeUsesAuthoredChannelsAndUserOpacity() throws {
+        let values: Object = ["Brightness": 0.5, "Channel influence": "1 0 0", "Contrast": 0,
+                              "Opacity": ["user": "mix", "value": 1]]
+        let pass: Object = ["constantshadervalues": values]
+        let resources = try single("color_grading")
+        let descriptor = try XCTUnwrap(WorkshopEffect.resolve(path: path, effect: ["passes": [pass]], resources: resources))
+        XCTAssertEqual(descriptor["file"] as? String, "effects/colorgrading/effect.json")
+        let grade = try XCTUnwrap(LayerEffect(["file": path, "passes": [pass]],
+                                             bindings: Bindings(["mix": "0.5"]), resources: resources))
+        XCTAssertTrue(grade.isStatic)
+        XCTAssertFalse(grade.usesSpectrum)
+        let input = CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: 1, height: 1))
+        let result = try grade.apply(to: input, time: 0, canvas: input)
+        var pixel = [UInt8](repeating: 0, count: 4)
+        let context = CIContext(options: [.cacheIntermediates: false, .workingColorSpace: NSNull()])
+        context.render(result, toBitmap: &pixel, rowBytes: 4, bounds: input.extent, format: .RGBA8, colorSpace: nil)
+        XCTAssertEqual(pixel[0], 64, accuracy: 1)
+        XCTAssertEqual(Array(pixel.dropFirst()), [0,0,255])
+        let invalid: Object = ["constantshadervalues": values, "textures": ["_rt_framebuffer"]]
+        XCTAssertThrowsError(try WorkshopColorGrade(passes: [invalid], bindings: Bindings([:]), resources: resources))
+    }
+
+    func testBlurCompositeRoutingRequiresAlternatingPrivateTargets() throws {
+        let names = ["blur_downsample4", "blur_gaussian", "blur_gaussian", "blur_combine"]
+        var stages = [Object](), documents = [String: Object]()
+        for (i, name) in names.enumerated() {
+            let suffix = i == 1 ? "_x" : i == 2 ? "_y" : ""
+            let material = "materials/" + prefix + name + suffix + ".json"
+            documents[material] = ["passes": [["shader": prefix + name]]]
+            let source = ["input", "one", "two", "one"][i]
+            var bindings: [Object] = [["index": 0, "name": source]]
+            if i == 3 { bindings.append(["index": 2, "name": "input"]) }
+            var stage: Object = ["material": material, "bind": bindings]
+            if i < 3 { stage["target"] = i == 1 ? "two" : "one" }
+            stages.append(stage)
+        }
+        let scale = ["constantshadervalues": ["scale": "1 2"]]
+        let vertical: Object = ["constantshadervalues": ["scale": "1 2"], "combos": ["VERTICAL": 1]]
+        let authored: [Object] = [[:], scale, vertical, [:]]
+        func resolve() throws -> Object? {
+            documents[path] = ["passes": stages, "fbos": [["name": "one"], ["name": "two"]]]
+            return try WorkshopEffect.resolve(path: path, effect: ["passes": authored], resources: fixture(documents))
+        }
+        XCTAssertEqual(try resolve()?["file"] as? String, "effects/blur/effect.json")
+        stages[2]["target"] = "two"
+        XCTAssertNil(try resolve())
+    }
+
+    func testLinearAndCutoutGradientsPreserveLayerBounds() throws {
+        let input = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 96, height: 64))
+        let context = CIContext(options: [.cacheIntermediates: false, .workingColorSpace: NSNull()])
+        func pixel(_ image: CIImage, x: Int, y: Int) -> [UInt8] {
+            var bytes = [UInt8](repeating: 0, count: 4)
+            context.render(image, toBitmap: &bytes, rowBytes: 4, bounds: CGRect(x: x, y: y, width: 1, height: 1),
+                           format: .RGBA8, colorSpace: nil)
+            return bytes
+        }
+        let colors: Object = ["Color 1": "1 0 0", "Color 2": "0 0 1", "Opacity": 1, "Amount": 1]
+        let pass: Object = ["constantshadervalues": colors, "combos": ["AXIS": 1]]
+        let linear = try XCTUnwrap(LayerEffect(["file": path, "passes": [pass]], bindings: Bindings([:]),
+                                              resources: single("gradient_color")))
+        XCTAssertTrue(linear.isStatic)
+        let shaded = try linear.apply(to: input, time: 0, canvas: input)
+        XCTAssertEqual(shaded.extent, input.extent)
+        XCTAssertGreaterThan(pixel(shaded, x: 3, y: 30)[0], 225)
+        XCTAssertGreaterThan(pixel(shaded, x: 90, y: 30)[2], 225)
+        let cutout: Object = ["Cutout Color": "0 0 0", "Cutout Scale": 1, "Cutout Offset": 0.5,
+                              "Cutout Alpha": ["user": "shading", "value": 0]]
+        let layout: Object = ["file": path, "passes": [["constantshadervalues": cutout]]]
+        let vignette = try XCTUnwrap(LayerEffect(layout, bindings: Bindings(["shading": "1"]),
+                                                resources: single("cutout_vignette")))
+        let result = try vignette.apply(to: input, time: 0, canvas: input)
+        XCTAssertEqual(result.extent, input.extent)
+        XCTAssertEqual(pixel(result, x: 48, y: 32), [255, 255, 255, 255])
+        XCTAssertLessThan(pixel(result, x: 1, y: 1)[0], 30)
+    }
+
+    func testGradientOverlayUsesOnlyLocalTexturesAndRespectsRamp() throws {
+        let bounds = CGRect(x: 0, y: 0, width: 48, height: 64)
+        let color = CIImage(color: CIColor(red: 1, green: 0, blue: 0)).cropped(to: bounds)
+        let white = CIImage(color: .white).cropped(to: bounds)
+        let black = CIImage(color: .black).cropped(to: bounds)
+        let ramp = black.cropped(to: CGRect(x: 0, y: 0, width: 24, height: 64)).composited(over: white)
+        let res = try fixture([:], images: ["red.png": color, "mask.png": white, "ramp.png": ramp])
+        let values: Object = ["multiply": 0.5, "gradientscale": 0.1, "alpha": 1]
+        let pass: Object = ["constantshadervalues": values, "textures": [NSNull(), "red.png", "mask.png", "ramp.png"]]
+        let gradient = try WorkshopGradient(passes: [pass], bindings: Bindings([:]), resources: res)
+        XCTAssertTrue(gradient.isStatic)
+        let image = try gradient.apply(to: black, time: 0)
+        let context = CIContext(options: [.cacheIntermediates: false, .workingColorSpace: NSNull()])
+        var bytes = [UInt8](repeating: 0, count: 48 * 4)
+        context.render(image, toBitmap: &bytes, rowBytes: bytes.count,
+                       bounds: CGRect(x: 0, y: 32, width: 48, height: 1), format: .RGBA8, colorSpace: nil)
+        XCTAssertGreaterThan(bytes[10 * 4], 245)
+        XCTAssertLessThan(bytes[40 * 4], 10)
+        let bad: Object = ["constantshadervalues": values, "textures": [NSNull(), "_rt_fullframebuffer"]]
+        XCTAssertThrowsError(try WorkshopGradient(passes: [bad], bindings: Bindings([:]), resources: res))
+    }
+
+    func testSunCanFollowPointerWithoutTextureOrExternalProgram() throws {
+        let values: Object = ["Position offset": "0 0", "Color": "1 1 1", "Opacity": 1, "Scale": 0.05,
+                              "Sun Scale": 48, "pointerspeed": 1]
+        let spec: Object = ["file": path, "passes": [["constantshadervalues": values, "combos": ["LENS": 0]]]]
+        let layer = try XCTUnwrap(LayerEffect(spec, bindings: Bindings([:]), resources: single("lens_flare_sun")))
+        XCTAssertFalse(layer.isStatic)
+        let input = CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: 128, height: 64))
+        let context = CIContext(options: [.cacheIntermediates: false, .workingColorSpace: NSNull()])
+        func red(_ x: Double) throws -> UInt8 {
+            let image = try layer.apply(to: input, time: 0, canvas: input, pointer: CGPoint(x: x, y: 0.5))
+            XCTAssertEqual(image.extent, input.extent)
+            var bytes = [UInt8](repeating: 0, count: 4)
+            context.render(image, toBitmap: &bytes, rowBytes: 4, bounds: CGRect(x: 64, y: 32, width: 1, height: 1),
+                           format: .RGBA8, colorSpace: nil)
+            return bytes[0]
+        }
+        XCTAssertGreaterThan(try red(0.5), try red(0.95))
+    }
+
+    func testDepthOfFieldCollapsesOnlyKnownPassLayoutAndSoftensEdges() throws {
+        let names = ["downsample", "coc", "bokeh_blur", "gaussian_x", "gaussian_y"]
+        let edges: [[(Int, String)]] = [[(0, "in")], [(0, "in")], [(0, "small"), (1, "depth")],
+                                       [(0, "light"), (2, "depth")], [(0, "small"), (1, "in"), (2, "depth")]]
+        let destinations = ["small", "depth", "light", "small"]
+        var stages = [Object](), docs = [String: Object]()
+        for (i, name) in names.enumerated() {
+            let material = "materials/" + prefix + name + ".json"
+            docs[material] = ["passes": [["shader": prefix + (i >= 3 ? "gaussian" : name)]]]
+            let bindings: [Object] = edges[i].map { ["index": $0.0, "name": $0.1] }
+            var stage: Object = ["material": material, "bind": bindings]
+            if i < destinations.count { stage["target"] = destinations[i] }
+            stages.append(stage)
+        }
+        let properties: Object = ["Strength": 1, "Highlight factor (gamma)": 1]
+        let final: Object = ["constantshadervalues": ["Opacity": 1], "combos": ["VERTICAL": 1]]
+        let passes: [Object] = [[:], [:], ["constantshadervalues": properties], [:], final]
+        let definition: Object = ["fbos": destinations.prefix(3).map { ["name": $0] }, "passes": stages]
+        docs[path] = definition
+        let resources = try fixture(docs)
+        let effect: Object = ["file": path, "passes": passes]
+        let layer = try XCTUnwrap(LayerEffect(effect, bindings: Bindings([:]), resources: resources))
+        XCTAssertTrue(layer.isStatic)
+        let black = CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: 64, height: 64))
+        let input = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 32, height: 64)).composited(over: black)
+        let image = try layer.apply(to: input, time: 0, canvas: input)
+        XCTAssertEqual(image.extent, input.extent)
+        let context = CIContext(options: [.cacheIntermediates: false, .workingColorSpace: NSNull()])
+        var bytes = [UInt8](repeating: 0, count: 4)
+        context.render(image, toBitmap: &bytes, rowBytes: 4, bounds: CGRect(x: 33, y: 32, width: 1, height: 1),
+                       format: .RGBA8, colorSpace: nil)
+        XCTAssertGreaterThan(bytes[0], 0)
+        XCTAssertLessThan(bytes[0], 255)
+        stages[4]["bind"] = [["index": 0, "name": "unknown"]]
+        var invalid = definition
+        invalid["passes"] = stages
+        docs[path] = invalid
+        XCTAssertNil(try WorkshopEffect.resolve(path: path, effect: effect, resources: fixture(docs)))
+    }
+}
+
+extension WorkshopEffectTests {
+    private var filterBox: CGRect { CGRect(x: 0, y: 0, width: 64, height: 64) }
+
+    private func pixels(_ image: CIImage) -> [UInt8] {
+        let context = CIContext(options: [.cacheIntermediates: false, .workingColorSpace: NSNull()])
+        var bytes = [UInt8](repeating: 0, count: 64 * 64 * 4)
+        context.render(image, toBitmap: &bytes, rowBytes: 64 * 4, bounds: filterBox, format: .RGBA8, colorSpace: nil)
+        return bytes
+    }
+
+    private var splitImage: CIImage {
+        // Midtones leave headroom to measure sharpening and highlight rolloff.
+        let red = CIImage(color: CIColor(red: 0.85, green: 0.1, blue: 0.15))
+        let gray = CIImage(color: CIColor(red: 0.7, green: 0.7, blue: 0.7))
+        return red.cropped(to: CGRect(x: 0, y: 0, width: 32, height: 64))
+            .composited(over: gray.cropped(to: filterBox))
+    }
+
+    func testFilterRoutingPreservesLayerSourceAndRejectsForeignTargets() throws {
+        let values: Object = ["Noise Intensity": 0.4, "Scan Line Intensity": 0.7,
+                              "Scan Line Size": 2, "Scan Line Speed": 1, "Vignette Intensity": 0.3]
+        let pass: Object = ["constantshadervalues": values, "textures": ["_rt_imagelayercomposite_12_a"]]
+        let resources = try single("crt_scanline")
+        let spec: Object = ["file": path, "passes": [pass]]
+        XCTAssertNil(try WorkshopEffect.resolve(path: path, effect: spec, resources: resources, layerID: 99))
+        let desc = try XCTUnwrap(WorkshopEffect.resolve(path: path, effect: spec, resources: resources, layerID: 12))
+        let layer = try XCTUnwrap(LayerEffect(desc, bindings: Bindings([:]), resources: resources))
+        XCTAssertFalse(layer.isStatic)
+        let a = try layer.apply(to: splitImage, time: 0, canvas: splitImage)
+        let b = try layer.apply(to: splitImage, time: 1, canvas: splitImage)
+        XCTAssertEqual(a.extent, filterBox)
+        XCTAssertFalse(pixels(a) == pixels(b))
+        XCTAssertFalse(pixels(a) == pixels(splitImage))
+    }
+
+    func testFilterDistortionsHonorGeometryAndBoundInputs() throws {
+        let resources = try fixture([:])
+        let tests: [(String, Object)] = [
+            ("transform", ["offset": "0.2 0", "scale": "0.8 0.8", "angle": 0.5]),
+            ("skew", ["top": 0.4, "bottom": 0, "right": 0, "left": 0]),
+            ("irismovement", ["cursorscale": "2 1"]),
+            ("swing", ["point0": "0 1", "point1": "1 1", "amount": 0.5]),
+            ("shifthue", ["Speed": 0.25]),
+            ("periodicshake", ["strength": 0.8, "duration": 4, "speed": 0.25]),
+            ("cloudmotion", ["amount": 0.3, "direction": 0]),
+            ("edgedetection", ["outlinecolor": "1 1 0", "outlinecolorbg": "0 0 1", "size": 1]),
+            ("contrastbasedsharpness", ["Noise Alpha": 0.5]),
+            ("nitro", ["speed": "0 1 0 -1", "colorstart": "0 1 0", "colorend": "0 0 1"]),
+            ("channeloffset", ["redchanneloffset": 0.1, "greenchanneloffset": -0.3]),
+            ("pyramidbloom", ["radius": 1, "strength": 1, "threshold": 0.1]),
+            ("layeredblur", ["scale": "2 2", "compositeoffset": "4 4"])
+        ]
+        let original = pixels(splitImage)
+        for (name, parameters) in tests {
+            let raw: Object = ["file": "effects/\(name)/effect.json", "passes": [["constantshadervalues": parameters]]]
+            let layer = try XCTUnwrap(LayerEffect(raw, bindings: Bindings([:]), resources: resources))
+            let image = try layer.apply(to: splitImage, time: 1, canvas: splitImage, pointer: CGPoint(x: 1, y: 0.5))
+            XCTAssertEqual(image.extent, filterBox, name)
+            XCTAssertFalse(pixels(image) == original, name)
+        }
+        let invalid: Object = ["constantshadervalues": ["scale": "0 1"]]
+        let broken = try WorkshopFilter(name: "transform", passes: [invalid], bindings: Bindings([:]), resources: resources)
+        XCTAssertThrowsError(try broken.apply(to: splitImage, time: 0, pointer: .zero, spectrum: [], canvas: splitImage))
+        XCTAssertThrowsError(try WorkshopFilter(name: "shifthue", passes: [["command": "copy"]],
+                                                bindings: Bindings([:]), resources: resources))
+    }
+
+    func testCursorRipplesRequireMotionAndResetOnSeek() throws {
+        let passes: [Object] = [["constantshadervalues": ["ripplescale": 1]],
+                                ["constantshadervalues": ["ripplespeed": 0.4, "rippledecay": 1]],
+                                ["constantshadervalues": ["ripplestrength": 1]]]
+        let spec: Object = ["file": "effects/cursorripple/effect.json", "passes": passes]
+        let layer = try XCTUnwrap(LayerEffect(spec, bindings: Bindings([:]), resources: fixture([:])))
+        func frame(_ time: Double, _ x: Double) throws -> [UInt8] {
+            let image = try layer.apply(to: splitImage, time: time, canvas: splitImage, pointer: CGPoint(x: x, y: 0.5))
+            return pixels(image)
+        }
+        let base = pixels(splitImage)
+        XCTAssertTrue(try frame(0, 0.1) == base)
+        XCTAssertFalse(try frame(0.1, 0.34) == base)
+        XCTAssertTrue(try frame(0, 0.34) == base)
+    }
+
+    func testRefractionUsesCanvasAndNormalTexture() throws {
+        let map = CIImage(color: CIColor(red: 0.95, green: 0.95, blue: 0.95)).cropped(to: filterBox)
+        let resources = try fixture([:], images: ["map.png": map])
+        let pass: Object = ["textures": [NSNull(), NSNull(), "map.png"], "constantshadervalues": ["strength": 0.2]]
+        let layer = try XCTUnwrap(LayerEffect(["file": "effects/refraction/effect.json", "passes": [Object(), pass]],
+                                              bindings: Bindings([:]), resources: resources))
+        XCTAssertFalse(layer.independentOfCanvas)
+        let result = try layer.apply(to: CIImage(color: .clear).cropped(to: filterBox), time: 0, canvas: splitImage)
+        let colors = pixels(result)
+        XCTAssertEqual(colors[3], 255)
+        XCTAssertFalse(colors == pixels(splitImage))
+    }
+
+    func testFrequencyGlowUsesHostSpectrumOnly() throws {
+        let values: Object = ["Brightness": 1, "Color": "0 1 0", "Fixed Size": "1 1", "Max Freq Range": 1,
+                              "Min Freq Range": 0, "Radius": 0.5, "Suppression": 1]
+        let spec: Object = ["file": path, "passes": [["constantshadervalues": values]]]
+        let layer = try XCTUnwrap(LayerEffect(spec, bindings: Bindings([:]), resources: single("test_shader")))
+        XCTAssertTrue(layer.usesSpectrum)
+        let black = CIImage(color: .black).cropped(to: filterBox)
+        let quiet = try layer.apply(to: black, time: 1, canvas: black)
+        XCTAssertTrue(pixels(quiet) == pixels(black))
+        let loud = try layer.apply(to: black, time: 1, canvas: black, spectrum: [Float](repeating: 1, count: 128))
+        XCTAssertGreaterThan(pixels(loud)[(32 * 64 + 32) * 4 + 1], 220)
+        XCTAssertThrowsError(try layer.apply(to: black, time: 1, canvas: black, spectrum: [0]))
+        XCTAssertThrowsError(try layer.apply(to: black, time: 1, canvas: black, spectrum: [Float](repeating: .nan, count: 128)))
+    }
+
+    func testFourLevelBloomChecksEveryIntermediateAndAxis() throws {
+        let names = (0..<8).map { "buffer\($0)" }
+        let writes = [0,1,0,2,3,2,4,5,4,6,7,6,4,2,0]
+        var docs = [String: Object](), layout = [Object](), passes = [Object]()
+        for i in 0..<16 {
+            let isBlur = i < 12 && i % 3 != 0
+            let vertical = i % 3 == 2
+            let stage = i == 0 ? "lightmap" : i == 15 ? "apply" : i < 12 ? "downsample" : "upsample"
+            let shader = isBlur ? "blur_gaussian" : stage
+            let suffix = isBlur ? (vertical ? "_y" : "_x") : ""
+            let material = "materials/" + prefix + shader + suffix + ".json"
+            docs[material] = ["passes": [["shader": prefix + shader]]]
+            var links: [Object] = [["index": 0, "name": i == 0 ? "source" : names[writes[i - 1]]]]
+            if i == 15 { links.append(["index": 2, "name": "source"]) }
+            var route: Object = ["material": material, "bind": links]
+            if i < 15 { route["target"] = names[writes[i]] }
+            layout.append(route)
+            var values = Object()
+            if i == 0 { values = ["gamma": 1, "opacity": 1, "radius": 1, "strength": 1, "threshold": 0.2] }
+            if isBlur { values["radius"] = 1 }
+            if i == 15 { values["Tint"] = "0 1 0" }
+            var pass: Object = ["constantshadervalues": values]
+            if isBlur && vertical { pass["combos"] = ["VERTICAL": 1] }
+            passes.append(pass)
+        }
+        let targets = names.map { ["name": $0] }
+        docs[path] = ["fbos": targets, "passes": layout]
+        let resources = try fixture(docs)
+        let effect: Object = ["file": path, "passes": passes]
+        let layer = try XCTUnwrap(LayerEffect(effect, bindings: Bindings([:]), resources: resources))
+        XCTAssertTrue(layer.isStatic)
+        let image = try layer.apply(to: splitImage, time: 0, canvas: splitImage)
+        let before = pixels(splitImage), after = pixels(image)
+        let p = (32 * 64 + 33) * 4
+        XCTAssertGreaterThan(after[p + 1], before[p + 1])
+        XCTAssertEqual(after[p], before[p], accuracy: 1)
+        layout[12]["target"] = "foreign"
+        docs[path] = ["fbos": targets, "passes": layout]
+        XCTAssertNil(try WorkshopEffect.resolve(path: path, effect: effect, resources: fixture(docs)))
+        passes[11]["combos"] = ["VERTICAL": 0]
+        XCTAssertNil(try WorkshopEffect.resolve(path: path, effect: ["passes": passes], resources: resources))
+    }
+}
+
+extension WorkshopEffectTests {
+    func testScreenValidatesShadowRouteAndAppliesBothStages() throws {
+        let shadow = "materials/" + prefix + "shadow_map.json"
+        let screen = "materials/" + prefix + "crt_screen.json"
+        let first: Object = ["material": shadow, "bind": [["index": 0, "name": "in"]], "target": "shade"]
+        var second: Object = ["material": screen, "bind": [["index": 0, "name": "shade"], ["index": 1, "name": "in"]]]
+        func resources() throws -> SceneResources {
+            try fixture([shadow: ["passes": [["shader": prefix + "shadow_map"]]],
+                         screen: ["passes": [["shader": prefix + "crt_screen"]]],
+                         path: ["fbos": [["name": "shade"]], "passes": [first, second]]])
+        }
+        let matte: Object = ["Static noise": 0.5, "Resolution": 0.5, "Vignette": 0.1]
+        let display: Object = ["Scan line count": 0.5, "scan line strength": 0.4, "Brightness": 0.8, "Light bleed": 1,
+                               "Saturation": 0.7, "Frequency": 0.5, "flicker strength": 0.5, "Border size": "0.5 0.5"]
+        let passes = [["constantshadervalues": matte], ["constantshadervalues": display]]
+        let raw: Object = ["file": path, "passes": passes]
+        let layer = try XCTUnwrap(LayerEffect(raw, bindings: Bindings([:]), resources: resources()))
+        XCTAssertFalse(layer.isStatic)
+        let a = try layer.apply(to: splitImage, time: 0, canvas: splitImage)
+        let b = try layer.apply(to: splitImage, time: 2, canvas: splitImage)
+        XCTAssertEqual(a.extent, filterBox)
+        XCTAssertFalse(pixels(a) == pixels(splitImage))
+        XCTAssertFalse(pixels(a) == pixels(b))
+        second["bind"] = [["index": 0, "name": "shade"], ["index": 1, "name": "unrelated"]]
+        XCTAssertNil(try WorkshopEffect.resolve(path: path, effect: raw, resources: resources()))
+    }
+
+    func testNoiseRetainsOnlyKnownReferencesAndRejectsInvalidProjections() throws {
+        var values: Object = ["Color low": "0 0 1", "Color high": "0 1 0", "Thresholds": "0 1", "Magnitude": 1,
+                              "Opacity": 0.7, "Scale": "1 1", "animationspeed": 0.7, "Fractals": 99999,
+                              "Fractal influence": 0.7, "Fractal scaling": 2, "point0": "0 0", "point1": "1 0",
+                              "point2": "1 1", "point3": "0 1"]
+        let res = try single("procedural_noise")
+        func layer(_ target: String) throws -> LayerEffect {
+            let pass: Object = ["combos": ["PERSPSWITCH": 1, "WRITEALPHA": 1], "constantshadervalues": values,
+                                "textures": [NSNull(), NSNull(), NSNull(), target]]
+            guard let effect = try LayerEffect(["file": path, "passes": [pass]], bindings: Bindings([:]), resources: res)
+            else { throw SceneDrawingError.invalid("missing noise effect") }
+            return effect
+        }
+        let name = "_rt_imageLayerComposite_23_a"
+        let effect = try layer(name)
+        XCTAssertEqual(effect.referenceID, 23)
+        XCTAssertFalse(effect.independentOfCanvas)
+        XCTAssertThrowsError(try effect.apply(to: splitImage, time: 0, canvas: splitImage))
+        func rendered(_ effect: LayerEffect, _ time: Double, _ background: CIColor) throws -> [UInt8] {
+            let image = try effect.apply(to: splitImage, time: time, canvas: splitImage,
+                                         previousLayers: [23: CIImage(color: background).cropped(to: filterBox)])
+            XCTAssertEqual(image.extent, filterBox)
+            return pixels(image)
+        }
+        let a = try rendered(effect, 0, .black)
+        XCTAssertFalse(try rendered(effect, 1, .black) == a)
+        XCTAssertFalse(try rendered(effect, 0, .white) == a)
+        XCTAssertThrowsError(try layer("_rt_imageLayerComposite_23_a_b"))
+        XCTAssertThrowsError(try layer("_rt_imageLayerComposite_-1_b"))
+        values["point3"] = "1 1"
+        XCTAssertThrowsError(try rendered(layer(name), 0, .white))
+    }
+
+    func testWaveformsAreQuietWithoutHostAndValidateBothChannels() throws {
+        let settings: Object = ["Audio exponent": 1, "Color": "0 0 1", "Wave smoothness": 0.2,
+                                "Wave thickness": 1, "Opacity": 1, "Scope": 2, "Scale": 5, "Flow": 0.5]
+        let line: Object = ["曲线颜色": "1 0 0", "曲线粗细": 0.01, "整体振幅": 0.5, "垂直位置": 0.1,
+                            "频率范围 (0-63)": 63, "曲线透明度": 1, "区域颜色": "0 1 0"]
+        for (kind, values) in [("audio_responsive_oscilloscope", settings), ("audio_line", line)] {
+            let spec: Object = ["file": path, "passes": [["constantshadervalues": values]]]
+            let layer = try XCTUnwrap(LayerEffect(spec, bindings: Bindings([:]), resources: single(kind)))
+            XCTAssertTrue(layer.usesSpectrum)
+            XCTAssertFalse(layer.isStatic)
+            func frame(_ bins: [Float], _ time: Double = 0) throws -> [UInt8] {
+                let image = try layer.apply(to: splitImage, time: time, canvas: splitImage, spectrum: bins)
+                XCTAssertEqual(image.extent, filterBox)
+                return pixels(image)
+            }
+            let original = pixels(splitImage)
+            XCTAssertTrue(try frame([]) == original)
+            XCTAssertTrue(try frame([Float](repeating: 0, count: 128)) == original)
+            var signal = [Float](repeating: 0, count: 128)
+            for index in 64..<124 { signal[index] = 1 }
+            let active = try frame(signal)
+            XCTAssertFalse(active == original)
+            if kind.hasSuffix("oscilloscope") { XCTAssertFalse(try frame(signal, 2) == active) }
+            XCTAssertThrowsError(try frame([1]))
+            signal[0] = .infinity
+            XCTAssertThrowsError(try frame(signal))
+        }
+    }
+
+    func testFrameMasksFadeAndDisplayControlsModifyPixels() throws {
+        let tests: [(String, Object)] = [
+            ("framebuilder", ["size": "0.7 0.7", "notchsize": 0.5, "thickness": 0.08, "framecolor": "1 1 0",
+                              "framealpha": "1 0", "insidealpha": "0 1", "outalpha": "0 0", "position": "0 0"]),
+            ("roundedmask", ["size": "1 1", "radius": 1, "softness": 1]),
+            ("cornersway", ["strength": 10, "cornerweights": "1 1 0 0", "directionweights": "1 0"]),
+            ("distortionglitch", ["bouncex": 0.2, "fault1multiplier": 0.5, "cainterlacex": 0.01, "noiseopacity": 0.5]),
+            ("lensdistorsion", ["center": "0.3 0.6", "chromaticaberration": 0.8, "distorsion1": 0.1, "zoom": 0.7]),
+            ("tonemapping", ["exposureadjustment": 0.4, "whiteleveladjustment": 4]),
+            ("fadeout", ["Age in Seconds": 2]),
+            ("backgroundblend", ["blendoffset": "0 0", "blendscale": 1.2])
+        ]
+        let original = pixels(splitImage), res = try fixture([:])
+        for (name, settings) in tests {
+            let filter = try WorkshopFilter(name: name, passes: [["constantshadervalues": settings]],
+                                            bindings: Bindings([:]), resources: res)
+            let canvas = CIImage(color: .black).cropped(to: filterBox)
+            let result = try filter.apply(to: splitImage, time: 1, pointer: .zero, spectrum: [], canvas: canvas)
+            XCTAssertEqual(result.extent, filterBox)
+            let bytes = pixels(result)
+            XCTAssertFalse(bytes == original, name)
+            if name == "roundedmask" || name == "framebuilder" {
+                XCTAssertLessThan(bytes[3], 10)
+                XCTAssertEqual(bytes[(32 * 64 + 32) * 4 + 3], 255)
+            }
+            if name == "fadeout" { XCTAssertEqual(bytes[3], 128, accuracy: 1) }
+        }
+    }
+}
+
+extension WorkshopEffectTests {
+    func testBasicNoiseUsesVectorAmplitudeWithoutRequiringFractalControls() throws {
+        let resources = try single("procedural_noise")
+        var values: Object = ["Color high": "1 1 1", "Color low": "0 0 0", "Thresholds": "0 1", "Magnitude": "1 1",
+                              "Opacity": 1, "Scale": "1 0.75", "animationspeed": 0, "Gradient": 1,
+                              "Exponent": 1, "Offset": "0 0", "Seed": 0]
+        func spec() -> Object { ["file": path, "passes": [["constantshadervalues": values]]] }
+        let layer = try XCTUnwrap(LayerEffect(spec(), bindings: Bindings([:]), resources: resources))
+        let output = try layer.apply(to: splitImage, time: 0, canvas: splitImage)
+        let bytes = pixels(output)
+        XCTAssertFalse(bytes == pixels(splitImage))
+        XCTAssertGreaterThan(Set(stride(from: 0, to: bytes.count, by: 4).map { bytes[$0] }).count, 10)
+        values["Fractal influence"] = 0.1
+        XCTAssertNil(try WorkshopEffect.resolve(path: path, effect: spec(), resources: resources))
+    }
+
+    func testRefractionRecognizesOnlyFixedBackgroundComposition() throws {
+        let name = "materials/" + prefix + "refract.json"
+        var backdrop: Object = ["material": "materials/util/effectcomposebackground.json", "compose": true]
+        func resources() throws -> SceneResources {
+            try fixture([name: ["passes": [["shader": prefix + "refract"]]],
+                         path: ["passes": [backdrop, ["material": name]]]])
+        }
+        let pass: Object = ["constantshadervalues": ["strength": 0.1, "scale": "1 2"],
+                            "textures": [NSNull(), "normal.png"]]
+        let spec: Object = ["file": path, "passes": [Object(), pass]]
+        let normalized = try XCTUnwrap(WorkshopEffect.resolve(path: path, effect: spec, resources: resources()))
+        XCTAssertEqual(normalized["file"] as? String, "effects/refraction/effect.json")
+        let stages = try normalized.objects("passes", limit: 2)
+        let samplers = try XCTUnwrap(stages.last?["textures"] as? [Any])
+        XCTAssertEqual(samplers.count, 3)
+        XCTAssertTrue(samplers[1] is NSNull)
+        XCTAssertEqual(samplers.last as? String, "normal.png")
+        backdrop["command"] = "unexpected"
+        XCTAssertNil(try WorkshopEffect.resolve(path: path, effect: spec, resources: resources()))
+        backdrop.removeValue(forKey: "command")
+        let bad: Object = ["file": path, "passes": [["target": "foreign"], pass]]
+        XCTAssertNil(try WorkshopEffect.resolve(path: path, effect: bad, resources: resources()))
+    }
+}
+
+extension WorkshopEffectTests {
+    func testHistoryTransferAcceptsOnlyFixedPairAndNeverProducesACommand() throws {
+        let begin = "materials/" + prefix + "motion_blur_accumulation.json"
+        let end = "materials/" + prefix + "motion_blur_combine.json"
+        let first: Object = ["material": begin, "target": "now", "bind": [
+            ["index": 0, "name": "source"], ["index": 1, "name": "prior"]
+        ]]
+        let last: Object = ["material": end, "bind": [["index": 0, "name": "now"]]]
+        var transfer: Object = ["command": "copy", "source": "now", "target": "prior"]
+        func resources() throws -> SceneResources {
+            let definition: Object = ["passes": [first, transfer, last], "fbos": [["name": "prior"], ["name": "now"]]]
+            return try fixture([path: definition,
+                                begin: ["passes": [["shader": prefix + "motion_blur_accumulation"]]],
+                                end: ["passes": [["shader": prefix + "motion_blur_combine"]]]])
+        }
+        let firstPass: Object = ["constantshadervalues": ["rate": 0.25]]
+        let raw: Object = ["file": path, "passes": [firstPass, Object()]]
+        let normalized = try XCTUnwrap(WorkshopEffect.resolve(path: path, effect: raw, resources: resources()))
+        XCTAssertEqual(normalized["file"] as? String, "effects/motionblur/effect.json")
+        let passes = try normalized.objects("passes", limit: 2)
+        XCTAssertEqual(passes.count, 2)
+        XCTAssertTrue(passes.allSatisfy { $0["command"] == nil && $0["source"] == nil && $0["target"] == nil })
+        transfer["target"] = "external"
+        XCTAssertNil(try WorkshopEffect.resolve(path: path, effect: raw, resources: resources()))
+        transfer["target"] = "prior"
+        transfer["command"] = "other"
+        XCTAssertNil(try WorkshopEffect.resolve(path: path, effect: raw, resources: resources()))
+        transfer["command"] = "copy"
+        transfer["script"] = "unrecognized"
+        XCTAssertThrowsError(try WorkshopEffect.resolve(path: path, effect: raw, resources: resources()))
+    }
+
+    func testDotPatternMovesAndClippingUsesBackdropCoverage() throws {
+        let dotted: Object = ["Alpha": 1, "Color": "1 0.6 0.3", "Default Circle Size": 0.1, "Map Influence": 0.2,
+                              "Movement": "0 2", "Noise Movement": "2 1", "Rotate": 0.5, "Scale": 9, "Smoothing": 0.2]
+        let raw: Object = ["file": path, "passes": [["constantshadervalues": dotted]]]
+        let layer = try XCTUnwrap(LayerEffect(raw, bindings: Bindings([:]), resources: single("dot_matrix_mobile_fix")))
+        let source = splitImage
+        let a = try layer.apply(to: source, time: 0, canvas: source)
+        let b = try layer.apply(to: source, time: 1, canvas: source)
+        XCTAssertFalse(pixels(a) == pixels(source))
+        XCTAssertFalse(pixels(a) == pixels(b))
+        let mask: Object = ["file": path, "passes": [Object()]]
+        let clip = try XCTUnwrap(LayerEffect(mask, bindings: Bindings([:]), resources: single("clipping_mask")))
+        XCTAssertFalse(clip.independentOfCanvas)
+        let backdrop = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 32, height: 64))
+            .composited(over: CIImage(color: .clear).cropped(to: filterBox))
+        let bytes = pixels(try clip.apply(to: source, time: 0, canvas: backdrop))
+        XCTAssertEqual(bytes[3], 255)
+        XCTAssertEqual(bytes[4 * 63 + 3], 0)
+    }
+}
+
+extension WorkshopEffectTests {
+    func testVersionedTintOnlyAcceptsNeutralPowerAndDefaultAlphaWriting() throws {
+        let image = "workshop/987/color.png"
+        let resources = try fixture([:], images: [image: CIImage(color: .white).cropped(to: filterBox)])
+        func material(_ power: Any, alphaWriting: String = "default", version: Int = 2) throws -> Material? {
+            let params: Object = ["color": "0.25 1 0.5", "Alpha": ["user": "level", "value": 1.0], "Power": power]
+            let pass: Object = ["shader": "workshop/987/tint", "blending": "translucent",
+                                "cullmode": "nocull", "depthtest": "disabled", "depthwrite": "disabled",
+                                "alphawriting": alphaWriting, "combos": ["version": version], "textures": [image],
+                                "constantshadervalues": params]
+            return try FragmentImageMaterial.resolve("workshop/987/tint", passes: [pass], resources: resources,
+                                                     bindings: Bindings(["level": "0.75"]))
+        }
+        let resolved = try XCTUnwrap(material(1))
+        XCTAssertEqual(resolved.alpha, 0.75)
+        XCTAssertEqual(resolved.tint.x, 0.25)
+        XCTAssertEqual(resolved.tint.y, 1)
+        XCTAssertTrue(resolved.programs.isEmpty)
+        XCTAssertThrowsError(try material(2))
+        XCTAssertThrowsError(try material(true))
+        XCTAssertThrowsError(try material(["user": "exponent", "value": 1]))
+        XCTAssertThrowsError(try material(1, alphaWriting: "forced"))
+        XCTAssertThrowsError(try material(1, version: 3))
+    }
+
+    func testStockTintWavesRequireExactControlsAndRespectMaskDirectionAndTime() throws {
+        let black = CIImage(color: .black).cropped(to: filterBox)
+        let white = CIImage(color: .white).cropped(to: filterBox)
+        let resources = try fixture([:], images: ["black.png": black, "white.png": white])
+        let parameters: Object = ["brightness": ["user": "gain", "value": 1], "length": 1, "colormode": 0, "speedx": 0.25]
+        func descriptor(_ mode: Int, _ texture: String) -> Object {
+            let pass: Object = ["combos": ["HUEMODE": mode], "constantshadervalues": parameters,
+                                "textures": [NSNull(), texture]]
+            return ["file": "effects/tint/effect.json", "passes": [pass]]
+        }
+        func effect(_ mode: Int, _ texture: String, gain: Double = 1) throws -> LayerEffect? {
+            try LayerEffect(descriptor(mode, texture), bindings: Bindings(["gain": String(gain)]), resources: resources)
+        }
+        func frame(_ layer: LayerEffect, time: Double = 0) throws -> [UInt8] {
+            pixels(try layer.apply(to: white, time: time, canvas: black))
+        }
+        let x = try XCTUnwrap(effect(0, "white.png")), y = try XCTUnwrap(effect(1, "white.png"))
+        XCTAssertFalse(x.isStatic)
+        let base = try frame(x)
+        XCTAssertFalse(try frame(y) == base)
+        XCTAssertFalse(try frame(x, time: 1) == base)
+        XCTAssertTrue(try frame(XCTUnwrap(effect(0, "black.png"))) == pixels(white))
+        XCTAssertTrue(try frame(XCTUnwrap(effect(1, "white.png", gain: 0))) == pixels(black))
+        XCTAssertThrowsError(try effect(2, "white.png"))
+        XCTAssertThrowsError(try effect(1, "_rt_fullframebuffer"))
+        let unknown: Object = ["file": "effects/tint/effect.json", "passes": [["constantshadervalues": parameters]]]
+        XCTAssertNil(try WorkshopEffect.resolve(path: "effects/tint/effect.json", effect: unknown, resources: resources))
+    }
+}
+
+extension WorkshopEffectTests {
+    func testScrollingTintUsesFixedLocalControlsWithoutAnInclude() throws {
+        let shader = "workshop/321/custom_tint", file = "workshop/321/chips.png"
+        let white = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 32, height: 64))
+        let source = white.composited(over: CIImage(color: .black).cropped(to: filterBox))
+        let resources = try fixture([:], images: [file: source])
+        let values: Object = ["Bright": 1, "Power": 1, "Scroll 1 X": 0.5, "Scroll 1 Y": 0,
+                              "color": ["user": "accent", "value": "0 0 1"]]
+        var pass: Object = ["blending": "translucent", "shader": shader, "textures": [file],
+                            "constantshadervalues": values]
+        func load() throws -> Material? {
+            try FragmentImageMaterial.resolve(shader, passes: [pass], resources: resources,
+                                              bindings: Bindings(["accent": "1 0 0"]))
+        }
+        func sample(_ material: Material, time: Double) throws -> [UInt8] {
+            let program = try XCTUnwrap(material.programs.first)
+            XCTAssertFalse(program.isStatic)
+            let input = material.texture.frame(at: time)
+            let out = try program.apply(to: input, time: time, canvas: input)
+            let offset = (32 * 64 + 12) * 4
+            return Array(pixels(out)[offset..<offset + 4])
+        }
+        let material = try XCTUnwrap(load())
+        XCTAssertEqual(try sample(material, time: 0), [255, 0, 0, 255])
+        XCTAssertEqual(try sample(material, time: 1), [0, 0, 0, 255])
+        pass["combos"] = Object()
+        pass["constantshadervalues"] = values.merging(["Alpha": 0.5]) { _, new in new }
+        let half = try XCTUnwrap(load())
+        XCTAssertEqual(try sample(half, time: 0)[3], 128, accuracy: 1)
+        pass["combos"] = ["arbitrary": 1]
+        XCTAssertThrowsError(try load())
+        pass.removeValue(forKey: "combos")
+        for key in ["Power", "Extra"] {
+            pass["constantshadervalues"] = values.merging([key: 2]) { _, new in new }
+            XCTAssertThrowsError(try load())
+        }
+        pass["constantshadervalues"] = values
+        pass["textures"] = ["workshop/321/../321/chips.png"]
+        XCTAssertThrowsError(try load())
+        pass["textures"] = [file, file]
+        XCTAssertThrowsError(try load())
+        pass["textures"] = [file]
+        pass["shader"] = "workshop/321/unrelated"
+        XCTAssertThrowsError(try load())
+    }
+
+    func testExplicitLensAspectAndSpinFalloffAreRetained() throws {
+        let resources = try single("lens_distorsion")
+        let parameters: Object = ["Chromatic aberration": 0, "Distorsion 1": 0.7, "Distorsion 2": 0.1,
+                                  "Focus length": 1, "General": 1, "Zoom": 1, "center": "0.25 0.5", "size": 1]
+        func rendered(_ ratio: Double) throws -> [UInt8] {
+            let values = parameters.merging(["ratio": ratio]) { _, new in new }
+            let spec: Object = ["file": path, "passes": [["constantshadervalues": values]]]
+            let lens = try XCTUnwrap(LayerEffect(spec, bindings: Bindings([:]), resources: resources))
+            return pixels(try lens.apply(to: splitImage, time: 0, canvas: splitImage))
+        }
+        XCTAssertFalse(try rendered(1) == rendered(0.35))
+        let spin: Object = ["angle": 0, "center": "0.5 0.5", "size": 0.2, "ratio": 1, "feather": 0.1, "speed": 0.25]
+        let raw: Object = ["file": path, "passes": [["constantshadervalues": spin]]]
+        let desc = try XCTUnwrap(WorkshopEffect.resolve(path: path, effect: raw, resources: single("spin")))
+        let loaded = try desc.objects("passes", limit: 1)
+        let retained = try XCTUnwrap(loaded.first?["constantshadervalues"] as? Object)
+        XCTAssertEqual(Set(retained.keys), Set(spin.keys))
+    }
+}
+
+extension WorkshopEffectTests {
+    func testMaskedLensRequiresKnownVariantAndDepthMapUsesPointer() throws {
+        let values: Object = ["Chromatic aberration": 0.25, "Distorsion 1": 0.2, "Distorsion 2": 0,
+                              "Focus length": 1, "General": 0.5, "Zoom": 1, "Center": "0.3 0.5"]
+        var pass: Object = ["constantshadervalues": values, "textures": [NSNull(), "white.png"],
+                            "combos": ["TYPE": 1, "INVERT": 0]]
+        let lens = try single("lens_distorsion")
+        func normalized() throws -> Object? {
+            try WorkshopEffect.resolve(path: path, effect: ["file": path, "passes": [pass]], resources: lens)
+        }
+        let resources = try fixture([:], images: ["white.png": CIImage(color: .white).cropped(to: filterBox)])
+        let spec = try XCTUnwrap(normalized())
+        let effect = try XCTUnwrap(LayerEffect(spec, bindings: Bindings([:]), resources: resources))
+        let result = try effect.apply(to: splitImage, time: 0, canvas: splitImage)
+        XCTAssertFalse(pixels(result) == pixels(splitImage))
+        pass["combos"] = ["TYPE": 1, "INVERT": 1]
+        XCTAssertNil(try normalized())
+        pass["combos"] = ["TYPE": 2, "INVERT": 0]
+        XCTAssertNil(try normalized())
+        let depth: Object = ["1. strength/ distance": 1, "2. midlevel": 0, "3. normalize to center": 1,
+                             "4. invert depth map": 0]
+        let field: Object = ["constantshadervalues": depth, "textures": [NSNull(), "white.png"]]
+        let raw: Object = ["file": path, "passes": [field]]
+        let desc = try XCTUnwrap(WorkshopEffect.resolve(path: path, effect: raw, resources: single("depth_map")))
+        let parallax = try XCTUnwrap(LayerEffect(desc, bindings: Bindings([:]), resources: resources))
+        let left = try parallax.apply(to: splitImage, time: 0, canvas: splitImage, pointer: .zero)
+        let right = try parallax.apply(to: splitImage, time: 0, canvas: splitImage, pointer: CGPoint(x: 1, y: 1))
+        XCTAssertFalse(pixels(left) == pixels(right))
+    }
+
+    func testRibbonCurvesAreBoundedAndSineInputStaysLocal() throws {
+        let values: Object = ["Number of ribbons": 1_000_000, "Twist period": 1, "Wave period": 1.25]
+        let raw: Object = ["file": path, "passes": [["constantshadervalues": values]]]
+        let effect = try XCTUnwrap(LayerEffect(raw, bindings: Bindings([:]), resources: single("wave_gfx")))
+        let a = try effect.apply(to: splitImage, time: 0, canvas: splitImage)
+        let b = try effect.apply(to: splitImage, time: 0.8, canvas: splitImage)
+        XCTAssertEqual(a.extent, filterBox)
+        XCTAssertFalse(pixels(a) == pixels(b))
+        let sine: Object = ["Amplitude": 1, "Frequency": 0.2, "Intensity": 0.2, "Offset": "0 0", "Speed": 0.5,
+                            "Thickness": 2, "Wave Color": "0 1 0", "Wave Opacity": 1]
+        let pass: Object = ["constantshadervalues": sine, "textures": ["_rt_imageLayerComposite_40_a"],
+                            "combos": ["AUDIOPROCESSING": 3]]
+        let wave: Object = ["file": path, "passes": [pass]]
+        let res = try single("sine_wave")
+        XCTAssertNil(try WorkshopEffect.resolve(path: path, effect: wave, resources: res, layerID: 20))
+        let layer = try XCTUnwrap(LayerEffect(wave, bindings: Bindings([:]), resources: res, layerID: 40))
+        XCTAssertTrue(layer.usesSpectrum)
+        let baseline = try layer.apply(to: splitImage, time: 0, canvas: splitImage)
+        let responsive = try layer.apply(to: splitImage, time: 0, canvas: splitImage,
+                                         spectrum: [Float](repeating: 0.5, count: 128))
+        XCTAssertFalse(pixels(responsive) == pixels(baseline))
+    }
+
+    func testPixelScaleAndRadialBlurPreserveSourceExtent() throws {
+        let pixelsSpec: Object = ["file": path, "passes": [["constantshadervalues": ["resolution_scale": 0.11]]]]
+        let pixelate = try XCTUnwrap(LayerEffect(pixelsSpec, bindings: Bindings([:]), resources: single("pixelate")))
+        // Move the edge off the grid origin so a pixel spans both sides.
+        let edge = splitImage.clampedToExtent().transformed(by: .init(translationX: 3, y: 0)).cropped(to: filterBox)
+        let result = try pixelate.apply(to: edge, time: 0, canvas: edge)
+        XCTAssertEqual(result.extent, filterBox)
+        XCTAssertFalse(pixels(result) == pixels(edge))
+        let settings: Object = ["center": "0.3 0.5", "scale": 8]
+        let radial: Object = ["file": "effects/blurradial/effect.json", "passes": [["constantshadervalues": settings]]]
+        let layer = try XCTUnwrap(LayerEffect(radial, bindings: Bindings([:]), resources: fixture([:])))
+        let output = try layer.apply(to: splitImage, time: 0, canvas: splitImage)
+        XCTAssertEqual(output.extent, filterBox)
+        XCTAssertFalse(pixels(output) == pixels(splitImage))
+    }
+}
+
+extension WorkshopEffectTests {
+    func testHighlightBloomSeparatesSourceAndOutputMasksAndRespectsControls() throws {
+        let names = ["lightmap", "blur_gaussian_x", "blur_gaussian_y", "apply"]
+        var layout = [Object](), docs = [String: Object]()
+        for (i, name) in names.enumerated() {
+            let material = "materials/" + prefix + name + ".json"
+            docs[material] = ["passes": [["shader": prefix + ((i == 1 || i == 2) ? "blur_gaussian" : name)]]]
+            var links: [Object] = [["index": 0, "name": ["in", "a", "b", "a"][i]]]
+            if i == 3 { links.append(["index": 2, "name": "in"]) }
+            var route: Object = ["material": material, "bind": links]
+            if i < 3 { route["target"] = i == 1 ? "b" : "a" }
+            layout.append(route)
+        }
+        docs[path] = ["passes": layout, "fbos": [["name": "a"], ["name": "b"]]]
+        let dark = CIImage(color: .black).cropped(to: filterBox)
+        let light = CIImage(color: .white).cropped(to: filterBox)
+        let left = light.cropped(to: CGRect(x: 0, y: 0, width: 32, height: 64)).composited(over: dark)
+        let right = light.cropped(to: CGRect(x: 32, y: 0, width: 32, height: 64)).composited(over: dark)
+        let res = try fixture(docs, images: ["left.png": left, "right.png": right, "black.png": dark])
+        func result(threshold: Double = 0.2, opacity: Double = 1, source: String = "left.png") throws -> [UInt8] {
+            let lightmap: Object = ["Threshold": threshold, "Gamma": 1, "Damp brightness": 1]
+            let apply: Object = ["strength": 1, "Opacity": opacity, "Tint": "0 1 0"]
+            let passes: [Object] = [
+                ["constantshadervalues": lightmap, "textures": [NSNull(), source]],
+                ["constantshadervalues": ["radius": 3]],
+                ["combos": ["VERTICAL": 1], "constantshadervalues": ["radius": 3]],
+                ["constantshadervalues": apply, "textures": [NSNull(), "right.png"]]
+            ]
+            let effect = try XCTUnwrap(LayerEffect(["file": path, "passes": passes],
+                                                   bindings: Bindings([:]), resources: res))
+            return pixels(try effect.apply(to: left, time: 0, canvas: dark))
+        }
+        let before = pixels(left)
+        XCTAssertTrue(try result(opacity: 0) == before)
+        XCTAssertTrue(try result(threshold: 1.1) == before)
+        XCTAssertTrue(try result(source: "black.png") == before)
+        let halo = try result()
+        let p = (32 * 64 + 33) * 4
+        XCTAssertGreaterThan(halo[p + 1], 0)
+        XCTAssertEqual(halo[p], 0)
+        XCTAssertEqual(halo[p + 2], 0)
+        XCTAssertEqual(halo[p + 4 * 24 + 1], 0)
+    }
+}

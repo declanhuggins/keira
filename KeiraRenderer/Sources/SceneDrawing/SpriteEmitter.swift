@@ -1,0 +1,643 @@
+// SPDX-License-Identifier: MIT
+
+import CoreImage
+
+struct SpriteSystem {
+    let material: Material
+    let capacity: Int
+    private let emitters: [SpriteEmitter]
+    private let trail: SpriteTrail?
+    private let rope: ParticleRope?
+    private let drawsHead: Bool
+    private let children: [ParticleChild]
+    var hasMovement: Bool {
+        emitters.contains(where: \.hasMovement) || children.contains(where: \.hasMovement)
+    }
+    var usesSpectrum: Bool {
+        emitters.contains(where: \.usesSpectrum) || children.contains { $0.usesSpectrum }
+    }
+
+    init(_ path: String, layer: Object, resources: SceneResources, bindings: Bindings) throws {
+        var remaining = 16
+        try self.init(path, layer: layer, resources: resources, bindings: bindings, ancestors: [], remaining: &remaining)
+    }
+
+    private init(_ path: String, layer: Object, resources: SceneResources, bindings: Bindings,
+                 ancestors: Set<String>, remaining: inout Int) throws {
+        let key = path.replacingOccurrences(of: "\\", with: "/").lowercased()
+        guard !ancestors.contains(key) else { throw SceneDrawingError.invalid("particle system cycle") }
+        guard remaining > 0, ancestors.count < 4 else { throw SceneDrawingError.budget("child particle systems") }
+        remaining -= 1
+        let spec = try resources.json(path)
+        let emissions = try spec.objects("emitter", limit: 16)
+        guard !emissions.isEmpty else { throw SceneDrawingError.invalid("particle emitter") }
+        let renderers = try spec.objects("renderer", limit: 2)
+        let renderer = renderers.first ?? [:]
+        let style = try renderer.text("name", default: "sprite").lowercased()
+        drawsHead = renderers.count == 2
+        if drawsHead {
+            guard style == "sprite", try renderers[1].text("name").lowercased() == "spritetrail" else {
+                throw SceneDrawingError.unsupported("combined particle renderers")
+            }
+            trail = try SpriteTrail(renderers[1], bindings: bindings)
+        } else {
+            trail = try style == "spritetrail" ? SpriteTrail(renderer, bindings: bindings) : nil
+        }
+        guard trail != nil || ["sprite", "spriterenderer", "renderersprite", "rope", "ropetrail"].contains(style) else {
+            throw SceneDrawingError.unsupported("particle renderer \(style)")
+        }
+        guard let reference = (spec["material"] ?? renderer["material"]) as? String else {
+            throw SceneDrawingError.invalid("particle material")
+        }
+        material = try resources.material(reference, bindings: bindings)
+        emitters = try emissions.enumerated().map { index, emission in
+            try SpriteEmitter(spec, emission: emission, index: index, layer: layer, bindings: bindings)
+        }
+        let parentCount = emitters.reduce(0) { $0 + $1.capacity }
+        guard try Double(parentCount) <= bindings.scalar(spec, "maxcount", 1000) else {
+            throw SceneDrawingError.unsupported("shared particle pool exhaustion")
+        }
+        if style == "rope" || style == "ropetrail" {
+            rope = try ParticleRope(renderer, isTrail: style == "ropetrail", capacity: parentCount,
+                                    bindings: bindings, system: ancestors.isEmpty ? spec : nil)
+        } else {
+            rope = nil
+        }
+        var list = [ParticleChild]()
+        var total = parentCount * (rope?.steps ?? (drawsHead ? 2 : 1))
+        for item in try spec.objects("children", limit: 8) {
+            guard try bindings.scalar(item, "enabled", 1) != 0 else { continue }
+            let child = try SpriteSystem(item.text("name"), layer: item, resources: resources, bindings: bindings,
+                                         ancestors: ancestors.union([key]), remaining: &remaining)
+            let rule = try ParticleChild(system: child, item: item, parentCount: parentCount, bindings: bindings)
+            total += max(1, child.capacity) * rule.instances
+            guard total <= 65_536 else { throw SceneDrawingError.budget("child particle capacity") }
+            list.append(rule)
+        }
+        children = list
+        capacity = total
+    }
+
+    func draw(_ source: CIImage, time: Double, transform: CGAffineTransform,
+              blend: Blend, canvas: inout CIImage, pointer: CGPoint? = nil,
+              spectrum: [Float] = [], wind: CGSize = .zero, budget: ParticleFrameBudget = ParticleFrameBudget(),
+              sink: ParticleSink? = nil, instance: UInt64 = 0) throws -> Bool {
+        var drew = false
+        let local = pointer.map { $0.applying(transform.inverted()) }.map { Vector($0.x, $0.y, 0, 0) }
+        let acceleration = wind.applying(transform.inverted())
+        let localWind = Vector(acceleration.width, acceleration.height, 0, 0)
+        var events = ParticleEvents(children)
+        for emitter in emitters {
+            if drawsHead {
+                // The additional head shares the same deterministic births
+                // and must not trigger child events a second time.
+                var none = ParticleEvents([])
+                if try emitter.draw(source, time: time, transform: transform, spriteScale: material.spriteScale,
+                                    blend: blend, canvas: &canvas, trail: nil, rope: nil, pointer: local,
+                                    instance: instance, events: &none, spectrum: spectrum, wind: localWind,
+                                    budget: budget, sink: sink) {
+                    drew = true
+                }
+            }
+            if try emitter.draw(source, time: time, transform: transform, spriteScale: material.spriteScale,
+                                blend: blend, canvas: &canvas, trail: trail, rope: rope, pointer: local,
+                                instance: instance, events: &events, spectrum: spectrum, wind: localWind,
+                                budget: budget, sink: sink) {
+                drew = true
+            }
+        }
+        for child in children {
+            if try child.draw(events: events, time: time, transform: transform, canvas: &canvas,
+                              pointer: pointer, spectrum: spectrum, wind: wind,
+                              instance: instance, budget: budget, sink: sink) {
+                drew = true
+            }
+        }
+        return drew
+    }
+}
+
+/// Evaluate a bounded window of particle births at an absolute time. Seeking, dropping
+/// frames and changing the display rate do not accumulate simulation error.
+private struct SpriteEmitter {
+    private static func pickerRGB(_ raw: Vector) -> Vector {
+        let scale: Double = max(raw.x, raw.y, raw.z) > 1 ? 255 : 1
+        return Vector(raw.x / scale, raw.y / scale, raw.z / scale, 1)
+    }
+
+    private struct Change {
+        let start: Vector
+        let end: Vector
+        let first: Double
+        let last: Double
+
+        init(_ item: Object, bindings: Bindings) throws {
+            start = try bindings.vector(item, "startvalue", .white)
+            end = try bindings.vector(item, "endvalue", .white)
+            first = try bindings.scalar(item, "starttime").clamped(to: 0...1)
+            last = try bindings.scalar(item, "endtime", 1).clamped(to: first...1)
+        }
+
+        func at(_ age: Double) -> Vector {
+            if age < first { return start }
+            if age >= last { return end }
+            return start + (end - start) * ((age - first) / (last - first))
+        }
+    }
+    private struct Range {
+        let low: Vector
+        let high: Vector
+        let exponent: Double
+
+        init(_ value: Vector) { low = value; high = value; exponent = 1 }
+        init(low: Vector, high: Vector, exponent: Double) {
+            self.low = low
+            self.high = high
+            self.exponent = exponent
+        }
+
+        init(_ object: Object, bindings: Bindings, prefix: String = "", fallback: Vector = .zero) throws {
+            low = try bindings.vector(object, prefix + "min", fallback)
+            high = try bindings.vector(object, prefix + "max", low)
+            let power = try bindings.scalar(object, "exponent", 1)
+            guard (0...1000).contains(power) else { throw SceneDrawingError.invalid("particle exponent") }
+            // Some legacy rotation records use zero for an unbiased range.
+            exponent = power == 0 ? 1 : power
+        }
+
+        // Color endpoints describe one gradient. Independent channel draws
+        // would introduce new hues even between two shades of gray.
+        func sampleColor(_ random: inout ParticleRandom) -> Vector {
+            low + (high - low) * pow(random.next(), exponent)
+        }
+
+        func sample(_ random: inout ParticleRandom) -> Vector {
+            var t = Vector(random.next(), random.next(), random.next(), 0)
+            if exponent != 1 {
+                for index in 0..<3 { t[index] = pow(t[index], exponent) }
+            }
+            return low + (high - low) * t
+        }
+    }
+
+    let capacity: Int
+    private let sphere: Bool
+    private let birthPeriod: Int?
+    private let poolCycle: Double?
+    private let schedule: ParticleSchedule?
+    private let renewSlots: Bool
+    private let maximumLifetime: Double
+    private let sign: Vector
+    private let cone: Double
+    private let offset: Vector
+    private let directions: Vector
+    private let distance: Range
+    private let radialSpeed: Range
+    private let clockScale: Double
+    private let rate: Double
+    private let delay: Double
+    private let duration: Double
+    private let burst: Int
+    private let seed: UInt64
+    private let sizeTrack: Track
+    private let speedMultiplier: Double
+    private let lifetimeMultiplier: Double
+    private let opacityTrack: Track
+    private let colorTrack: Track
+    private let hasPicker: Bool
+    private var fixedSwatch: Vector?
+    private var lifetime = Range(Vector(repeating: 1))
+    private var size = Range(Vector(repeating: 8))
+    private var velocity = Range(.zero)
+    private var rotation = Range(.zero)
+    private var spin = Range(.zero)
+    private var opacity = Range(.white)
+    private var color = Range(.white)
+    private var gravity: Vector?
+    var hasMovement: Bool { gravity != nil }
+    private var drag = 0.0
+    private var fadeIn = 0.0
+    private var fadeOut = 1.0
+    private var sizeChange: Change?
+    private var colorChange: Change?
+    private var alphaChange: Change?
+    private var angularDrag = 0.0
+    private var angularForce: Double?
+    private var oscillators = [ParticleOscillator]()
+    private var gusts = [ParticleGust]()
+    private var fields = [ParticleTurbulence]()
+    private var forces = [ParticleAttraction]()
+    private var remaps = [ParticleRemap]()
+    private var vortices = [ParticleVortex]()
+    private var sequence: ParticleSequence?
+    var usesSpectrum: Bool {
+        fields.contains { $0.audio != nil } || vortices.contains { $0.audio != nil }
+    }
+
+    init(_ spec: Object, emission: Object, index: Int, layer: Object, bindings: Bindings) throws {
+        let name = try emission.text("name").lowercased()
+        switch name {
+        case "boxrandom", "box": sphere = false
+        case "sphererandom", "sphere": sphere = true
+        default: throw SceneDrawingError.unsupported("particle emitter \(name)")
+        }
+        offset = try bindings.vector(emission, emission["offset"] == nil ? "origin" : "offset")
+        directions = try bindings.vector(emission, "directions", .white)
+        // Legacy projects may use arbitrary signed magnitudes. Only
+        // direction matters; they must never scale the spawn radius.
+        let rawSign = try bindings.vector(emission, "sign")
+        sign = Vector(rawSign.x == 0 ? 0 : (rawSign.x > 0 ? 1 : -1), rawSign.y == 0 ? 0 : (rawSign.y > 0 ? 1 : -1), 0, 0)
+        cone = try bindings.scalar(emission, "cone")
+        guard (0...1).contains(cone) else {
+            throw SceneDrawingError.invalid("particle cone or sign")
+        }
+        let span = try Range(emission, bindings: bindings, prefix: "distance")
+        // Box emitters with just a maximum describe half-extents around
+        // their origin. Explicit minima preserve asymmetric ranges.
+        distance = !sphere && emission["distancemin"] == nil
+            ? Range(low: -span.high, high: span.high, exponent: span.exponent) : span
+        radialSpeed = try Range(emission, bindings: bindings, prefix: "speed")
+        seed = UInt64(abs(try bindings.scalar(layer, "id", 1))) &+ 1 &+ UInt64(index) &* 0x2545F4914F6CDD1D
+        let instance = layer["instanceoverride"] as? Object ?? [:]
+        let overrides = try bindings.scalar(instance, "enabled", 1) == 0 ? [:] : instance
+        sizeTrack = try bindings.track(overrides, "size", .white)
+        speedMultiplier = try bindings.scalar(overrides, "speed", 1)
+        lifetimeMultiplier = try bindings.scalar(overrides, "lifetime", 1)
+        opacityTrack = try bindings.track(overrides, "alpha", .white)
+        hasPicker = overrides["colorn"] != nil
+        colorTrack = try bindings.track(overrides, hasPicker ? "colorn" : "color", .white, count: 3)
+        let count: Double
+        if let setting = overrides["count"] as? Object, let animation = setting["animation"] as? Object {
+            try setting.rejectActive(["script"])
+            schedule = try ParticleSchedule(bindings.track(overrides, "count", .white), timeline: animation)
+            count = 1
+        } else {
+            schedule = nil
+            count = try bindings.scalar(overrides, "count", 1)
+        }
+        // "rate" in the desktop property namespace is the built-in playback
+        // percentage. Only a direct link to that key has this meaning.
+        let setting = overrides["rate"] as? Object
+        let link = setting?["user"]
+        let descriptor = link as? Object
+        let key = link as? String ?? descriptor?["name"] as? String
+        let builtIn = key == "rate" && descriptor?["condition"] == nil && setting?["condition"] == nil
+        clockScale = try builtIn ? 100 : max(0, bindings.scalar(overrides, "rate", 1))
+        rate = try bindings.scalar(emission, "rate", 10) * count
+        let warmup = try max(0, bindings.scalar(spec, "starttime"))
+        delay = try bindings.scalar(emission, "delay") - warmup * clockScale
+        duration = try bindings.scalar(emission, "duration")
+        // Count scales continuous births only. An explicit burst is independent.
+        let requestedBurst = try bindings.scalar(emission, "instantaneous")
+        // These are requested attempts. Only live slots will be simulated.
+        guard rate >= 0, requestedBurst >= 0, duration >= 0, count >= 0,
+              (0...100).contains(lifetimeMultiplier), (0...1000).contains(sizeTrack.at(0).x),
+              abs(speedMultiplier) <= 100 else { throw SceneDrawingError.budget("particle emission") }
+        burst = Int(requestedBurst)
+        for item in try spec.objects("initializer", limit: 24) {
+            if try bindings.scalar(item, "enabled", 1) == 0 { continue }
+            let name = try item.text("name").lowercased()
+            switch name {
+            case "lifetimerandom": lifetime = try Range(item, bindings: bindings, fallback: .white)
+            case "sizerandom": size = try Range(item, bindings: bindings, fallback: .white)
+            case "alpharandom": opacity = try Range(item, bindings: bindings, fallback: .white)
+            case "colorrandom":
+                let bounds = try Range(item, bindings: bindings, fallback: .white)
+                let low = Self.pickerRGB(bounds.low), high = Self.pickerRGB(bounds.high)
+                if hasPicker && low == high {
+                    fixedSwatch = low
+                    color = Range(.white)
+                } else {
+                    fixedSwatch = nil
+                    color = Range(low: low, high: high, exponent: bounds.exponent)
+                }
+            case "velocityrandom", "angularvelocityrandom":
+                let prefix = item["speedmin"] != nil || item["speedmax"] != nil ? "speed" : ""
+                let values = try Range(item, bindings: bindings, prefix: prefix)
+                if name == "velocityrandom" { velocity = values } else { spin = values }
+            case "turbulentvelocityrandom":
+                gusts.append(try ParticleGust(item, bindings: bindings))
+            case "mapsequencebetweencontrolpoints", "mapsequencearoundcontrolpoint":
+                guard sequence == nil else { throw SceneDrawingError.unsupported("multiple particle sequences") }
+                sequence = try ParticleSequence(item, circle: name == "mapsequencearoundcontrolpoint",
+                                                system: spec, bindings: bindings)
+            case "rotationrandom": rotation = try Range(item, bindings: bindings)
+            default: throw SceneDrawingError.unsupported("particle initializer \(name)")
+            }
+        }
+        for item in try spec.objects("operator", limit: 24) {
+            if try bindings.scalar(item, "enabled", 1) == 0 { continue }
+            let name = try item.text("name").lowercased()
+            if let target = ParticleOscillator.Target(rawValue: name) {
+                oscillators.append(try ParticleOscillator(target, item: item, bindings: bindings))
+                continue
+            }
+            switch name {
+            case "movement":
+                guard gravity == nil else { continue }
+                gravity = try bindings.vector(item, "gravity")
+                drag = try bindings.scalar(item, "drag")
+            case "remapvalue":
+                remaps.append(try ParticleRemap(item, bindings: bindings))
+            case "turbulence":
+                fields.append(try ParticleTurbulence(item, bindings: bindings))
+            case "vortex":
+                vortices.append(try ParticleVortex(item, system: spec, bindings: bindings))
+            case "controlpointattract":
+                guard forces.count < 8 else { throw SceneDrawingError.budget("particle forces") }
+                forces.append(try ParticleAttraction(item, system: spec, bindings: bindings))
+            case "alphafade":
+                fadeIn = try bindings.scalar(item, "fadeintime", 0.1).clamped(to: 0...1)
+                fadeOut = try bindings.scalar(item, "fadeouttime", 0.9).clamped(to: fadeIn...1)
+            case "sizechange": sizeChange = try Change(item, bindings: bindings)
+            case "colorchange": colorChange = try Change(item, bindings: bindings)
+            case "alphachange": alphaChange = try Change(item, bindings: bindings)
+            case "angularmovement":
+                angularDrag = try bindings.scalar(item, "drag")
+                angularForce = try bindings.vector(item, "force").z
+            default: throw SceneDrawingError.unsupported("particle operator \(name)")
+            }
+        }
+        let maxAge = max(lifetime.low.x, lifetime.high.x) * lifetimeMultiplier
+        maximumLifetime = maxAge
+        if !remaps.isEmpty && gravity == nil { throw SceneDrawingError.unsupported("remap without movement") }
+        let maxCount = try bindings.scalar(spec, "maxcount", 1000)
+        guard maxAge > 0, maxAge <= 600, let limit = Int(exactly: maxCount), limit > 0 else {
+            throw SceneDrawingError.invalid("particle lifetime or count")
+        }
+        // Negative drag is exponential gain. Bound its exponent before any
+        // samples are evaluated, including after a very long seek.
+        for value in [drag, angularDrag] {
+            guard abs(value) <= 100, value * maxAge >= -20 else {
+                throw SceneDrawingError.budget("particle drag")
+            }
+        }
+        guard let attempts = Int(exactly: ceil(rate * (schedule?.peak ?? 1) * maxAge)),
+              attempts <= Int.max - burst else { throw SceneDrawingError.budget("particle capacity") }
+        capacity = min(limit, attempts + burst)
+        let fixed = schedule == nil && lifetime.low.x == lifetime.high.x
+        // A full pool pauses the emitter. Each group of N continuous
+        // births repeats once the first sprite expires and the next
+        // interval elapses. Seek directly without replaying past frames.
+        poolCycle = fixed && burst == 0 && rate > 0 && attempts >= limit
+            ? maxAge + 1 / rate : nil
+        birthPeriod = fixed && poolCycle == nil ? attempts : nil
+        renewSlots = schedule == nil && !fixed && burst == 0 &&
+            min(lifetime.low.x, lifetime.high.x) * lifetimeMultiplier * rate >= Double(limit)
+    }
+
+    /// The movement equation integrates constant acceleration with optional linear drag.
+    func draw(_ source: CIImage, time: Double, transform: CGAffineTransform,
+              spriteScale: Double, blend: Blend, canvas: inout CIImage, trail: SpriteTrail?,
+              rope: ParticleRope?, pointer: Vector?,
+              instance: UInt64, events: inout ParticleEvents, spectrum: [Float], wind: Vector,
+              budget: ParticleFrameBudget, sink: ParticleSink?) throws -> Bool {
+        guard time.isFinite, (0...1e12).contains(time) else { throw SceneDrawingError.invalid("particle time") }
+        guard clockScale > 0 else { return false }
+        let elapsed = time * clockScale - delay
+        guard elapsed.isFinite, elapsed <= 1e12 else { throw SceneDrawingError.invalid("particle clock") }
+        if let cursor = rope?.cursor,
+           try !cursor.record(pointer, at: elapsed, lifetime: maximumLifetime, bounds: canvas.extent) {
+            return false
+        }
+        guard elapsed >= 0, capacity > 0 else { return false }
+        let newest = duration == 0 ? elapsed : min(elapsed, duration)
+        if elapsed - newest >= maximumLifetime && !events.needsHistory { return false }
+        var baseline = 0.0
+        var due = newest * rate
+        if let poolCycle {
+            let groups = floor(newest / poolCycle)
+            let within = max(0, newest - groups * poolCycle)
+            due = groups * Double(capacity) + min(Double(capacity), within * rate)
+        } else if let schedule {
+            guard clockScale >= 1e-8 else { throw SceneDrawingError.invalid("particle animation clock") }
+            baseline = schedule.integral(at: delay / clockScale)
+            due = max(0, schedule.integral(at: (newest + delay) / clockScale) - baseline) * clockScale * rate
+        }
+        // The first continuous birth is due after one complete interval.
+        guard let attempts = Int(exactly: floor(due)), attempts <= 9_007_199_254_740_991 else {
+            throw SceneDrawingError.budget("particle clock precision")
+        }
+        let births = ParticleBirths(attempts: attempts, burst: burst, capacity: capacity, period: birthPeriod)
+        let output = canvas.extent
+        // Instance overrides follow scene time, independently of each
+        // particle's lifetime, start delay and speed multiplier.
+        let opacityMultiplier = opacityTrack.at(time).x
+        let sizeMultiplier = sizeTrack.at(time).x
+        guard sizeMultiplier.isFinite, sizeMultiplier <= 1000 else { throw SceneDrawingError.budget("particle size") }
+        if !events.enabled && (sizeMultiplier <= 0 || opacityMultiplier <= 0) { return false }
+        let selected = colorTrack.at(time)
+        var colorMultiplier = Self.pickerRGB(selected)
+        if let fixedSwatch {
+            // Preserve the authored 8-bit swatch while the picker matches it.
+            let differs = (0..<3).contains { abs(fixedSwatch[$0] - colorMultiplier[$0]) > 1.0 / 255 }
+            colorMultiplier = differs ? colorMultiplier * colorMultiplier : fixedSwatch
+        }
+        var drawn = false
+        var knots = [ParticleRope.Knot]()
+        let vortexGain = vortices.map { $0.audio?.gain(spectrum) ?? 1 }
+        let fieldGain = fields.map { $0.audio?.gain(spectrum) ?? 1 }
+        func birthTime(_ birth: Int) -> Double {
+            guard birth >= burst else { return 0 }
+            if let poolCycle {
+                return Double(birth / capacity) * poolCycle + Double(birth % capacity + 1) / rate
+            }
+            let start = Double(birth - burst + 1) / rate
+            guard let schedule else { return start }
+            return schedule.time(at: baseline + start / clockScale) * clockScale - delay
+        }
+        var first = births.active.lowerBound
+        if events.needsHistory {
+            first = max(0, first - capacity)
+        } else if !renewSlots && elapsed >= maximumLifetime {
+            // An expired burst, or a long quiet stretch on a count track,
+            // must not reserve simulation work for permanently dead slots.
+            var end = births.active.upperBound
+            while first < end {
+                let mid = (first + end) / 2
+                if birthTime(births[mid]) <= elapsed - maximumLifetime {
+                    first = mid + 1
+                } else {
+                    end = mid
+                }
+            }
+        }
+        let ranks = first..<births.active.upperBound
+        let remapWork = remaps.reduce(0) { $0 + $1.octaves * 48 }
+        let movement = 1 + 16 * forces.count + fields.count + vortices.count + oscillators.count + remapWork
+        let effort = 1 + (rope?.steps ?? 1) * movement
+        try budget.simulate(ranks.count, work: effort)
+        for rank in ranks {
+            // Stable in-pool ordering avoids a blend-order change on every
+            // rejected emission attempt while a saturated emitter is full.
+            let slot = rank < births.active.lowerBound ? rank - first : rank - births.active.lowerBound
+            let birth = renewSlots ? slot : births[rank]
+            var start = birthTime(birth)
+            var key = ((UInt64(birth) &+ seed) &* 0x9E3779B97F4A7C15) ^ instance
+            var random = ParticleRandom(state: key)
+            let lifetime = lifetime.sample(&random).x * lifetimeMultiplier
+            if renewSlots {
+                // Every slot fills before the shortest lifetime can end.
+                // Keep its sampled lifetime stable and seek directly to the
+                // current renewal instead of replacing live sprites each tick.
+                let period = ceil(lifetime * rate) / rate
+                var cycle = max(0, floor((newest - start) / period))
+                if rank < births.active.lowerBound {
+                    guard cycle >= 1 else { continue }
+                    cycle -= 1
+                }
+                start += cycle * period
+                let salt = UInt64(cycle) &* 0xA24BAED4963EE407
+                key ^= salt
+                random.state ^= salt
+            }
+            let elapsedAge = elapsed - start
+            var motion = ParticleRandom(state: key ^ 0xD1B54A32D192ED03)
+            let alive = elapsedAge < lifetime && births.active.contains(rank)
+            guard elapsedAge >= 0, lifetime > 0, alive || events.needsHistory else { continue }
+            let age = min(elapsedAge, lifetime)
+            let progress = age / lifetime
+            var position = distance.sample(&random)
+            let heading: Vector
+            if sphere {
+                // The cone narrows around positive X. Preserve the sampled
+                // heading even at zero radius so a point emitter can spray.
+                let draw = random.next()
+                let angle = cone == 0 ? 2 * .pi * draw : .pi * (2 * draw - 1) * (1 - cone)
+                var direction = Vector(cos(angle), sin(angle), 0, 0) * directions
+                if sign.x != 0 { direction.x = abs(direction.x) * sign.x }
+                if sign.y != 0 { direction.y = abs(direction.y) * sign.y }
+                heading = direction
+                position = direction * position.x
+            } else {
+                position *= directions
+                if sign.x != 0 { position.x = abs(position.x) * sign.x }
+                if sign.y != 0 { position.y = abs(position.y) * sign.y }
+                heading = position
+            }
+            let sequenceSpeed = sequence?.apply(birth: birth, pointer: pointer,
+                                                position: &position, random: &motion) ?? .zero
+            if let cursor = rope?.cursor {
+                guard let anchor = cursor.position(at: start) else { continue }
+                position += anchor
+            }
+            let spawn = position + offset
+            var speed = Vector.zero
+            if gravity != nil {
+                let unit = heading / max(0.0001, hypot(heading.x, heading.y))
+                speed = velocity.sample(&random) + unit * radialSpeed.sample(&random).x + sequenceSpeed
+                for gust in gusts { speed += gust.sample(birth: start, random: &motion) }
+                speed *= speedMultiplier
+            }
+            func state(at age: Double) -> (point: Vector, speed: Vector, modulation: ParticleModulation) {
+                var rng = motion
+                var point = spawn
+                var current = speed
+                var moving = false
+                if let gravity {
+                    // Evaluate from birth for each seek and trail sample.
+                    let steps = forces.isEmpty && remaps.isEmpty ? 1 : 16
+                    let travel = ParticleTravel(age: age / Double(steps), drag: drag)
+                    for step in 0..<steps {
+                        for (i, remap) in remaps.enumerated() {
+                            let phase = (Double(step) + 0.5) / Double(steps) * age / lifetime
+                            remap.apply(to: &current, progress: phase, seed: key &+ UInt64(i))
+                        }
+                        var acceleration = gravity + wind
+                        for force in forces {
+                            acceleration += force.acceleration(at: point, pointer: pointer)
+                        }
+                        point += current * travel.velocity + acceleration * travel.acceleration
+                        current = current * travel.damping + acceleration * travel.velocity
+                    }
+                    for (index, vortex) in vortices.enumerated() {
+                        vortex.apply(to: &point, velocity: &current, age: age, pointer: pointer, gain: vortexGain[index])
+                    }
+                    moving = hypot(current.x, current.y) > 1e-6
+                    for (index, field) in fields.enumerated() {
+                        let delta = field.displacement(from: spawn, birth: start, age: age, random: &rng) * (speedMultiplier * fieldGain[index])
+                        point += delta
+                        moving = moving || hypot(delta.x, delta.y) > 1e-6
+                    }
+                }
+                var modulation = ParticleModulation()
+                for oscillator in oscillators {
+                    oscillator.apply(to: &modulation, age: age, moving: moving, random: &rng)
+                }
+                return (point + modulation.offset, current, modulation)
+            }
+            let latest = state(at: age)
+            position = latest.point
+            let current = latest.speed, modulation = latest.modulation
+            if events.enabled {
+                guard events.samples.count < SpriteBatch.window else { throw SceneDrawingError.budget("particle events") }
+                events.samples.append(.init(key: key, spawn: spawn, position: position,
+                                            age: elapsedAge, lifetime: lifetime, alive: alive))
+            }
+            guard alive else { continue }
+            let diameter = size.sample(&random).x * sizeMultiplier * modulation.size * (sizeChange?.at(progress).x ?? 1)
+            guard diameter > 0 else { continue }
+            guard diameter <= 65_536, abs(position.x) < 16_777_216, abs(position.y) < 16_777_216 else {
+                throw SceneDrawingError.budget("particle geometry")
+            }
+            var angle = rotation.sample(&random).z
+            let angularVelocity = spin.sample(&random).z
+            if let angularForce {
+                let turn = ParticleTravel(age: age, drag: angularDrag)
+                angle += angularVelocity * turn.velocity + angularForce * turn.acceleration
+            }
+            var alpha = opacity.sample(&random).x * opacityMultiplier * modulation.alpha * (alphaChange?.at(progress).x ?? 1)
+            if progress < fadeIn { alpha *= progress / fadeIn }
+            if progress > fadeOut { alpha *= (1 - progress) / (1 - fadeOut) }
+            let tint = color.sampleColor(&random) * colorMultiplier * (colorChange?.at(progress) ?? .white)
+            if let rope {
+                let width = diameter * spriteScale
+                if let length = rope.history {
+                    let span = min(length, age)
+                    guard span > 0, alpha > 0 else { continue }
+                    var path = [ParticleRope.Knot]()
+                    for index in 0...rope.steps {
+                        let t = Double(index) / Double(rope.steps)
+                        let point = index == rope.steps ? position : state(at: age - span * (1 - t)).point
+                        path.append(.init(position: point, width: width, tint: tint, alpha: alpha))
+                    }
+                    if try rope.draw(path, image: source, transform: transform, blend: blend,
+                                     canvas: &canvas, sink: sink) { drawn = true }
+                } else {
+                    guard knots.count < SpriteBatch.window else { throw SceneDrawingError.budget("rope knots") }
+                    knots.append(.init(position: position, width: width, tint: tint, alpha: max(0, alpha)))
+                }
+                continue
+            }
+            guard alpha > 0 else { continue }
+            let scale = diameter * spriteScale / source.extent.width
+            var stretch = 1.0
+            if let trail {
+                let speed = hypot(current.x, current.y)
+                stretch = trail.stretch(at: speed)
+                if speed > 1e-6 { angle += atan2(-current.x, current.y) * 180 / .pi }
+            }
+            guard stretch > 0 else { continue }
+            let placement = transform.translatedBy(x: position.x, y: position.y)
+                .rotated(by: angle * .pi / 180).scaledBy(x: scale, y: scale * stretch)
+                .translatedBy(x: -source.extent.midX, y: -source.extent.midY)
+            let bounds = source.extent.applying(placement)
+            guard bounds.intersects(output) else { continue }
+            guard bounds.width < 16_777_216, bounds.height < 16_777_216 else {
+                throw SceneDrawingError.budget("particle coverage")
+            }
+            if let sink {
+                try sink(source, placement, tint, alpha, blend)
+            } else {
+                let sprite = source.tint(tint, alpha: alpha)
+                    .placed(by: placement, croppedTo: output.intersection(bounds.integral))
+                canvas = blend.composite(sprite, over: canvas).cropped(to: output)
+            }
+            drawn = true
+        }
+        if let rope, !knots.isEmpty {
+            return try rope.draw(knots, image: source, transform: transform, blend: blend, canvas: &canvas, sink: sink)
+        }
+        return drawn
+    }
+}

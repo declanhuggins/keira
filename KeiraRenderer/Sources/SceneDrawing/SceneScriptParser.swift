@@ -1,0 +1,621 @@
+// SPDX-License-Identifier: MIT
+
+import Foundation
+
+/// A closed property language. Call targets must be a built-in or a statically
+/// resolved function in this document. There is no dynamic dispatch, import
+/// mechanism, host object bridge or unrestricted iteration.
+struct SceneScriptProgram {
+    enum Event: String { case initialize = "init", update, applyUserProperties, resizeScreen }
+
+    struct Handler {
+        let parameters: [String]
+        let body: [Statement]
+    }
+
+    enum Statement {
+        case declare(String, Expression?, constant: Bool)
+        case assign(String, field: String?, operation: String, Expression)
+        case animate(Animation)
+        case branch(Expression, [Statement], [Statement])
+        case block([Statement])
+        case countedLoop(name: String, start: Expression, condition: Expression, delta: Int, body: [Statement])
+        case invoke(Expression)
+        case result(Expression?)
+    }
+
+    struct Animation {
+        enum Easing: String {
+            case linear = "EASING_LINEAR", easeIn = "EASING_EASE_IN", easeOut = "EASING_EASE_OUT"
+            case easeInOut = "EASING_EASE_IN_OUT"
+        }
+
+        let field: String
+        let from: Expression?
+        let to: Expression
+        let duration: Expression
+        let delay: Expression?
+        let easing: Easing
+    }
+
+    indirect enum Expression {
+        case literal(ScriptValue)
+        case variable(String)
+        case member(Expression, String)
+        case index(Expression, Expression)
+        case call(Expression?, Method, [Expression])
+        case helper(String, [Expression])
+        case unary(String, Expression)
+        case binary(String, Expression, Expression)
+        case conditional(Expression, Expression, Expression)
+    }
+
+    enum Method: String {
+        case Vec2, Vec3, Vec4
+        case sin, cos, tan, asin, acos, atan, atan2, abs, floor, ceil, round, sqrt, exp, log, pow, min, max, sign
+        case isDesktopDevice, isMobileDevice, isWallpaper, isScreensaver, isPortrait, isLandscape, isRunningInEditor
+        case registerAudioBuffers, hasOwnProperty, now
+        case Date, getTime, getHours, getMinutes, getSeconds, getMilliseconds
+        case getDay, getDate, getMonth, getFullYear, slice, substring
+        case random, trunc, hypot, log2, log10, cbrt
+        case copy, add, subtract, multiply, divide, mix, dot, length, lengthSqr, normalize, negate, clamp, distance
+        case distanceSqr, reflect, refract, project, angle, angleBetween, perpendicular, rotate, cross
+        case mod, fract, step, smoothStep, isFinite, equals, toString, fromSpherical, toSpherical
+    }
+
+    var usesSpectrum: Bool {
+        globals.contains {
+            if case .declare(_, .call(.variable("engine")?, .registerAudioBuffers, _)?, _) = $0 { return true }
+            return false
+        }
+    }
+
+    let controls: [String: ScriptValue]
+    let globals: [Statement]
+    let handlers: [Event: Handler]
+    let helpers: [String: Handler]
+
+    init(_ source: String) throws {
+        var parser = try Parser(source)
+        (globals, handlers) = try parser.parse()
+        controls = parser.controls
+        helpers = parser.helpers
+    }
+}
+
+private struct Parser {
+    typealias Program = SceneScriptProgram
+    typealias Expression = Program.Expression
+    typealias Statement = Program.Statement
+
+    private(set) var controls = [String: ScriptValue]()
+    private(set) var helpers = [String: Program.Handler]()
+    private var currentFunction = ""
+    private var dependencies = [String: Set<String>]()
+    private var argumentCounts = [String: Int]()
+    private let tokens: [String]
+    private var index = 0
+    private var expressionNodes = 0
+    private static let syntax = SceneDrawingError.unsupported("this SceneScript syntax")
+    private static let precedence = [
+        "||": 1, "&&": 2, "==": 3, "!=": 3, "===": 3, "!==": 3,
+        "<": 4, ">": 4, "<=": 4, ">=": 4, "+": 5, "-": 5, "*": 6, "/": 6, "%": 6
+    ]
+
+    /// Linear byte scanner. UTF-8 comments and quoted data are opaque, while
+    /// keywords and operators are ASCII. Never treat quoted text as source.
+    init(_ source: String) throws {
+        guard source.utf8.count <= 16_384 else { throw SceneDrawingError.budget("SceneScript source") }
+        let bytes = Array(source.utf8)
+        var i = 0
+        var result = [String]()
+        func peek(_ offset: Int = 0) -> UInt8 { i + offset < bytes.count ? bytes[i + offset] : 0 }
+        func digit(_ b: UInt8) -> Bool { (48...57).contains(b) }
+        while i < bytes.count {
+            let start = i
+            let b = peek()
+            if b == 32 || (9...13).contains(b) {
+                i += 1
+                continue
+            }
+            if b == 47 && peek(1) == 47 {
+                i += 2
+                while i < bytes.count && peek() != 10 && peek() != 13 { i += 1 }
+                continue
+            }
+            if b == 47 && peek(1) == 42 {
+                i += 2
+                while i < bytes.count && !(peek() == 42 && peek(1) == 47) { i += 1 }
+                guard i < bytes.count else { throw Self.syntax }
+                i += 2
+                continue
+            }
+            if Self.letter(b) {
+                repeat { i += 1 } while Self.letter(peek()) || digit(peek())
+            } else if digit(b) || b == 46 && digit(peek(1)) {
+                while digit(peek()) { i += 1 }
+                if peek() == 46 {
+                    i += 1
+                    while digit(peek()) { i += 1 }
+                }
+                if peek() == 101 || peek() == 69 {
+                    i += 1
+                    if peek() == 43 || peek() == 45 { i += 1 }
+                    guard digit(peek()) else { throw Self.syntax }
+                    while digit(peek()) { i += 1 }
+                }
+            } else if b == 34 || b == 39 {
+                i += 1
+                while i < bytes.count && peek() != b {
+                    guard peek() >= 32 else { throw Self.syntax }
+                    if peek() == 92 {
+                        i += 1
+                        guard [34, 39, 47, 48, 92, 110, 114, 116].contains(peek()),
+                              peek() != 48 || !digit(peek(1)) else { throw Self.syntax }
+                    }
+                    i += 1
+                }
+                guard i < bytes.count else { throw Self.syntax }
+                i += 1
+            } else {
+                guard "{}()[];.,?:+-*/%!=<>&|".utf8.contains(b) else { throw Self.syntax }
+                i += 1
+                if peek() == 61 && "+-*/%!=<>".utf8.contains(b) {
+                    i += 1
+                    if (b == 61 || b == 33) && peek() == 61 { i += 1 }
+                } else if b == peek() && "&|+-".utf8.contains(b) { i += 1 }
+            }
+            guard i - start <= 256, result.count < 2048 else {
+                throw SceneDrawingError.budget("SceneScript tokens")
+            }
+            result.append(String(decoding: bytes[start..<i], as: UTF8.self))
+        }
+        tokens = result
+    }
+
+    private static func letter(_ b: UInt8) -> Bool {
+        (65...90).contains(b) || (97...122).contains(b) || b == 95 || b == 36
+    }
+
+    private var token: String { index < tokens.count ? tokens[index] : "" }
+
+    @discardableResult private mutating func take(_ expected: String) -> Bool {
+        guard token == expected else { return false }
+        index += 1
+        return true
+    }
+
+    private mutating func require(_ expected: String) throws {
+        guard take(expected) else { throw Self.syntax }
+    }
+
+    private mutating func identifier() throws -> String {
+        guard let first = token.utf8.first, Self.letter(first) else { throw Self.syntax }
+        defer { index += 1 }
+        return token
+    }
+
+    mutating func parse() throws -> ([Statement], [Program.Event: Program.Handler]) {
+        var globals = [Statement]()
+        var handlers = [Program.Event: Program.Handler]()
+        if take("'use strict'") || take("\"use strict\"") { take(";") }
+        while !token.isEmpty {
+            if take(";") { continue }
+            if isDeclaration {
+                globals.append(contentsOf: try declarations())
+                continue
+            }
+            let exported = take("export")
+            if exported && isDeclaration && tokens.indices.contains(index + 1) && tokens[index + 1] != "scriptProperties" {
+                globals.append(contentsOf: try declarations())
+                continue
+            }
+            if exported && isDeclaration {
+                try controlDeclaration()
+                continue
+            }
+            try require("function")
+            let name = try identifier()
+            try require("(")
+            var parameters = [String]()
+            if !take(")") {
+                repeat {
+                    let parameter = try identifier()
+                    guard parameters.count < 8, !parameters.contains(parameter) else { throw Self.syntax }
+                    parameters.append(parameter)
+                } while take(",")
+                try require(")")
+            }
+            guard token == "{" else { throw Self.syntax }
+            currentFunction = name
+            let handler = try Program.Handler(parameters: parameters, body: block(0))
+            currentFunction = ""
+            if exported {
+                guard let event = Program.Event(rawValue: name), handlers[event] == nil,
+                      parameters.count <= 1 else { throw Self.syntax }
+                handlers[event] = handler
+            } else {
+                guard Program.Event(rawValue: name) == nil, helpers[name] == nil,
+                      !["eval", "Function", "engine", "Math", "input", "thisLayer", "thisObject"].contains(name)
+                else { throw Self.syntax }
+                guard helpers.count < 32 else { throw SceneDrawingError.budget("SceneScript helpers") }
+                helpers[name] = handler
+            }
+        }
+        guard !handlers.isEmpty else { throw Self.syntax }
+        try validateCalls()
+        return (globals, handlers)
+    }
+
+    private var isDeclaration: Bool { token == "let" || token == "var" || token == "const" }
+
+    private mutating func declarations() throws -> [Statement] {
+        let constant = token == "const"
+        index += 1
+        var result = [Statement]()
+        repeat {
+            let name = try identifier()
+            let value = try take("=") ? expression() : nil
+            guard !constant || value != nil else { throw Self.syntax }
+            result.append(.declare(name, value, constant: constant))
+        } while take(",")
+        take(";")
+        return result
+    }
+
+    private mutating func block(_ depth: Int) throws -> [Statement] {
+        guard depth <= 12 else { throw SceneDrawingError.budget("SceneScript branches") }
+        guard take("{") else {
+            if isDeclaration { return try declarations() }
+            return [try statement(depth)]
+        }
+        var statements = [Statement]()
+        while !take("}") {
+            if take(";") { continue }
+            if isDeclaration { statements.append(contentsOf: try declarations()) }
+            else { statements.append(try statement(depth)) }
+        }
+        return statements
+    }
+
+    private mutating func statement(_ depth: Int) throws -> Statement {
+        if token == "{" { return try .block(block(depth + 1)) }
+        if take("for") { return try countedLoop(depth) }
+        if take("if") {
+            try require("(")
+            let condition = try expression()
+            try require(")")
+            let yes = try block(depth + 1)
+            let no = try take("else") ? block(depth + 1) : []
+            return .branch(condition, yes, no)
+        }
+        if take("return") {
+            let value = try token == ";" || token == "}" ? nil : expression()
+            take(";")
+            return .result(value)
+        }
+        let name = try identifier()
+        if take("(") {
+            expressionNodes = 0
+            let invocation = try helperCall(name, depth: 1)
+            take(";")
+            return .invoke(invocation)
+        }
+        let field = try take(".") ? identifier() : nil
+        if name == "engine" && field == "animate" { return try animation() }
+        let operation = token
+        guard ["=", "+=", "-=", "*=", "/=", "%=", "++", "--"].contains(operation) else {
+            throw Self.syntax
+        }
+        index += 1
+        let operand: Expression = try operation == "++" || operation == "--" ? .literal(.number(1)) : expression()
+        take(";")
+        return .assign(name, field: field, operation: operation, operand)
+    }
+
+    private mutating func expression() throws -> Expression {
+        expressionNodes = 0
+        return try parseExpression(0, depth: 0)
+    }
+
+    /// Bound both the parser stack and the constructed tree, including left
+    /// associative chains which do not increase the parser's recursion depth.
+    private mutating func node() throws {
+        expressionNodes += 1
+        guard expressionNodes <= 64 else { throw SceneDrawingError.budget("SceneScript expression") }
+    }
+
+    private mutating func parseExpression(_ minimum: Int, depth: Int) throws -> Expression {
+        guard depth <= 24 else { throw SceneDrawingError.budget("SceneScript nesting") }
+        try node()
+        let first = token
+        var left: Expression
+        if take("(") {
+            left = try parseExpression(0, depth: depth + 1)
+            try require(")")
+        } else if take("-") || take("+") || take("!") {
+            left = try .unary(first, parseExpression(7, depth: depth + 1))
+        } else if let number = Double(first), number.isFinite {
+            index += 1
+            left = .literal(.number(number))
+        } else if first.first == "'" || first.first == "\"" {
+            left = try .literal(.text(quoted()))
+        } else if take("[") {
+            left = try stringArray(end: "]")
+        } else if take("true") || take("false") {
+            left = .literal(.boolean(first == "true"))
+        } else if take("undefined") || take("null") {
+            left = .literal(.undefined)
+        } else if take("new") {
+            let name = try identifier()
+            try require("(")
+            if name == "Array" {
+                left = try stringArray(end: ")")
+            } else {
+                guard let type = Program.Method(rawValue: name), [.Vec2, .Vec3, .Vec4, .Date].contains(type) else {
+                    throw Self.syntax
+                }
+                left = try .call(nil, type, arguments(depth + 1))
+            }
+        } else {
+            let name = try identifier()
+            left = try take("(") ? helperCall(name, depth: depth + 1) : .variable(name)
+        }
+        while true {
+            if take(".") {
+                try node()
+                let field = try identifier()
+                if take("(") {
+                    guard let method = Program.Method(rawValue: field) else { throw Self.syntax }
+                    left = try .call(left, method, arguments(depth + 1))
+                } else {
+                    left = .member(left, field)
+                }
+            } else if take("[") {
+                try node()
+                left = try .index(left, parseExpression(0, depth: depth + 1))
+                try require("]")
+            } else { break }
+        }
+        while let level = Self.precedence[token], level >= minimum {
+            try node()
+            let operation = token
+            index += 1
+            let right = try parseExpression(level + 1, depth: depth + 1)
+            left = .binary(operation, left, right)
+        }
+        if minimum == 0 && take("?") {
+            try node()
+            let yes = try parseExpression(0, depth: depth + 1)
+            try require(":")
+            left = try .conditional(left, yes, parseExpression(0, depth: depth + 1))
+        }
+        return left
+    }
+
+    private mutating func arguments(_ depth: Int) throws -> [Expression] {
+        if take(")") { return [] }
+        var values = [Expression]()
+        repeat {
+            guard values.count < 8 else { throw SceneDrawingError.budget("SceneScript arguments") }
+            values.append(try parseExpression(0, depth: depth))
+        } while take(",")
+        try require(")")
+        return values
+    }
+}
+
+private extension Parser {
+    /// Decode editor controls as metadata while parsing. The builder is never
+    /// executed. Labels, ranges and options must be literal values.
+    mutating func controlDeclaration() throws {
+        guard controls.isEmpty else { throw Self.syntax }
+        index += 1 // var, let or const
+        for item in ["scriptProperties", "=", "createScriptProperties", "(", ")"] { try require(item) }
+        while true {
+            try require(".")
+            let kind = try identifier()
+            try require("(")
+            if kind == "finish" {
+                try require(")")
+                take(";")
+                return
+            }
+            guard controls.count < 32 else { throw SceneDrawingError.budget("SceneScript controls") }
+            let fields = try metadata(optionsAllowed: kind == "addCombo")
+            try require(")")
+            guard case .text(let name) = fields["name"], !name.isEmpty, controls[name] == nil else {
+                throw Self.syntax
+            }
+            let value = fields["value"] ?? fields["options"]
+            switch (kind, value) {
+            case ("addSlider", .number), ("addCheckbox", .boolean), ("addColor", .vector(_, 3)),
+                 ("addText", .text), ("addCombo", .text):
+                controls[name] = value
+            default: throw Self.syntax
+            }
+        }
+    }
+
+    mutating func metadata(optionsAllowed: Bool) throws -> [String: ScriptValue] {
+        try require("{")
+        var fields = [String: ScriptValue]()
+        while !take("}") {
+            let name = try identifier()
+            try require(":")
+            guard fields[name] == nil else { throw Self.syntax }
+            if optionsAllowed && name == "options" {
+                try require("[")
+                while !take("]") {
+                    guard case .text(let option) = try metadata(optionsAllowed: false)["value"] else {
+                        throw Self.syntax
+                    }
+                    if fields[name] == nil { fields[name] = .text(option) }
+                    if token != "]" { try require(",") }
+                }
+            } else {
+                let expr = try expression()
+                switch expr {
+                case .call(nil, .Vec3, let arguments):
+                    fields[name] = try ScriptValue.construct(.Vec3, arguments.map(literal))
+                default: fields[name] = try literal(expr)
+                }
+            }
+            if token != "}" { try require(",") }
+        }
+        return fields
+    }
+
+    func literal(_ expression: Expression) throws -> ScriptValue {
+        switch expression {
+        case .literal(let value): return value
+        case .unary("-", .literal(.number(let x))): return .number(-x)
+        default: throw Self.syntax
+        }
+    }
+}
+
+private extension Parser {
+    /// Only the object/property overload is accepted. No getters, callbacks,
+    /// timers or cancellation functions are exposed to the expression tree.
+    mutating func animation() throws -> Statement {
+        try require("(")
+        guard take("thisLayer") || take("thisObject") else { throw Self.syntax }
+        try require(",")
+        guard case .literal(.text(let field)) = try expression() else { throw Self.syntax }
+        try require(",")
+        let first = try expression()
+        try require(",")
+        let from: Expression?, to: Expression
+        if token == "{" {
+            from = nil
+            to = first
+        } else {
+            from = first
+            to = try expression()
+            try require(",")
+        }
+        try require("{")
+        var duration: Expression?
+        var delay: Expression?
+        var easing = Program.Animation.Easing.linear
+        while !take("}") {
+            let key = try identifier()
+            try require(":")
+            switch key {
+            case "seconds", "milliseconds", "delayseconds", "delaymilliseconds":
+                var value = try expression()
+                if key.hasSuffix("milliseconds") { value = .binary("/", value, .literal(.number(1000))) }
+                if key.hasPrefix("delay") {
+                    guard delay == nil else { throw Self.syntax }
+                    delay = value
+                } else {
+                    guard duration == nil else { throw Self.syntax }
+                    duration = value
+                }
+            case "easing":
+                try require("IEngineAnimationOptions")
+                try require(".")
+                guard let mode = try Program.Animation.Easing(rawValue: identifier()) else { throw Self.syntax }
+                easing = mode
+            default: throw Self.syntax
+            }
+            if token != "}" { try require(",") }
+        }
+        try require(")")
+        take(";")
+        guard let duration else { throw Self.syntax }
+        return .animate(.init(field: field, from: from, to: to, duration: duration, delay: delay, easing: easing))
+    }
+}
+
+private extension Parser {
+    mutating func helperCall(_ name: String, depth: Int) throws -> Expression {
+        let values = try arguments(depth)
+        if let previous = argumentCounts[name], previous != values.count { throw Self.syntax }
+        argumentCounts[name] = values.count
+        dependencies[currentFunction, default: []].insert(name)
+        return .helper(name, values)
+    }
+
+    /// Resolve forward references before the first frame. Peel one layer of
+    /// leaves per pass to reject cycles, including in uncalled helpers, and to
+    /// bound the longest call chain independently of declaration order.
+    func validateCalls() throws {
+        for (name, count) in argumentCounts where helpers[name]?.parameters.count != count {
+            throw SceneDrawingError.unsupported("SceneScript function or argument count")
+        }
+        var pending = Set(helpers.keys)
+        for _ in 0..<8 {
+            if pending.isEmpty { return }
+            let leaves = pending.filter { dependencies[$0]?.isDisjoint(with: pending) != false }
+            guard !leaves.isEmpty else { throw SceneDrawingError.unsupported("recursive SceneScript functions") }
+            pending.subtract(leaves)
+        }
+        guard pending.isEmpty else { throw SceneDrawingError.budget("SceneScript helper depth") }
+    }
+
+    /// A counted loop owns its counter and moves in one direction by one.
+    /// The evaluator also checks a hard iteration limit for dynamic bounds.
+    mutating func countedLoop(_ depth: Int) throws -> Statement {
+        try require("(")
+        guard take("let") || take("var") else { throw Self.syntax }
+        let name = try identifier()
+        try require("=")
+        let start = try expression()
+        try require(";")
+        let condition = try expression()
+        guard case .binary(let op, .variable(let counter), _) = condition, counter == name,
+              ["<", "<=", ">", ">="].contains(op) else { throw Self.syntax }
+        try require(";")
+        let delta = op.first == "<" ? 1 : -1
+        let increment = delta > 0 ? "++" : "--"
+        if take(increment) {
+            try require(name)
+        } else {
+            try require(name)
+            if !take(increment) {
+                try require(delta > 0 ? "+=" : "-=")
+                try require("1")
+            }
+        }
+        try require(")")
+        return try .countedLoop(name: name, start: start, condition: condition, delta: delta, body: block(depth + 1))
+    }
+}
+
+private extension Parser {
+    mutating func quoted() throws -> String {
+        guard token.first == "'" || token.first == "\"" else { throw Self.syntax }
+        let bytes = token.utf8.dropFirst().dropLast()
+        index += 1
+        var decoded = [UInt8]()
+        var escape = false
+        for b in bytes {
+            if escape {
+                switch b {
+                case 48: decoded.append(0)
+                case 110: decoded.append(10)
+                case 114: decoded.append(13)
+                case 116: decoded.append(9)
+                default: decoded.append(b)
+                }
+                escape = false
+            } else if b == 92 { escape = true }
+            else { decoded.append(b) }
+        }
+        return String(decoding: decoded, as: UTF8.self)
+    }
+
+    /// Literal month and weekday labels are immutable. No nested values,
+    /// dynamically sized arrays, element assignments or prototype operations.
+    mutating func stringArray(end: String) throws -> Expression {
+        var labels = [String]()
+        while !take(end) {
+            guard labels.count < 64 else { throw SceneDrawingError.budget("SceneScript string array") }
+            labels.append(try quoted())
+            if token != end { try require(",") }
+        }
+        return .literal(.labels(labels))
+    }
+}

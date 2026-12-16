@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+if (( $# != 2 )); then
+  echo "usage: $0 /path/to/Keira.app /path/to/KeiraWallpaperProvider.app" >&2
+  exit 64
+fi
+
+app_bundle=$1
+provider_bundle=$2
+identity_root="com.keiraengine.keira"
+
+fail() {
+  echo "BundleIdentityTests: $*" >&2
+  exit 1
+}
+
+assert_identifier() {
+  local plist=$1
+  local expected=$2
+  [[ -f "$plist" ]] || fail "missing Info.plist: $plist"
+  local actual
+  actual="$(/usr/bin/plutil -extract CFBundleIdentifier raw "$plist")"
+  [[ "$actual" == "$expected" ]] ||
+    fail "$plist uses $actual, expected $expected"
+}
+
+assert_identifier "$app_bundle/Contents/Info.plist" "$identity_root"
+for key in CFBundleDisplayName CFBundleName CFBundleExecutable; do
+  [[ "$(plutil -extract "$key" raw "$app_bundle/Contents/Info.plist")" == Keira ]] ||
+    fail "Expected Keira for $key"
+done
+# Native window controls use linked-SDK checks. Do not silently ship an app
+# marked as using the deployment-target SDK instead of the build toolchain SDK.
+build_version="$(xcrun vtool -show-build "$app_bundle/Contents/MacOS/Keira")"
+linked_sdk="$(printf '%s\n' "$build_version" | awk '$1 == "sdk" { print $2; exit }')"
+minimum_os="$(printf '%s\n' "$build_version" | awk '$1 == "minos" { print $2; exit }')"
+expected_sdk="$(xcrun --sdk macosx --show-sdk-version)"
+[[ "$linked_sdk" == "$expected_sdk" ]] ||
+  fail "host linked SDK is $linked_sdk, expected $expected_sdk for native AppKit chrome"
+[[ "$minimum_os" == "14.0" ]] || fail "host minimum OS changed to $minimum_os"
+[[ "$(/usr/bin/plutil -extract LSUIElement raw "$app_bundle/Contents/Info.plist")" == "true" ]] ||
+  fail "host app is not configured for a Dock-free menu-bar launch"
+assert_identifier \
+  "$app_bundle/Contents/Resources/KEIRA.saver/Contents/Info.plist" \
+  "$identity_root.screensaver"
+assert_identifier \
+  "$app_bundle/Contents/Helpers/KEIRASceneRenderer.app/Contents/Info.plist" \
+  "$identity_root.scene-renderer"
+assert_identifier \
+  "$app_bundle/Contents/Resources/KEIRA_KEIRA.bundle/Contents/Info.plist" \
+  "$identity_root.resources"
+
+[[ ! -e "$app_bundle/Contents/Extensions/KeiraWallpaperExtension.appex" ]] ||
+  fail "host app unexpectedly embeds the stable wallpaper provider"
+
+if [[ -d "$provider_bundle" ]]; then
+  assert_identifier \
+    "$provider_bundle/Contents/Info.plist" \
+    "$identity_root.wallpaper-provider"
+  assert_identifier \
+    "$provider_bundle/Contents/Extensions/KeiraWallpaperExtension.appex/Contents/Info.plist" \
+    "$identity_root.wallpaper-extension"
+fi
+
+echo "BundleIdentityTests: passed"

@@ -1,0 +1,1058 @@
+// SPDX-License-Identifier: MIT
+
+import CoreImage
+import CoreText
+import ImageIO
+import Metal
+import SceneInput
+import XCTest
+@testable import SceneDrawing
+
+final class SceneDrawingTests: XCTestCase {
+    private var directory: URL!
+    private let context = CIContext(options: [.workingColorSpace: NSNull(), .cacheIntermediates: false])
+    private let size = CGSize(width: 100, height: 80)
+    private let base: Object = ["image": "blue.png", "size": "100 80", "id": 1]
+
+    override func setUpWithError() throws {
+        directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        for (file, color) in [("blue.png", CIColor.blue), ("red.png", .red), ("white.png", .white)] {
+            let image = CIImage(color: color).cropped(to: CGRect(x: 0, y: 0, width: 16, height: 16))
+            try context.writePNGRepresentation(of: image, to: directory.appendingPathComponent(file), format: .RGBA8,
+                                               colorSpace: XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)))
+        }
+    }
+
+    override func tearDownWithError() throws {
+        if let directory { try FileManager.default.removeItem(at: directory) }
+        directory = nil
+    }
+
+    @discardableResult private func write(_ name: String, _ json: Object) throws -> URL {
+        let path = directory.appendingPathComponent(name)
+        try JSONSerialization.data(withJSONObject: json).write(to: path)
+        return path
+    }
+
+    private func composition(_ objects: [Object], general: Object = [:]) throws -> SceneComposition {
+        var options = general
+        options["orthogonalprojection"] = ["width": 100, "height": 80]
+        let path = try write("scene.json", ["general": options, "objects": objects])
+        return try SceneComposition(archive: SceneArchive(manifestURL: path))
+    }
+
+    private func pixel(_ image: CIImage, _ x: Int, _ y: Int) -> [UInt8] {
+        var sample = [UInt8](repeating: 0, count: 4)
+        context.render(image, toBitmap: &sample, rowBytes: 4, bounds: CGRect(x: x, y: y, width: 1, height: 1),
+                       format: .RGBA8, colorSpace: nil)
+        return sample
+    }
+
+    func testModelMaterialLayerOrderTintAndAtomicUpdates() throws {
+        try write("model.json", ["material": "material.json"])
+        try write("material.json", ["passes": [["textures": ["white.png"], "shader": "genericimage2",
+                                                "combos": ["VERSION": 2], "blending": "translucent"]]])
+        let layer: Object = [
+            "image": "model.json", "size": "20 20", "origin": "12 15 0", "alignment": "bottomleft",
+            "color": ["user": "tint", "value": "1 0 0"], "alpha": ["user": "opacity", "value": 1],
+            "visible": ["user": ["name": "choice", "condition": "2"], "value": true]
+        ]
+        let scene = try composition([base, layer])
+        let frame = try scene.frame(at: 0, size: size, pointer: nil)
+        XCTAssertEqual(frame.extent, CGRect(origin: .zero, size: size))
+        XCTAssertEqual(pixel(frame, 20, 20), [255, 0, 0, 255])
+        XCTAssertEqual(pixel(frame, 20, 65), [0, 0, 255, 255])
+        try scene.update(properties: ["tint": "0 1 0", "opacity": "0.5", "choice": "2"])
+        let mixed = pixel(try scene.frame(at: 0, size: size, pointer: nil), 20, 20)
+        XCTAssertEqual(mixed[0], 0)
+        XCTAssertEqual(Int(mixed[1]), 128, accuracy: 2)
+        XCTAssertEqual(Int(mixed[2]), 128, accuracy: 2)
+        XCTAssertThrowsError(try scene.update(properties: ["opacity": "nan"]))
+        XCTAssertEqual(pixel(try scene.frame(at: 1, size: size, pointer: nil), 20, 20), mixed)
+        try scene.update(properties: ["choice": "1"])
+        XCTAssertEqual(pixel(try scene.frame(at: 1, size: size, pointer: nil), 20, 20), [0, 0, 255, 255])
+    }
+
+    func testUnversionedMaterialAndNormalTintRespectColorOrder() throws {
+        try write("legacy.json", ["passes": [["shader": "genericimage2", "textures": ["white.png"]]]])
+        let pass: Object = ["combos": ["BLENDMODE": 0],
+                            "constantshadervalues": ["color": ["user": "color", "value": "1 1 1"]]]
+        let effect: Object = ["file": "effects/tint/effect.json", "passes": [pass]]
+        let scene = try composition([base,
+            ["image": "legacy.json", "origin": "25 40 0", "size": "20 20", "color": "1 0 0"],
+            ["image": "white.png", "origin": "75 40 0", "size": "20 20", "color": "1 0 0", "effects": [effect]]])
+        try scene.update(properties: ["color": "0.2 0.8 0.4"])
+        let frame = try scene.frame(at: 0, size: size, pointer: nil)
+        XCTAssertEqual(pixel(frame, 25, 40), [255, 255, 255, 255])
+        XCTAssertEqual(pixel(frame, 75, 40), [51, 204, 102, 255])
+    }
+
+    func testParentTransformAndMirroredTimelineAreSeekable() throws {
+        let animation: Object = ["mode": "mirror", "frames": 30, "fps": 30, "keyframes": [
+            ["frame": 0, "value": "0 0 0", "interpolation": "linear"], ["frame": 30, "value": "40 0 0"]
+        ]]
+        let group: Object = ["empty": true, "id": 11, "origin": "50 20 0", "angles": "0 0 90"]
+        let child: Object = ["image": "red.png", "parent": 11, "size": "8 8",
+                             "origin": ["value": "0 0 0", "animation": animation]]
+        let scene = try composition([base, child, group])
+        XCTAssertFalse(scene.isStatic)
+        for (time, y) in [(0.25, 30), (1.0, 60), (1.75, 30), (2.0, 20), (0.25, 30)] {
+            let image = try scene.frame(at: time, size: size, pointer: nil)
+            XCTAssertEqual(pixel(image, 50, y), [255, 0, 0, 255])
+            XCTAssertEqual(pixel(image, 50, y + 10), [0, 0, 255, 255])
+        }
+    }
+
+    func testParallaxFlipsPointerYAndAspectFillCropsAtCenter() throws {
+        let background: Object = ["image": "blue.png", "size": "100 80", "parallaxDepth": "0 0"]
+        let layer: Object = ["image": "red.png", "size": "6 6", "parallaxdepth": "2 2"]
+        let scene = try composition([background, layer], general: ["cameraparallax": true])
+        let frame = try scene.frame(at: 0, size: CGSize(width: 80, height: 80), pointer: .zero)
+        XCTAssertEqual(pixel(frame, 50, 32), [255, 0, 0, 255])
+        XCTAssertEqual(pixel(frame, 40, 40), [0, 0, 255, 255])
+    }
+
+    func testUpscalingOpaqueArtworkPreservesCornerPixels() throws {
+        let scene = try composition([base])
+        XCTAssertEqual(scene.canvasSize, size)
+        let frame = try scene.frame(at: 0, size: size, pointer: nil)
+        for (x, y) in [(0, 0), (0, 79), (99, 0), (99, 79)] {
+            XCTAssertEqual(pixel(frame, x, y), [0, 0, 255, 255])
+        }
+    }
+
+    func testTextLinksPreserveAuthoredFallbackForSlidersAndCheckboxes() throws {
+        let path = try write("project.json", ["type": "scene", "general": ["properties": [
+            "size": ["type": "slider", "value": 2.5], "enabled": ["type": "bool", "value": true],
+            "label": ["type": "textinput", "value": "Hi"], "choice": ["type": "combo", "value": "2"]
+        ]]])
+        try write("scene.json", ["objects": [base]])
+        let archive = try SceneArchive(manifestURL: path)
+        let bindings = try Bindings(archive.propertyDefaults, scalarControls: archive.scalarControls)
+        func read(_ key: String) throws -> String {
+            try bindings.textTrack(["user": key, "value": "Base"]).value
+        }
+        XCTAssertEqual(try read("size"), "Base")
+        XCTAssertEqual(try read("enabled"), "Base")
+        XCTAssertEqual(try read("label"), "Hi")
+        XCTAssertEqual(try read("choice"), "2")
+        XCTAssertEqual(try bindings.scalar(["pointsize": ["user": "size", "value": 1]], "pointsize"), 2.5)
+    }
+
+    func testManifestDefaultsSurviveLiveEditsAndReset() throws {
+        let path = try write("project.json", ["type": "scene", "general": ["properties": [
+            "enabled": ["value": false], "tint": ["value": "0 1 0"], "choice": ["value": 2.0],
+            "heading": ["type": "text"], "amount": ["value": 0.25]
+        ]]])
+        let accent: Object = ["image": "white.png", "size": "100 80",
+                              "visible": ["user": "enabled", "value": true],
+                              "color": ["user": "tint", "value": "1 0 0"]]
+        try write("scene.json", ["objects": [base, accent]])
+        let archive = try SceneArchive(manifestURL: path)
+        XCTAssertEqual(archive.propertyDefaults, ["enabled": "false", "choice": "2",
+                                                  "tint": "0 1 0", "amount": "0.25"])
+        let scene = try SceneComposition(archive: archive)
+        func center() throws -> [UInt8] {
+            pixel(try scene.frame(at: 0, size: size, pointer: nil), 50, 40)
+        }
+        XCTAssertEqual(try center(), [0, 0, 255, 255])
+        try scene.update(properties: ["enabled": "true"])
+        XCTAssertEqual(try center(), [0, 255, 0, 255])
+        try scene.update(properties: ["enabled": "true", "tint": "1 0 0"])
+        XCTAssertEqual(try center(), [255, 0, 0, 255])
+        try scene.update(properties: [:])
+        XCTAssertEqual(try center(), [0, 0, 255, 255])
+    }
+
+    func testStretchChangesStaticProjectionWithoutChangingLayerClipping() throws {
+        let layer: Object = ["image": "red.png", "size": "20 20", "origin": "50 40 0"]
+        let scene = try composition([base, layer])
+        let wide = CGSize(width: 200, height: 80)
+        for stretch in [false, true, false] {
+            let frame = try scene.frame(at: 0, size: wide, pointer: nil, stretch: stretch)
+            XCTAssertEqual(pixel(frame, 100, 55), stretch ? [0, 0, 255, 255] : [255, 0, 0, 255])
+            XCTAssertEqual(pixel(frame, 79, 40), [0, 0, 255, 255])
+            XCTAssertEqual(pixel(frame, 80, 40), [255, 0, 0, 255])
+        }
+    }
+
+    func testRepeatingTextureBlendsCornersAndHonorsEdgeFlags() throws {
+        for flags: UInt32 in [0, 2, 8] {
+            var bytes = Data("TEXV0005\0TEXI0001\0".utf8)
+            func words(_ values: UInt32...) {
+                for number in values { withUnsafeBytes(of: number.littleEndian) { bytes.append(contentsOf: $0) } }
+            }
+            words(0, flags, 2, 2, 2, 2, 0)
+            bytes += Data("TEXB0003\0".utf8)
+            words(1, .max, 1, 2, 2, 0, 0, 16)
+            bytes.append(contentsOf: [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255])
+            try bytes.write(to: directory.appendingPathComponent("quad.tex"))
+            let scene = try composition([["image": "quad.tex", "size": "100 80"]])
+            let frame = try scene.frame(at: 0, size: size, pointer: nil)
+            let corner = pixel(frame, 0, 79)
+            if flags == 0 {
+                XCTAssertTrue(corner.prefix(3).allSatisfy { (120...135).contains($0) }, "\(corner)")
+            } else {
+                XCTAssertEqual(corner, [255, 0, 0, 255])
+            }
+        }
+    }
+
+    func testStaticSceneReusesTheGraphUntilResizeOrPropertyEdit() throws {
+        let layer: Object = ["image": "white.png", "size": "100 80", "color": ["user": "tint", "value": "1 0 0"]]
+        let scene = try composition([layer])
+        XCTAssertTrue(scene.isStatic)
+        let first = try scene.frame(at: 0, size: size, pointer: nil)
+        XCTAssertTrue(try scene.frame(at: 1, size: size, pointer: .zero) === first)
+        let resized = try scene.frame(at: 2, size: CGSize(width: 50, height: 40), pointer: nil)
+        XCTAssertEqual(resized.extent.width, 50)
+        XCTAssertEqual(pixel(resized, 20, 20), [255, 0, 0, 255])
+        try scene.update(properties: ["tint": "0 1 0"])
+        let updated = try scene.frame(at: 3, size: resized.extent.size, pointer: nil)
+        XCTAssertEqual(pixel(updated, 20, 20), [0, 255, 0, 255])
+    }
+
+    func testEffectPagesKeepOrderAndChargeVisibleLayersOnly() throws {
+        try requireMetal()
+        let filter: Object = ["file": "effects/tint/effect.json",
+                              "passes": [["constantshadervalues": ["color": "1 0 0"]]]]
+        let tinted: Object = ["image": "white.png", "size": "100 80", "effects": [filter]]
+        let hidden: Object = ["image": "white.png", "effects": [filter], "parent": 41]
+        let group: Object = ["empty": true, "id": 41, "visible": false]
+        let layers = Array(repeating: tinted, count: 33) + [group] + Array(repeating: hidden, count: 33)
+        let scene = try composition(layers + [["image": "blue.png", "size": "12 12"]])
+        let frame = try scene.frame(at: 0, size: size, pointer: nil)
+        XCTAssertEqual(pixel(frame, 20, 20), [255, 0, 0, 255])
+        XCTAssertEqual(pixel(frame, 50, 40), [0, 0, 255, 255])
+        XCTAssertThrowsError(try composition(Array(repeating: tinted, count: 65)))
+        XCTAssertThrowsError(try composition([["image": "white.png", "effects": Array(repeating: filter, count: 33)]]))
+    }
+
+    func testMaterialScriptFallbackIsCountedOnceAndNeverRunsCode() throws {
+        try FileManager.default.createDirectory(at: directory.appendingPathComponent("materials"),
+                                                withIntermediateDirectories: false)
+        try write("model.json", ["material": "materials/m.json"])
+        let alpha: Object = ["value": 1, "script": "not valid script"]
+        try write("materials/m.json", ["passes": [["textures": ["white.png"], "shader": "genericimage2",
+                    "constantshadervalues": ["alpha": alpha], "blending": "translucent"]]])
+        let path = try write("scene.json", ["objects": [["image": "model.json"], ["image": "model.json"]]])
+        let archive = try SceneArchive(manifestURL: path)
+        XCTAssertThrowsError(try SceneComposition(archive: archive))
+        XCTAssertThrowsError(try SceneComposition(archive: archive, sceneScriptEnabled: true))
+        let scene = try SceneComposition(archive: archive, useSavedScriptValues: true)
+        XCTAssertEqual(scene.disabledScriptCount, 1)
+        try scene.update(properties: [:])
+        XCTAssertEqual(scene.disabledScriptCount, 1)
+    }
+
+    func testAnimatedShakeTracksAndExtendedHandlesAreSeekable() throws {
+        let curve: Object = ["options": ["fps": 2, "length": 2, "mode": "mirror"],
+            "c0": [["frame": 0, "value": 0, "front": ["x": 1.25, "y": 0]],
+                   ["frame": 2, "value": 16, "back": ["x": -1.25, "y": 0]]]]
+        let general: Object = ["camerashake": true, "camerashakeamplitude": ["value": 0, "animation": curve],
+                               "camerashakespeed": 0]
+        let layer: Object = ["image": "red.png", "size": "8 8"]
+        let scene = try composition([base, layer], general: general)
+        XCTAssertFalse(scene.isStatic)
+        for (time, y) in [(0.0, 40), (1.0, 56), (0.5, 48), (0.0, 40)] {
+            let frame = try scene.frame(at: time, size: size, pointer: nil)
+            XCTAssertEqual(pixel(frame, 50, y), [255, 0, 0, 255])
+        }
+    }
+
+    func testStaticClassificationTracksEffectAndCameraUpdates() throws {
+        let spin: Object = ["file": "effects/spin/effect.json",
+                            "passes": [["constantshadervalues": ["speed": ["user": "speed", "value": 0]]]]]
+        let blur: Object = ["file": "effects/blur/effect.json"]
+        let layer: Object = ["image": "white.png", "effects": [blur, spin]]
+        let general: Object = ["cameraparallax": ["user": "mouse", "value": false]]
+        let scene = try composition([layer], general: general)
+        XCTAssertTrue(scene.isStatic)
+        try scene.update(properties: ["speed": "1"])
+        XCTAssertFalse(scene.isStatic)
+        try scene.update(properties: ["mouse": "true"])
+        XCTAssertFalse(scene.isStatic)
+        try scene.update(properties: [:])
+        XCTAssertTrue(scene.isStatic)
+    }
+
+    func testRejectsScriptsUnknownShadersAndInvalidHierarchy() throws {
+        XCTAssertThrowsError(try composition([["image": "red.png", "alpha": ["value": 1, "script": "bad"]]]))
+        XCTAssertThrowsError(try composition([["image": "red.png", "id": 1, "parent": 2],
+                                              ["empty": true, "id": 2, "parent": 1]]))
+        XCTAssertThrowsError(try composition([base, base]))
+        try write("shader.json", ["passes": [["textures": ["red.png"], "shader": "custom"]]])
+        XCTAssertThrowsError(try composition([["image": "shader.json"]])) { error in
+            XCTAssertTrue(error.localizedDescription.contains("shader"))
+        }
+        XCTAssertThrowsError(try composition([["model": "character.obj"]]))
+        XCTAssertThrowsError(try composition([]))
+        XCTAssertThrowsError(try composition([["image": "red.png", "animationlayers": [["name": "rig"]]]]))
+        XCTAssertThrowsError(try composition([["image": "red.png", "alpha": ["expression": "ignored"]]]))
+        XCTAssertThrowsError(try composition([base], general: ["fogdistance": true]))
+        XCTAssertThrowsError(try composition([["image": "red.png", "alpha": [
+            "animation": ["mode": "time_of_day", "frames": 3], "value": 1
+        ]]]))
+    }
+
+    func testStepLoopSingleAndMalformedKeyframes() throws {
+        let keys: [Object] = [["frame": 0, "value": 0, "interpolation": "step"],
+                              ["frame": 10, "value": 0.25, "interpolation": "linear"],
+                              ["frame": 20, "value": 1]]
+        var timeline: Object = ["frames": 20, "fps": 10, "keyframes": keys]
+        let loop = try Track(.zero, timeline: timeline, width: 1, relative: false)
+        XCTAssertEqual(loop.at(0.99).x, 0)
+        XCTAssertEqual(loop.at(1).x, 0.25)
+        XCTAssertEqual(loop.at(1.5).x, 0.625)
+        XCTAssertEqual(loop.at(2).x, 0)
+        timeline["mode"] = "single"
+        let single = try Track(.zero, timeline: timeline, width: 1, relative: false)
+        XCTAssertEqual(single.at(200).x, 1)
+        timeline["keyframes"] = [keys[0], keys[0]]
+        XCTAssertThrowsError(try Track(.zero, timeline: timeline, width: 1, relative: false))
+    }
+
+    func testDelayedPointerAndUserConditionWithQuotedSpaces() throws {
+        let item: Object = [
+            "image": "red.png", "size": "4 4", "parallaxdepth": "4 0",
+            "visible": ["user": "theme", "condition": "value=='deep blue'", "value": false]
+        ]
+        let scene = try composition([base, item], general: ["cameraparallax": true, "cameraparallaxdelay": 1])
+        try scene.update(properties: ["theme": "deep blue"])
+        _ = try scene.frame(at: 0, size: size, pointer: nil)
+        let delayed = try scene.frame(at: log(2.0), size: size, pointer: .zero)
+        XCTAssertEqual(pixel(delayed, 60, 40), [255, 0, 0, 255])
+        let steady = try scene.frame(at: 10, size: size, pointer: .zero)
+        XCTAssertEqual(pixel(steady, 70, 40), [255, 0, 0, 255])
+    }
+
+    func testRejectsEmptyOutputInvalidGeometryAndResourceExhaustion() throws {
+        let hidden = try composition([["image": "blue.png", "visible": false]])
+        XCTAssertThrowsError(try hidden.frame(at: 0, size: size, pointer: nil))
+        let scene = try composition([base])
+        XCTAssertThrowsError(try scene.frame(at: .nan, size: size, pointer: nil))
+        XCTAssertThrowsError(try scene.frame(at: 0, size: CGSize(width: 10_000, height: 10_000), pointer: nil))
+        XCTAssertThrowsError(try scene.frame(at: 0, size: size, pointer: CGPoint(x: CGFloat.nan, y: 0)))
+        XCTAssertThrowsError(try composition(Array(repeating: ["image": "red.png"], count: 129)))
+    }
+}
+
+extension SceneDrawingTests {
+    func testAnimatedTEXUsesTopLeftAtlasCoordinatesAndPerFrameTiming() throws {
+        // A vertical page, red on top and blue below. The first frame is shorter.
+        var bytes = Data("TEXV0005\0TEXI0001\0".utf8)
+        func words(_ values: [UInt32]) {
+            for value in values {
+                withUnsafeBytes(of: value.littleEndian) { bytes.append(contentsOf: $0) }
+            }
+        }
+        words([0, 4, 1, 2, 1, 2, 0])
+        bytes.append(contentsOf: "TEXB0003\0".utf8)
+        words([1, .max, 1, 1, 2, 0, 0, 8])
+        bytes.append(contentsOf: [255, 0, 0, 255, 0, 0, 255, 255])
+        bytes.append(contentsOf: "TEXS0003\0".utf8)
+        words([2, 1, 1])
+        for (duration, y) in [(Float(0.125), Float(0)), (0.375, 1)] {
+            let fields: [Float] = [duration, 0, y, 1, 0, 0, 1]
+            words([0] + fields.map(\.bitPattern))
+        }
+        try bytes.write(to: directory.appendingPathComponent("atlas.tex"))
+        let scene = try composition([["image": "atlas.tex", "size": "100 80"]])
+        XCTAssertFalse(scene.isStatic)
+        for (time, red) in [(0.0, true), (0.125, false), (0.49, false), (0.5, true), (0.51, true)] {
+            let frame = try scene.frame(at: time, size: size, pointer: nil)
+            let expected: [UInt8] = red ? [255, 0, 0, 255] : [0, 0, 255, 255]
+            XCTAssertEqual(pixel(frame, 50, 40), expected)
+            XCTAssertEqual(pixel(frame, 50, 79), expected)
+        }
+    }
+
+    func testGrayscaleMaskOnlyAppliesTheEffectToItsWhiteHalf() throws {
+        let black = CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: 32, height: 16))
+        let white = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 16, height: 16))
+        try context.writePNGRepresentation(of: white.composited(over: black),
+                                           to: directory.appendingPathComponent("mask.png"), format: .RGBA8,
+                                           colorSpace: XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)))
+        let pass: Object = ["textures": [NSNull(), "mask.png"], "constantshadervalues": ["color": "1 0 0"]]
+        let tint: Object = ["file": "effects/tint/effect.json", "passes": [pass]]
+        let layer: Object = ["image": "white.png", "size": "100 80", "effects": [tint]]
+        let frame = try composition([layer]).frame(at: 0, size: size, pointer: nil)
+        XCTAssertEqual(pixel(frame, 20, 40), [255, 0, 0, 255])
+        XCTAssertEqual(pixel(frame, 80, 40), [255, 255, 255, 255])
+    }
+
+    func testGIFUsesIndividualFrameDelaysAndLoops() throws {
+        let path = directory.appendingPathComponent("motion.gif")
+        let output = try XCTUnwrap(CGImageDestinationCreateWithURL(path as CFURL, "com.compuserve.gif" as CFString, 2, nil))
+        for (color, delay) in [(CIColor.red, 0.1), (.blue, 0.3)] {
+            let bounds = CGRect(x: 0, y: 0, width: 8, height: 8)
+            let frame = try XCTUnwrap(context.createCGImage(CIImage(color: color), from: bounds))
+            let info = [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: delay]]
+            CGImageDestinationAddImage(output, frame, info as CFDictionary)
+        }
+        XCTAssertTrue(CGImageDestinationFinalize(output))
+        let scene = try composition([["image": "motion.gif"]])
+        XCTAssertFalse(scene.isStatic)
+        for (time, red) in [(0.05, true), (0.12, false), (0.35, false), (0.45, true)] {
+            let frame = try scene.frame(at: time, size: size, pointer: nil)
+            XCTAssertEqual(pixel(frame, 50, 40), red ? [255, 0, 0, 255] : [0, 0, 255, 255])
+        }
+        try Data("broken".utf8).write(to: path)
+        XCTAssertThrowsError(try composition([["image": "motion.gif"]]))
+    }
+
+    func testOptionDescriptorsAreLiteralAndSiblingExpressionsStaySeparate() throws {
+        let bindings = try Bindings(["mode": "1", "theme": "deep blue"])
+        func matches(_ key: String, _ token: Any) throws -> Bool {
+            let spec: Object = ["user": ["name": key, "condition": token], "value": false]
+            let result = try bindings.resolved(spec)
+            return try XCTUnwrap(result as? Bool)
+        }
+        XCTAssertTrue(try matches("mode", "1"))
+        XCTAssertTrue(try matches("mode", 1))
+        XCTAssertTrue(try matches("mode", 1.0))
+        XCTAssertFalse(try matches("mode", "value == 1"))
+        XCTAssertFalse(try matches("mode", "01"))
+        XCTAssertTrue(try matches("theme", "deep blue"))
+        XCTAssertThrowsError(try matches("mode", String(repeating: "x", count: 513)))
+    }
+
+    func testLiveParticlePickerReplacesFixedInitializerAndCountCanDisableIt() throws {
+        try write("sprite.json", ["passes": [["shader": "genericparticle", "textures": ["white.png"]]]])
+        try write("particle.json", [
+            "material": "sprite.json", "maxcount": 1,
+            "emitter": [["name": "boxrandom", "rate": 4]],
+            "initializer": [["name": "sizerandom", "min": 16],
+                            ["name": "colorrandom", "min": "128 128 128", "max": "128 128 128"]]
+        ])
+        let instance: Object = ["colorn": ["user": "picker", "value": "0.5 0.5 0.5"],
+                                "count": ["user": "count", "value": 1]]
+        let scene = try composition([base, ["particle": "particle.json", "origin": "30 50 0",
+                                            "instanceoverride": instance]])
+        let gray = try scene.frame(at: 0.25, size: size, pointer: nil)
+        XCTAssertEqual(pixel(gray, 30, 50), [128, 128, 128, 255])
+        XCTAssertEqual(pixel(gray, 33, 50), [128, 128, 128, 255])
+        XCTAssertEqual(pixel(gray, 34, 50), [0, 0, 255, 255])
+        try scene.update(properties: ["picker": "0.2 0.8 0.4"])
+        let green = try scene.frame(at: 0.25, size: size, pointer: nil)
+        XCTAssertEqual(pixel(green, 30, 50), [10, 163, 41, 255])
+        try scene.update(properties: ["count": "0"])
+        let hidden = try scene.frame(at: 0.25, size: size, pointer: nil)
+        XCTAssertEqual(pixel(hidden, 30, 50), [0, 0, 255, 255])
+    }
+
+    func testSpriteBirthGravityOpacityExpiryAndSeek() throws {
+        let emitter: Object = [
+            "material": "red.png", "maxcount": 1,
+            "emitter": [["name": "boxrandom", "instantaneous": 1, "rate": 0]],
+            "initializer": [
+                ["name": "lifetimerandom", "min": 2], ["name": "sizerandom", "min": 6],
+                ["name": "velocityrandom", "min": "20 0 0"]
+            ],
+            "operator": [["name": "movement", "gravity": "0 -20 0"],
+                         ["name": "alphafade", "fadeintime": 0.5, "fadeouttime": 0.8]]
+        ]
+        try write("particle.json", emitter)
+        let scene = try composition([base, ["particle": "particle.json", "origin": "30 50 0"]])
+        XCTAssertFalse(scene.isStatic)
+        let half = pixel(try scene.frame(at: 0.5, size: size, pointer: nil), 40, 47)
+        XCTAssertEqual(Int(half[0]), 128, accuracy: 2)
+        XCTAssertEqual(Int(half[2]), 128, accuracy: 2)
+        let full = try scene.frame(at: 1, size: size, pointer: nil)
+        XCTAssertEqual(pixel(full, 50, 40), [255, 0, 0, 255])
+        XCTAssertEqual(pixel(full, 30, 50), [0, 0, 255, 255])
+        XCTAssertEqual(pixel(try scene.frame(at: 2, size: size, pointer: nil), 70, 10), [0, 0, 255, 255])
+        XCTAssertEqual(pixel(try scene.frame(at: 0.5, size: size, pointer: nil), 40, 47), half)
+    }
+
+    func testProjectedFlatLayerAndSavedScriptValueDoNotRequireExecution() throws {
+        let layer: Object = ["image": "red.png", "size": "60 40", "angles": "0 60 0",
+                             "alpha": ["script": "not an executable program", "value": 0.5]]
+        XCTAssertThrowsError(try composition([base, layer]))
+        let manifest = directory.appendingPathComponent("scene.json")
+        let scene = try SceneComposition(archive: SceneArchive(manifestURL: manifest), useSavedScriptValues: true)
+        XCTAssertEqual(scene.disabledScriptCount, 1)
+        let frame = try scene.frame(at: 0, size: size, pointer: nil)
+        XCTAssertEqual(Int(pixel(frame, 60, 40)[0]), 128, accuracy: 2)
+        XCTAssertEqual(pixel(frame, 70, 40), [0, 0, 255, 255])
+    }
+
+    func testDenseParticlesUseInstancedDrawAndRemainSeekable() throws {
+        try requireMetal()
+        try write("particle.json", [
+            "material": "red.png", "maxcount": 300, "operator": [["name": "movement"]],
+            "emitter": [["name": "boxrandom", "instantaneous": 300, "rate": 0]],
+            "initializer": [["name": "lifetimerandom", "min": 2], ["name": "sizerandom", "min": 8],
+                            ["name": "velocityrandom", "min": "20 0 0"]]
+        ])
+        let particle: Object = ["particle": "particle.json", "origin": "30 50 0"]
+        XCTAssertThrowsError(try composition([base, particle]))
+        let manifest = directory.appendingPathComponent("scene.json")
+        let scene = try SceneComposition(archive: SceneArchive(manifestURL: manifest), instancedParticles: true)
+        for t in [0.5, 1.0, 0.5] {
+            let frame = try scene.frame(at: t, size: size, pointer: nil)
+            XCTAssertEqual(pixel(frame, 30 + Int(t * 20), 50), [255, 0, 0, 255])
+            XCTAssertEqual(pixel(frame, 30, 50), [0, 0, 255, 255])
+        }
+    }
+
+    func testMaskedPulseSamplesTimeAndSpectrum() throws {
+        try requireMetal()
+        func pulse(mask: String) throws -> SceneComposition {
+            let pass: Object = ["textures": [NSNull(), NSNull(), mask], "combos": ["AUDIOPROCESSING": 1],
+                                "constantshadervalues": ["amount": 0.5, "speed": 1, "audioamount": 1]]
+            let effect: Object = ["file": "effects/pulse/effect.json", "passes": [pass]]
+            return try composition([base, ["image": "red.png", "size": "100 80", "effects": [effect]]])
+        }
+        let scene = try pulse(mask: "white.png")
+        XCTAssertTrue(scene.usesSpectrum)
+        XCTAssertFalse(scene.isStatic)
+        let samples = [Float](repeating: 1, count: 128)
+        let silent = try scene.frame(at: 0, size: size, pointer: nil)
+        let loud = try scene.frame(at: 0, size: size, pointer: nil, spectrum: samples)
+        let peak = try scene.frame(at: .pi / 2, size: size, pointer: nil, spectrum: samples)
+        XCTAssertGreaterThan(pixel(silent, 50, 40)[0], pixel(loud, 50, 40)[0])
+        XCTAssertEqual(pixel(peak, 50, 40), [255, 0, 0, 255])
+        let masked = try pulse(mask: "blue.png").frame(at: 0, size: size, pointer: nil, spectrum: samples)
+        XCTAssertEqual(pixel(masked, 50, 40), [255, 0, 0, 255])
+    }
+
+    func testLegacyPulseKeepsZeroAmountAndColorOnlyDoesNotDimWhite() throws {
+        try requireMetal()
+        let path = try write("scene.json", ["objects": [base]])
+        let resources = SceneResources(try SceneArchive(manifestURL: path))
+        let red = CIImage(color: .red).cropped(to: CGRect(origin: .zero, size: size))
+        func sample(_ values: Object, flags: Object = [:]) throws -> UInt8 {
+            let pass: Object = ["constantshadervalues": values, "combos": flags]
+            let pulse = try SurfaceEffect(kind: .pulse, passes: [pass], bindings: Bindings([:]), resources: resources)
+            let image = try pulse.apply(to: red, time: 0, spectrum: [], pointer: .zero, previousLayers: [:])
+            return pixel(image, 50, 40)[0]
+        }
+        XCTAssertEqual(try sample(["ui_editor_properties_pulse_amount": 0]), 255)
+        XCTAssertEqual(try sample(["ui_editor_properties_pulse_bounds": "0 0"]), 0)
+        XCTAssertEqual(try sample(["ui_editor_properties_pulse_bounds": "0 0", "bounds": "1 1"]), 255)
+        XCTAssertEqual(try sample(["bounds": "0 0"], flags: ["PULSEALPHA": 0, "PULSECOLOR": 1]), 255)
+        XCTAssertEqual(try sample(["bounds": "0 0"], flags: ["PULSEALPHA": 0]), 255)
+    }
+
+    func testRippleScaleAliasAndIndependentScrollClock() throws {
+        try requireMetal()
+        let path = try write("scene.json", ["objects": [base]])
+        let resources = SceneResources(try SceneArchive(manifestURL: path))
+        let blue = CIImage(color: .blue).cropped(to: CGRect(origin: .zero, size: size))
+        let stripe = CIImage(color: .red).cropped(to: CGRect(x: 50, y: 0, width: 50, height: 80))
+        let source = stripe.composited(over: blue)
+        let normal = "effects/waterripplenormal.png"
+        try FileManager.default.createDirectory(at: directory.appendingPathComponent("effects"), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: directory.appendingPathComponent("white.png"),
+                                         to: directory.appendingPathComponent(normal))
+        func ripple(_ values: Object, textures: [Any]? = nil) throws -> SurfaceEffect {
+            var pass: Object = ["constantshadervalues": values]
+            pass["textures"] = textures
+            return try SurfaceEffect(kind: .waterripple, passes: [pass], bindings: Bindings([:]), resources: resources)
+        }
+        func sample(_ values: Object) throws -> [UInt8] {
+            let effect = try ripple(values.merging(["ripplestrength": 1]) { old, _ in old })
+            let image = try effect.apply(to: source, time: 0, spectrum: [], pointer: .zero, previousLayers: [:])
+            return pixel(image, 49, 40)
+        }
+        let legacy = "ui_editor_properties_ripple_scale"
+        XCTAssertEqual(try sample([legacy: 0]), try sample(["scale": 0]))
+        XCTAssertNotEqual(try sample([legacy: 0]), try sample(["scale": 1]))
+        XCTAssertEqual(try sample([legacy: 0, "scale": 1]), try sample(["scale": 1]))
+        for slots: [Any] in [[NSNull(), normal, "red.png"], [NSNull(), "red.png", normal]] {
+            XCTAssertTrue(try ripple(["animationspeed": 0], textures: slots).isStatic)
+            XCTAssertFalse(try ripple(["animationspeed": 0, "scrollspeed": 1], textures: slots).isStatic)
+            let effect = try ripple(["ripplestrength": 1], textures: slots)
+            let image = try effect.apply(to: source, time: 0, spectrum: [], pointer: .zero, previousLayers: [:])
+            XCTAssertEqual(pixel(image, 49, 40), [255, 0, 0, 255])
+        }
+    }
+
+    func testVHSKeepsBlackAndWhiteAndBoundsMidtoneNoiseAcrossBothPaths() throws {
+        try requireMetal()
+        let path = try write("scene.json", ["objects": [base]])
+        let resources = SceneResources(try SceneArchive(manifestURL: path))
+        let identity = try SurfaceEffect(kind: .waterripple, passes: [
+            ["constantshadervalues": ["ripplestrength": 0]]
+        ], bindings: Bindings([:]), resources: resources)
+        func sample(_ gray: CGFloat, mask: String? = nil, fused: Bool = false) throws -> Int {
+            var pass: Object = ["constantshadervalues": ["strength": 1, "distortionwidth": 0, "chromatic": 0]]
+            if let mask { pass["textures"] = [NSNull(), "blue.png", mask] }
+            let effect = try SurfaceEffect(kind: .vhs, passes: [pass], bindings: Bindings([:]), resources: resources)
+            let color = CIColor(red: gray, green: gray, blue: gray)
+            let source = CIImage(color: color).cropped(to: CGRect(origin: .zero, size: size))
+            let output = try effect.apply(to: source, time: 0, spectrum: [], pointer: .zero,
+                                          previousLayers: [:], following: fused ? [identity] : [])
+            return Int(pixel(output, 50, 40)[0])
+        }
+        XCTAssertEqual(try sample(0), 0)
+        XCTAssertEqual(try sample(1), 255)
+        let middle = try sample(0.5)
+        XCTAssertTrue((119...130).contains(middle))
+        XCTAssertEqual(try sample(0.5, fused: true), middle, accuracy: 1)
+        XCTAssertEqual(try sample(0.5, mask: "blue.png"), 128, accuracy: 1)
+        XCTAssertEqual(try sample(0.5, mask: "white.png"), 120, accuracy: 2)
+    }
+
+    func testCloudThresholdFeatherAndShadingAreIndependent() throws {
+        try requireMetal()
+        let noise = CIImage(color: CIColor(red: 0.5, green: 0.5, blue: 0.5))
+            .cropped(to: CGRect(x: 0, y: 0, width: 8, height: 8))
+        try context.writePNGRepresentation(of: noise, to: directory.appendingPathComponent("noise.png"),
+                                           format: .RGBA8, colorSpace: XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)))
+        let path = try write("scene.json", [:])
+        let resources = SceneResources(try SceneArchive(manifestURL: path))
+        let backdrop = CIImage(color: .black).cropped(to: CGRect(origin: .zero, size: size))
+        func sample(_ values: Object, _ flags: Object = [:]) throws -> [UInt8] {
+            let pass: Object = ["textures": [NSNull(), "noise.png"], "constantshadervalues": values, "combos": flags]
+            let effect = try SurfaceEffect(kind: .clouds, passes: [pass], bindings: Bindings([:]), resources: resources)
+            let image = try effect.apply(to: backdrop, time: 0, spectrum: [], pointer: .zero, previousLayers: [:])
+            return pixel(image, 10, 20)
+        }
+        XCTAssertEqual(Int(try sample([:])[0]), 32, accuracy: 2)
+        XCTAssertEqual(Int(try sample(["smoothness": 0])[0]), 32, accuracy: 2)
+        XCTAssertEqual(Int(try sample(["feather": 0.1])[0]), 64, accuracy: 2)
+        XCTAssertEqual(Int(try sample(["threshold": 0.5])[0]), 0)
+        XCTAssertEqual(Int(try sample([:], ["SHADING": 0])[0]), 128, accuracy: 3)
+        XCTAssertEqual(Int(try sample([:], ["WRITEALPHA": 1])[3]), 128, accuracy: 3)
+    }
+
+    func testBlendModesUseStraightComponentsAndReturnPremultipliedColor() throws {
+        try requireMetal()
+        let path = try write("scene.json", [:])
+        let resources = SceneResources(try SceneArchive(manifestURL: path))
+        func solid(_ value: CGFloat, alpha: CGFloat = 1) -> CIImage {
+            CIImage(color: CIColor(red: value, green: value, blue: value, alpha: alpha))
+                .cropped(to: CGRect(origin: .zero, size: size))
+        }
+        func sample(_ mode: Int, _ back: CGFloat = 0.25, _ front: CGFloat = 0.5,
+                    alpha: CGFloat = 1) throws -> [UInt8] {
+            let pass: Object = ["textures": [NSNull(), "_rt_ImageLayerComposite_5_a"], "combos": ["BLENDMODE": mode]]
+            let op = try SurfaceEffect(kind: .blend, passes: [pass], bindings: Bindings([:]), resources: resources)
+            return pixel(try op.apply(to: solid(back), time: 0, spectrum: [], pointer: .zero,
+                                      previousLayers: [5: solid(front, alpha: alpha)]), 1, 1)
+        }
+        for (mode, value) in [(0,128),(1,64),(2,32),(3,0),(4,0),(5,64),(6,128),(7,159),(8,128),
+                              (9,191),(10,128),(11,64),(12,64),(13,64),(14,64),(15,64),(16,64),
+                              (17,0),(18,64),(19,128),(20,0),(21,32),(22,85),(23,191),(24,96),(25,191),
+                              (26,64),(27,64),(28,64),(29,128),(30,32),(31,191),(32,96)] {
+            let pixel = try sample(mode)
+            XCTAssertEqual(Int(pixel[0]), value, accuracy: 2, "mode \(mode)")
+            XCTAssertEqual(pixel[3], 255)
+        }
+        XCTAssertEqual(Int(try sample(8, 0.25, 0)[0]), 64, accuracy: 1)
+        XCTAssertEqual(Int(try sample(8, 0.25, 0.5, alpha: 0.5)[0]), 96, accuracy: 2)
+        XCTAssertEqual(Int(try sample(9, 0.25, 0.5, alpha: 0)[0]), 64, accuracy: 1)
+    }
+
+    func testBlendReadsHiddenLayerInEitherOrderAndRejectsCyclesAndUnknownRenderTargets() throws {
+        try requireMetal()
+        func overlay(_ key: String) -> Object {
+            let pass: Object = ["textures": [NSNull(), key]]
+            let effect: Object = ["file": "effects/blend/effect.json", "passes": [pass]]
+            return ["image": "red.png", "id": 2, "size": "100 80", "effects": [effect]]
+        }
+        let layer = overlay("_rt_ImageLayerComposite_1_a")
+        let scene = try composition([base, layer])
+        XCTAssertEqual(pixel(try scene.frame(at: 0, size: size, pointer: nil), 50, 40), [0, 0, 255, 255])
+        var hidden = base
+        hidden["visible"] = false
+        let forward = try composition([layer, hidden])
+        XCTAssertEqual(pixel(try forward.frame(at: 0, size: size, pointer: nil), 50, 40), [0, 0, 255, 255])
+        var cycle = overlay("_rt_ImageLayerComposite_2_a")
+        cycle["id"] = 1
+        XCTAssertThrowsError(try composition([layer, cycle]))
+        XCTAssertThrowsError(try composition([base, overlay("_rt_ImageLayerComposite_2_a")]))
+        XCTAssertThrowsError(try composition([base, overlay("_rt_unknown")]))
+    }
+
+    func testTemporalBlurMixesPreviousSampleAndResetsOnSeek() throws {
+        try requireMetal()
+        let path = try write("scene.json", ["objects": [base]])
+        let resources = SceneResources(try SceneArchive(manifestURL: path))
+        let pass: Object = ["textures": [NSNull(), "_rt_FullCompoBuffer1_3_4"],
+                            "constantshadervalues": ["rate": 0.5]]
+        let effect: Object = ["file": "effects/motionblur/effect.json", "passes": [pass, ["id": 2]]]
+        let blur = try XCTUnwrap(LayerEffect(effect, bindings: Bindings([:]), resources: resources))
+        let red = CIImage(color: .red).cropped(to: CGRect(origin: .zero, size: size))
+        let blue = CIImage(color: .blue).cropped(to: red.extent)
+        XCTAssertFalse(blur.isStatic)
+        XCTAssertEqual(pixel(try blur.apply(to: red, time: 0, canvas: blue), 10, 10), [255, 0, 0, 255])
+        let second = try blur.apply(to: blue, time: 1.0 / 60, canvas: blue)
+        XCTAssertEqual(Int(pixel(second, 10, 10)[0]), 128, accuracy: 2)
+        XCTAssertEqual(Int(pixel(second, 10, 10)[2]), 128, accuracy: 2)
+        XCTAssertEqual(pixel(try blur.apply(to: blue, time: 0, canvas: blue), 10, 10), [0, 0, 255, 255])
+        let bad: Object = ["textures": [NSNull(), "_rt_Unknown"]]
+        XCTAssertThrowsError(try TemporalBlur([bad, [:]], bindings: Bindings([:]), resources: resources))
+    }
+
+    func testFusedSurfaceChainPreservesStageOrderAndVisibilityBarriers() throws {
+        try requireMetal()
+        let path = try write("scene.json", ["objects": [base]])
+        let resources = SceneResources(try SceneArchive(manifestURL: path))
+        let bindings = try Bindings([:])
+        func effect(_ name: String, _ values: Object, mask: String? = nil) throws -> LayerEffect {
+            var pass: Object = ["constantshadervalues": values]
+            if let mask { pass["textures"] = [NSNull(), NSNull(), mask] }
+            return try XCTUnwrap(LayerEffect(["file": "effects/\(name)/effect.json", "passes": [pass]],
+                                              bindings: bindings, resources: resources))
+        }
+        let half = try effect("pulse", ["bounds": "0.5 0.5"], mask: "white.png")
+        let noEffect = try effect("pulse", ["bounds": "0 0"], mask: "blue.png")
+        let warp = try effect("waterwaves", ["strength": 0])
+        let barrier = try effect("blur", ["radius": 1])
+        XCTAssertEqual(LayerEffect.coalesce([half, barrier, noEffect]).count, 3)
+        let sequence = LayerEffect.coalesce([warp, half, noEffect, half])
+        XCTAssertEqual(sequence.count, 1)
+        let red = CIImage(color: .red).cropped(to: CGRect(origin: .zero, size: size))
+        let output = try sequence[0].apply(to: red, time: 0.5, canvas: red)
+        XCTAssertEqual(Int(pixel(output, 50, 40)[3]), 64, accuracy: 2)
+        XCTAssertEqual(LayerEffect.coalesce(Array(repeating: warp, count: 17)).count, 3)
+    }
+
+    func testExportedCameraRotationsAndLegacyDegrees() throws {
+        for angle in [Double.pi / 2, 90] {
+            let layer: Object = ["image": "red.png", "size": "60 10", "angles": "0 0 \(angle)"]
+            let doc: Object = ["camera": ["eye": "0 0 1", "up": "0 1 0"],
+                               "general": ["orthogonalprojection": ["width": 100, "height": 80]],
+                               "objects": [base, layer]]
+            let scene = try SceneComposition(archive: SceneArchive(manifestURL: write("scene.json", doc)))
+            let output = try scene.frame(at: 0, size: size, pointer: nil)
+            XCTAssertEqual(pixel(output, 50, 60), [255, 0, 0, 255])
+            XCTAssertEqual(pixel(output, 70, 40), [0, 0, 255, 255])
+        }
+    }
+
+    func testProceduralShaftsProduceLightOnlyInsideQuad() throws {
+        try requireMetal()
+        let pass: Object = ["constantshadervalues": ["point0": "0.2 0.2", "point1": "0.8 0.2",
+                                                     "point2": "0.8 0.8", "point3": "0.2 0.8"]]
+        let effect: Object = ["file": "effects/lightshafts/effect.json", "passes": [pass]]
+        let layer: Object = ["shape": "quad", "size": "100 80", "effects": [effect]]
+        let scene = try composition([base, layer])
+        let output = try scene.frame(at: 0, size: size, pointer: nil)
+        XCTAssertGreaterThan(pixel(output, 50, 40)[0], 30)
+        XCTAssertEqual(pixel(output, 5, 40), [0, 0, 255, 255])
+        XCTAssertThrowsError(try composition([base, ["shape": "quad"]]))
+    }
+
+    func testParticleAndEffectLimitsRejectUnsupportedInputs() throws {
+        let particle: Object = ["particle": "particle.json"]
+        try write("particle.json", ["material": "red.png", "emitter": [["name": "boxrandom", "rate": 257]]])
+        XCTAssertThrowsError(try composition([base, particle]))
+        try write("particle.json", ["material": "red.png", "emitter": [["name": "boxrandom", "rate": 129]]])
+        XCTAssertThrowsError(try composition([base, particle, particle]))
+        try write("particle.json", ["material": "red.png", "emitter": [["name": "layerimage"]]])
+        XCTAssertThrowsError(try composition([base, particle]))
+        XCTAssertThrowsError(try composition([["image": "white.png", "effects": [["file": "effects/custom/effect.json"]]]]))
+        let mask: Object = ["file": "effects/tint/effect.json", "passes": [["textures": ["custom"]]]]
+        XCTAssertThrowsError(try composition([["image": "white.png", "effects": [mask]]]))
+    }
+
+    func testTintOpacityFilterOrderAndBlend() throws {
+        let tint: Object = ["file": "effects/tint/effect.json",
+                            "passes": [["constantshadervalues": ["color": "1 0 0"]]]]
+        let opacity: Object = ["file": "effects/opacity/effect.json", "passes": [
+            ["constantshadervalues": ["alpha": ["user": "fade", "value": 0.25]]]
+        ]]
+        let scene = try composition([base, ["image": "white.png", "effects": [tint, opacity], "blending": "screen"]])
+        let mix = pixel(try scene.frame(at: 0, size: size, pointer: nil), 50, 40)
+        XCTAssertEqual(Int(mix[0]), 64, accuracy: 2)
+        XCTAssertEqual(mix[1], 0)
+        XCTAssertEqual(mix[2], 255)
+        try scene.update(properties: ["fade": "1"])
+        XCTAssertEqual(pixel(try scene.frame(at: 0, size: size, pointer: nil), 50, 40), [255, 0, 255, 255])
+    }
+
+    func testAllBuiltInFiltersRenderWithFiniteOutput() throws {
+        for name in ["blur", "bloom", "brightness", "contrast", "saturation", "hue",
+                     "pixelate", "vignette", "scroll", "spin", "shake", "pulse", "waterwave", "motionblur",
+                     "radialblur", "sharpen", "fisheye", "pinch", "whirl", "chromaticaberration", "mirror"] {
+            let effect: Object = ["file": "effects/\(name)/effect.json"]
+            let scene = try composition([base, ["image": "red.png", "effects": [effect]]],
+                                        general: ["bloom": true, "bloomstrength": 0.5])
+            let frame = try scene.frame(at: 0.125, size: size, pointer: nil)
+            XCTAssertEqual(frame.extent, CGRect(origin: .zero, size: size))
+            XCTAssertGreaterThan(pixel(frame, 50, 40)[0], 32, name)
+        }
+    }
+
+    func testSceneGlyphsUsePointUnitsKerningAndTheLastVisibleEdge() throws {
+        XCTAssertEqual(SceneGlyphLine.emSize(points: 60), 250, accuracy: 0.00001)
+        XCTAssertEqual(SceneGlyphLine.emSize(points: 18.4), 18.390625 * 300 / 72, accuracy: 0.00001)
+        let font = CTFontCreateWithName("Helvetica" as CFString, 100, nil)
+        func label(_ text: String, _ alignment: String) -> SceneGlyphLine? {
+            let attrs = [NSAttributedString.Key(kCTFontAttributeName as String): font]
+            let run = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: attrs))
+            return SceneGlyphLine(run, text: text, font: font, alignment: alignment)
+        }
+        let left = try XCTUnwrap(label("AV 90°", "left"))
+        XCTAssertEqual(left.positions[0].x, 0)
+        XCTAssertTrue(left.positions.allSatisfy { $0.x == floor($0.x) && $0.y == floor($0.y) })
+        XCTAssertLessThan(left.positions[1].x, try XCTUnwrap(label("AA", "left")).positions[1].x)
+        let center = try XCTUnwrap(label("AV 90°", "center"))
+        XCTAssertGreaterThan(center.size.width, 0)
+        XCTAssertNil(label("安全", "center"))
+        XCTAssertNil(label("two\nlines", "center"))
+    }
+
+    func testPointSizeChangesGlyphBoundsAndClearingTextRemovesGlyphs() throws {
+        let scene = try composition([base, ["text": ["user": "label", "value": "M"],
+                                            "pointsize": ["user": "pt", "value": 12], "size": "60 50"]])
+        func ink() throws -> Int {
+            let image = try scene.frame(at: 0, size: size, pointer: nil)
+            var bytes = [UInt8](repeating: 0, count: 100 * 80 * 4)
+            context.render(image, toBitmap: &bytes, rowBytes: 400, bounds: image.extent, format: .RGBA8, colorSpace: nil)
+            return stride(from: 0, to: bytes.count, by: 4).filter { bytes[$0] > 128 }.count
+        }
+        let small = try ink()
+        XCTAssertGreaterThan(small, 0)
+        try scene.update(properties: ["pt": "36"])
+        XCTAssertGreaterThan(try ink(), small * 3)
+        try scene.update(properties: ["label": ""])
+        XCTAssertEqual(try ink(), 0)
+        for name in ["fonts/../font.ttf", "/fonts/font.ttf", "materials/font.ttf", "fonts/font.json"] {
+            XCTAssertThrowsError(try composition([base, ["text": "M", "font": name]])) {
+                XCTAssertEqual($0 as? SceneInputError, .unsafePath)
+            }
+        }
+    }
+
+    func testTextUsesRealGlyphsAndLivePropertyValue() throws {
+        let scene = try composition([base, ["text": ["user": "word", "value": "O"], "pointsize": 28]])
+        func pixels(_ image: CIImage) -> [UInt8] {
+            var result = [UInt8](repeating: 0, count: 100 * 80 * 4)
+            context.render(image, toBitmap: &result, rowBytes: 400, bounds: image.extent, format: .RGBA8, colorSpace: nil)
+            return result
+        }
+        let initial = pixels(try scene.frame(at: 0, size: size, pointer: nil))
+        XCTAssertTrue(stride(from: 0, to: initial.count, by: 4).contains(where: { initial[$0] > 200 }))
+        try scene.update(properties: ["word": "K"])
+        XCTAssertNotEqual(initial, pixels(try scene.frame(at: 0, size: size, pointer: nil)))
+    }
+}
+
+extension SceneDrawingTests {
+    private func meshFixture() throws {
+        try """
+        v -12 -12 0
+        v 12 -12 0
+        v 12 12 0
+        v -12 12 0
+        vt 0 0
+        vt 1 0
+        vt 1 1
+        vt 0 1
+        f -4/1 -3/2 -2/3 -1/4
+        """.write(to: directory.appendingPathComponent("quad.obj"), atomically: true, encoding: .utf8)
+    }
+
+    func testOBJGeometryAndIndexBounds() throws {
+        try meshFixture()
+        let mesh = try SceneMesh(obj: Data(contentsOf: directory.appendingPathComponent("quad.obj")))
+        XCTAssertEqual(mesh.vertices.count, 6)
+        XCTAssertEqual(mesh.vertices[0].normal.z, 1)
+        XCTAssertEqual(mesh.vertices[2].uv.x, 1)
+        XCTAssertEqual(mesh.size.x, 24)
+        let triangle = "v 0 0 0\nv 0 1 0\nv 1 0 0\n"
+        for invalid in ["f 1 2 0", "f 1 -4 3", "f 1 2 4", "f 1 1 1", "f 1 2 3\nmtllib ../external.mtl"] {
+            XCTAssertThrowsError(try SceneMesh(obj: Data((triangle + invalid).utf8)))
+        }
+        let inline: Object = ["vertices": [0,0,0,0,0,1,0,0, 1,0,0,0,0,1,1,0, 0,1,0,0,0,1,0,1], "indices": [0,1,2]]
+        XCTAssertEqual(try SceneMesh(inline: inline).vertices.count, 3)
+        XCTAssertThrowsError(try SceneMesh(inline: ["vertices": inline["vertices"]!, "indices": [0, 1, 3]]))
+    }
+
+    func testMeshDepthAndCoordinateSystem() throws {
+        try requireMetal()
+        try meshFixture()
+        let near: Object = ["model": "quad.obj", "origin": "35 20 10", "color": "1 0 0"]
+        let far: Object = ["model": "quad.obj", "origin": "45 20 0", "color": "0 1 0"]
+        let scene = try composition([base, near, far])
+        let frame = try scene.frame(at: 0, size: size, pointer: nil)
+        XCTAssertEqual(pixel(frame, 40, 20), [255, 0, 0, 255])
+        XCTAssertEqual(pixel(frame, 53, 20), [0, 255, 0, 255])
+        XCTAssertEqual(pixel(frame, 40, 60), [0, 0, 255, 255])
+    }
+
+    func testPerspectiveChangesProjectedCoverage() throws {
+        try requireMetal()
+        try meshFixture()
+        let model: Object = ["model": "quad.obj", "origin": "50 40 35", "color": "1 0 0", "perspective": true]
+        let frame = try composition([base, model]).frame(at: 0, size: size, pointer: nil)
+        XCTAssertEqual(pixel(frame, 70, 40), [255, 0, 0, 255])
+        XCTAssertEqual(pixel(frame, 80, 40), [0, 0, 255, 255])
+    }
+
+    func testDirectionalPointAndSpotLightFalloff() throws {
+        try requireMetal()
+        let surface: Object = ["image": "white.png", "size": "100 80", "lighting": true]
+        for kind in ["directional", "point", "spot"] {
+            let light: Object = ["light": kind, "origin": "50 40 10", "color": "1 0 0", "intensity": 1,
+                                 "radius": 60, "angle": 60]
+            let graph = try composition([surface, light], general: ["ambientcolor": "0 0 0"])
+            let frame = try graph.frame(at: 0, size: size, pointer: nil)
+            XCTAssertGreaterThan(pixel(frame, 50, 40)[0], 160, kind)
+            XCTAssertEqual(pixel(frame, 50, 40)[1], 0, kind)
+            let edge = pixel(frame, 65, 40)[0]
+            switch kind {
+            case "directional": XCTAssertGreaterThan(edge, 240)
+            case "spot": XCTAssertEqual(edge, 0)
+            default: XCTAssertTrue((20...140).contains(edge), "Point light value \(edge)")
+            }
+        }
+    }
+
+    func testHDRReinhardAndBloomHalo() throws {
+        let object: Object = ["image": "white.png", "size": "12 12", "brightness": 4]
+        let noGlow = try composition([object], general: ["bloomhdr": true, "bloom": false])
+        let compressed = try noGlow.frame(at: 0, size: size, pointer: nil)
+        XCTAssertEqual(Int(pixel(compressed, 50, 40)[0]), 204, accuracy: 3)
+        XCTAssertEqual(pixel(compressed, 59, 40)[0], 0)
+        let glow = try composition([object], general: ["bloomhdr": true, "bloomhdrthreshold": 1,
+                                     "bloomhdrstrength": 2, "bloomtint": "0 1 0"])
+        let frame = try glow.frame(at: 0, size: size, pointer: nil)
+        XCTAssertEqual(Int(pixel(frame, 50, 40)[0]), 204, accuracy: 3)
+        XCTAssertGreaterThan(pixel(frame, 50, 40)[1], 204)
+        XCTAssertGreaterThan(pixel(frame, 59, 40)[1], 10)
+        XCTAssertEqual(pixel(frame, 59, 40)[0], 0)
+    }
+
+    private func requireMetal() throws {
+        guard MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("Metal-only pixel check") }
+    }
+}
+
+extension SceneDrawingTests {
+    func testBoundedFragmentPlanRejectsUnsupportedCode() throws {
+        let bindings = try Bindings([:])
+        let legal = "void main(){vec4 c = texture2D(g_Texture0,v_TexCoord.xy); gl_FragColor = c.bgra;}"
+        let plan = try FragmentPlan(legal, parameters: [:], bindings: bindings)
+        XCTAssertEqual(plan.requiredTextures, [0])
+        XCTAssertTrue(plan.isStatic)
+        for invalid in ["#include \"other\"\n" + legal, "void main(){while(true){} }",
+                        "void main(){gl_FragColor = texture2D(g_Texture4,v_TexCoord);}",
+                        "void main(){gl_FragColor = vec4(" + String(repeating: "1+", count: 40) + "1);}"] {
+            XCTAssertThrowsError(try FragmentPlan(invalid, parameters: [:], bindings: bindings))
+        }
+    }
+
+    func testCustomColorProgramFramebufferAndTime() throws {
+        try requireMetal()
+        let shaders = directory.appendingPathComponent("shaders")
+        try FileManager.default.createDirectory(at: shaders, withIntermediateDirectories: false)
+        let fragment = """
+        uniform sampler2D g_Texture0;
+        uniform sampler2D g_Texture1;
+        uniform float g_Time;
+        uniform float g_Strength;
+        varying vec2 v_TexCoord;
+        void main() {
+            vec4 a = texSample2D(g_Texture0, v_TexCoord);
+            vec4 b = texSample2D(g_Texture1, v_TexCoord);
+            float phase = sin(g_Time) * g_Strength;
+            gl_FragColor = vec4(mix(a.rgb, b.rgb, phase), a.a);
+        }
+        """
+        try fragment.write(to: shaders.appendingPathComponent("mix.frag"), atomically: true, encoding: .utf8)
+        try "void main(){gl_FragColor=texture(g_Texture0,v_TexCoord).bgra;}"
+            .write(to: shaders.appendingPathComponent("swap.frag"), atomically: true, encoding: .utf8)
+        let first: Object = ["shader": "mix", "textures": ["red.png", "_rt_FullFrameBuffer"],
+                             "constantshadervalues": ["strength": ["user": "mix", "value": 1]]]
+        let second: Object = ["shader": "swap", "textures": [NSNull()]]
+        try write("mixed.json", ["passes": [first, second]])
+        let scene = try composition([base, ["image": "mixed.json", "size": "100 80"]])
+        XCTAssertFalse(scene.isStatic)
+        XCTAssertEqual(pixel(try scene.frame(at: 0, size: size, pointer: nil), 50, 40), [0, 0, 255, 255])
+        XCTAssertEqual(pixel(try scene.frame(at: .pi/2, size: size, pointer: nil), 50, 40), [255, 0, 0, 255])
+        try scene.update(properties: ["mix": "0.5"])
+        let mixed = pixel(try scene.frame(at: .pi/2, size: size, pointer: nil), 50, 40)
+        XCTAssertEqual(Int(mixed[0]), 128, accuracy: 2)
+        XCTAssertEqual(Int(mixed[2]), 128, accuracy: 2)
+    }
+
+    func testQualitySwitchesAffectShadowReflectionVolumeAndBloomPixels() throws {
+        try requireMetal()
+        try meshFixture()
+        let model: Object = ["model": "quad.obj", "origin": "50 40 20", "color": "1 0 0",
+                             "reflectionstrength": 1, "lighting": false]
+        let light: Object = ["light": "directional", "angles": "0 45 0", "castshadows": true]
+        let projection = ["orthogonalprojection": ["width": 100, "height": 80]]
+        let path = try write("scene.json", ["general": projection, "objects": [base, model, light]])
+        func render(_ shadows: Bool = true, _ reflections: Bool = true,
+                    _ volume: Bool = true, _ post: Bool = true) throws -> CIImage {
+            let scene = try SceneComposition(archive: SceneArchive(manifestURL: path), postProcessing: post,
+                                             shadows: shadows, reflections: reflections, volumetrics: volume)
+            return try scene.frame(at: 0, size: size, pointer: nil)
+        }
+        let all = try render()
+        let plain = try render(false, false)
+        XCTAssertLessThan(pixel(all, 30, 40)[2], 180)
+        XCTAssertEqual(pixel(plain, 30, 40)[2], 255)
+        XCTAssertGreaterThan(pixel(all, 50, 40)[2], 140)
+        XCTAssertEqual(pixel(plain, 50, 40), [255, 0, 0, 255])
+        let point: Object = ["light": "point", "origin": "50 40 30", "radius": 40,
+                             "volumetricstrength": 1, "color": "1 0 0"]
+        let surface: Object = ["image": "blue.png", "size": "100 80", "lighting": true]
+        try write("scene.json", ["general": projection, "objects": [surface, point]])
+        XCTAssertGreaterThan(pixel(try render(), 50, 40)[0], pixel(try render(true, true, false), 50, 40)[0] + 50)
+        let hdr: Object = ["bloomhdr": true, "bloom": false, "orthogonalprojection": ["width": 100, "height": 80]]
+        try write("scene.json", ["general": hdr, "objects": [base]])
+        XCTAssertLessThan(pixel(try render(), 50, 40)[2], pixel(try render(true, true, true, false), 50, 40)[2])
+    }
+
+    func testMultipleEmittersAndLifetimeColorTransition() throws {
+        let emitters: [Object] = ["-20 0 0", "20 0 0"].map {
+            ["name": "boxrandom", "offset": $0, "instantaneous": 1, "rate": 0]
+        }
+        let spec: Object = ["material": "white.png", "emitter": emitters,
+                            "initializer": [["name": "lifetimerandom", "min": 2]],
+                            "operator": [["name": "colorchange", "startvalue": "1 0 0", "endvalue": "0 1 0"]]]
+        try write("dual.json", spec)
+        let scene = try composition([base, ["particle": "dual.json"]])
+        let frame = try scene.frame(at: 1, size: size, pointer: nil)
+        for x in [30, 70] {
+            let color = pixel(frame, x, 40)
+            XCTAssertEqual(Int(color[0]), 128, accuracy: 2)
+            XCTAssertEqual(Int(color[1]), 128, accuracy: 2)
+            XCTAssertEqual(color[2], 0)
+        }
+    }
+}
+
+extension SceneDrawingTests {
+    func testExternalEffectMaterialAndVisibleOverride() throws {
+        try requireMetal()
+        for subdirectory in ["effects/invert", "shaders"] {
+            try FileManager.default.createDirectory(at: directory.appendingPathComponent(subdirectory),
+                                                    withIntermediateDirectories: true)
+        }
+        try """
+        uniform float g_Amount;
+        void main() {
+            vec4 color = texSample2D(g_Texture0, v_TexCoord.xy);
+            color.rgb = mix(color.rgb, vec3(1.0) - color.rgb, g_Amount);
+            gl_FragColor = color;
+        }
+        """.write(to: directory.appendingPathComponent("shaders/invert.frag"), atomically: true, encoding: .utf8)
+        try write("effects/invert/effect.json", ["passes": [["material": "invert.json"]]])
+        try write("invert.json", ["passes": [["shader": "invert", "constantshadervalues": ["amount": 0]]]])
+        let effect: Object = ["file": "effects/invert/effect.json", "visible": ["user": "on", "value": true],
+                              "passes": [["constantshadervalues": ["amount": 1]]]]
+        let scene = try composition([["image": "red.png", "effects": [effect]]])
+        XCTAssertEqual(pixel(try scene.frame(at: 0, size: size, pointer: nil), 50, 40), [0, 255, 255, 255])
+        try scene.update(properties: ["on": "false"])
+        XCTAssertEqual(pixel(try scene.frame(at: 0, size: size, pointer: nil), 50, 40), [255, 0, 0, 255])
+    }
+
+    func testEmissiveMapLightsUnlitPixels() throws {
+        try requireMetal()
+        let pass: Object = ["shader": "generic2", "textures": ["red.png", NSNull(), "blue.png"],
+                            "constantshadervalues": ["emissivebrightness": 1]]
+        try write("surface.json", ["passes": [pass]])
+        let scene = try composition([["image": "surface.json"]], general: ["ambientcolor": "0 0 0"])
+        XCTAssertEqual(pixel(try scene.frame(at: 0, size: size, pointer: nil), 50, 40), [0, 0, 255, 255])
+    }
+}

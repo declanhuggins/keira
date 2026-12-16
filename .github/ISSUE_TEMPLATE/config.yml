@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability privately
+    url: https://github.com/declanhuggins/Keira/blob/main/SECURITY.md
+    about: Follow the private reporting instructions before sharing sensitive details.
+  - name: Get help with Keira
+    url: https://github.com/declanhuggins/Keira#support
+    about: Find setup help, compatibility information and troubleshooting steps.

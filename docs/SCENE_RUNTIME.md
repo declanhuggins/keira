@@ -1,0 +1,671 @@
+# Scene runtime and compatibility notes
+
+The [Swift provider guide](SCENE_RENDERER_COMPONENT.md) is authoritative for the in-tree implementation. The detailed rendering notes below cover the external compatibility build and the shared host protocol.
+
+Wallpaper Engine Scene support is a rendering-engine problem, not only a
+package-extraction problem. Keira's renderer must decode versioned packages,
+textures, models, materials, particles, Puppet data and video textures;
+reproduce the scene graph and effects; translate shaders to Metal; host
+SceneScript; and react to properties, audio, input and playback policy.
+
+Keira separates four claims:
+
+1. **Acquisition** obtains the user's original Workshop project directory.
+2. **Container support** safely inspects known PKGV0001–PKGV0024 packages.
+3. **Rendering** is isolated in a separate process and
+   executed by the bundled `KEIRASceneRenderer.app` helper.
+4. **Compatibility** remains experimental and is not official Wallpaper Engine
+   compatibility.
+
+Unpacking is optional and is never required for playback.
+
+Embedded still images in TEX files generate mip levels when the renderer
+requests them for minification. Animated textures and sprite sheets keep
+their frame boundaries. Direct-draw light shafts apply coverage once, in
+the shader, for both linear and radial projections. Shine accounts for coverage
+already baked into the material when extracting and recombining rays, including
+translucent texels on layers set to full opacity. Copy-background passes stay
+separate. Color blending uses the same cropped canvas coordinates as the
+regular composite for auto-sized layers.
+
+Procedural perspective effects keep the authored texture coordinates through
+the projective transform. The built-in tiling noise texture uses filtered mip
+levels for minification. Particle rotation ranges accept independent lower and
+upper bounds, with scalar endpoints interpreted as rotation around Z.
+When a particle instance supplies both color and alpha directly, its color
+replaces the random spawn tint while preserving the random sequence. Inherited
+and color-only tints still modulate it. Repeated identical static Puppet tracks
+no longer dilute a moving joint in another active clip. A stationary bind
+key also leaves another clip's static placement of a mesh piece intact.
+
+Copied composition groups size half- and quarter-resolution effect targets
+from the group's own canvas. This preserves the authored blur radius when
+the group is rendered at a different resolution from the viewport.
+
+## In-tree provider
+
+The Swift provider builds its own graph and shares the existing host protocol.
+It validates each warm load before replacing the current surface. It advertises
+`host-spectrum-v1` only for an enabled listener. The host sends
+`set-spectrum-v1` messages carrying exactly 128 base64-encoded amplitude bytes,
+64 per channel. A pause, release or control-pipe close ends the capture lease.
+No raw audio, script source or arbitrary paths travel in spectrum messages.
+
+Desktop rendering uses an AppKit display link. Offscreen sessions use an
+independent clock. Both suspend periodic work on a static graph. Frame times
+can reduce automatic resolution in eighth-size steps to 50%, with a longer
+recovery interval. Fixed output scaling never changes automatically.
+Preview consumers request framed pixels explicitly to match the export.
+See the [comparison procedure](SCENE_RENDERER_COMPONENT.md) and the
+[property interpreter](../KeiraRenderer/SCENESCRIPT.md).
+
+## Runtime protocol
+
+Scene playback is disabled by default. The user supplies Wallpaper Engine's
+shared `assets` directory, then can separately opt into SceneScript and system
+audio response.
+
+For each launch, Keira:
+
+- validates a regular, non-symlinked `project.json` and its selected Scene package;
+- launches one bundled helper per assigned display with paths plus a stable display UUID, FPS, quality, scaling, mute,
+  interaction, audio-response, SceneScript, and user-property settings;
+- creates a unique status path and launch token;
+- accepts readiness only when token, child PID and protocol version match and
+  the helper reports a rendered first frame;
+- permits a pending Scene to render its first frame while the outgoing video
+  covers the desktop window. Otherwise the host could wait on a Scene whose
+  display link is suspended until that same video disappears. Explicit pause
+  and playback suspension still take precedence.
+- treats the provider's early `starting` report only as a bootstrap diagnostic,
+  never as the first-frame commit boundary;
+- handles capability-gated live Scene switches as a warm replacement: the
+  current scene continues receiving display-link frames while the next scene
+  is parsed and renders once on a detached Metal layer. The helper performs
+  the destructive layer handoff only after that GPU warm-up succeeds, then
+  reports readiness after the replacement's first frame reaches the real
+  desktop layer. A parse, setup, or warm-up failure leaves the current scene
+  running. During rapid browsing, the host keeps only the latest waiting
+  selection and gives an issued command up to 750 ms to finish before cancelling
+  it. Explicit Stop and non-Scene selections cancel immediately. Different saved
+  framing settings can share a provider with live presentation support. The host
+  includes the framing in `load-project-v1` when the provider advertises
+  `switch-presentation-v1`. The renderer validates it before loading and
+  applies it at handoff without waiting for a second host command. Older live
+  providers receive a separate update once the switch succeeds.
+- asks the bundled helper to atomically export that GPU-completed first frame
+  to a unique, bounded path inside Keira's system-wallpaper cache; the host
+  accepts the first complete GPU frame immediately with `async-snapshot-v1`.
+  The host checks the apply generation and validates the PNG separately for
+  up to five seconds before promoting it to a stable per-project fallback.
+  Each capable switch gets a distinct `fallbackSnapshotPath`. Legacy providers
+  retain their original synchronous handoff;
+- sends menu and Playback settings mute changes over the existing provider's
+  stdin using `set-muted-v1` when it advertises `live-muted-v1`. No project
+  switch is requested. Zero-volume projects and playback-policy mutes stay
+  silent when global mute is cleared. A released provider receives the current
+  preference when it next launches. Legacy providers without live mute support
+  pick up changes on the next launch or project switch.
+- applies output scaling and free framing, horizontal flip,
+  Core Image filters, tint, brightness, contrast, saturation, hue shift, and playback rate through the capability-gated
+  `live-presentation-v1` command; the same values are launch inputs so release
+  and resume preserve them. The optional `imageFilterStrength` field accepts
+  a finite number clamped to 0–1 and defaults to 1, including on project switches.
+  Its launch counterpart is `KEIRA_SCENE_PRESENTATION_FILTER_STRENGTH`.
+  The helper applies the recipe to its desktop layer. Native IOSurfaces
+  carry unfiltered pixels, so the extension applies the same recipe exactly
+  once using the published filter ID and strength. The scene clock and video layers support 0.25× to 2×,
+  with zero reserved for pause. Scene sound layers have a minimum speed of 0.5×.
+  Free mode fits the complete canvas first. Horizontal
+  and vertical offsets are percentages of the full viewport width and height.
+  Zero centers the canvas. At 100% zoom, ±50% moves its center to the display
+  edge and ±100% moves the full canvas offscreen. Each offset is absolute
+  and independent of zoom and horizontal flip.
+- sends `SIGUSR1` / `SIGUSR2` for pause and resume. The helper keeps its display
+  link running through the final pause frame, then stops it until a Scene
+  wallpaper or preview needs frames again. A window occlusion change also
+  updates the link, and an AVFoundation-only surface uses the link only while
+  changing playback rate;
+- terminates the owned process for stop/free-memory and prevents orphaning by
+  having the helper watch the Keira parent PID;
+- uses an optional token-matched IOSurface session for the native wallpaper and
+  Lock Screen extension, falling back to a desktop-level renderer window if the
+  native host has no live surface. If a live native host fails to acknowledge
+  the exact Scene session within the short post-frame deadline, Keira
+  suppresses that route for later Scene applies in the current app session.
+  Those applies stay in the desktop provider and reuse its warm texture and
+  shader caches instead
+  of paying the same timeout and cold provider relaunch repeatedly.
+
+### Live wallpaper settings
+
+The host sends integral numeric properties in decimal form without a trailing
+fraction. For a scene option link, the nested `user.condition` is the option
+value itself. Inspector visibility expressions are evaluated separately.
+
+The compatibility provider resolves linked text, point size, animation layer
+visibility, rate and blend, and particle overrides at startup and after a
+property batch. It preserves playback time across animation changes and
+invalidates only particle simulations whose initialization inputs changed.
+Fixed particle colors preserve the authored initializer until the picker
+changes. Other initializers can use different color math.
+
+### Desktop preparation and fidelity
+
+The texture cache uses CommonCrypto streaming SHA-256 on macOS to preserve
+content identity across packages without running scalar hash rounds per byte.
+The bundled desktop helper reuses translated Metal source and reflection across
+processes. Its private cache in `~/Library/Caches/KEIRAShaderTranslations` has
+1,024 slots of at most 512 KiB each. A changed source, compiler build, target,
+format, or define set invalidates reuse. A bad digest or failed library compile
+falls back to normal translation. Live Metal pipelines remain process-local.
+
+With Scene playback enabled, library arrivals, selection and upcoming playlist
+items can prime this cache. A single background provider processes a queue
+of at most four items after a two-second delay. It stays transparent, runs at
+10 FPS, and receives no native session, scripts, interaction or audio. The host
+skips work on battery, in low power mode, under thermal pressure, during sleep,
+lock, manual pause or fullscreen activity. A foreground Scene apply cancels
+preparation. Four in-memory loading images of up to 1,600 pixels on the long
+edge can cover the primary desktop during compatible switches. Scripted scenes
+only reuse a still from actual playback. Spanning and per-display overrides do
+not use this overlay.
+
+SceneScript reports output pixels separately from the authored canvas.
+With SceneScript enabled, live wallpaper edits refresh `engine.userProperties`
+and the script's bound controls before `applyUserProperties` receives the
+changed keys. The renderer keeps script state and timers across edits.
+Pointer events distinguish local, world and screen positions, support overlapping
+targets, honor solid propagation blockers and retain drag capture until release.
+Clicks require a press and release over the target. Texture alpha and named
+Puppet hit regions are not modeled by these rectangular hit tests.
+
+Opt-in audio response exposes left, right and average spectra at 16, 32 and
+64 bands. Mono streams supply both channels. Material-video AVPlayers remain
+silent. Playback of authored Scene sound layers is independent of audio response
+and requires no system-audio capture.
+Flat scenes support point and spotlight volume scattering with authored inner
+and outer cone angles and projected spot cookies. Equal cone angles produce a
+hard edge. Reversed angles are ordered consistently for direct LightingV1
+materials and volume scattering.
+
+Scene color intermediates retain floating-point headroom. With post-processing
+enabled, the desktop host sets `KEIRA_SCENE_HDR_POST_PROCESSING=1` to honor
+the HDR flag of each Scene. Standalone captures without this flag retain
+standard tint and bloom, with channel clipping on SDR presentation. The HDR
+path applies authored brightness to image and text layers, retains bright
+volume scattering for bloom, and rolls off highlights on SDR drawables.
+Floating-point output preserves extended values within half-float range.
+This does not enable display EDR. Standard bloom clamps highlights and its
+composite to the SDR range even on floating-point capture surfaces.
+
+HDR bloom accepts thresholds above 1. Missing HDR strength or threshold
+values fall back to their individual legacy settings. Feather controls a
+quadratic transition across the threshold. Each HDR level halves the width
+and height, up to eight levels. Scatter scales each coarser level during
+reconstruction. Standard bloom keeps a single separable blur. Disabling
+post-processing turns off scene bloom and HDR exposure. Authored layer
+effects still run as a complete chain, including the deferred final pass.
+
+Image alignment uses the layer bounds before effect padding, puppet
+deformation or reconstruction of an autosize canvas. In screen coordinates
+a top anchor places the center half a height below the origin. Flat images,
+skinned meshes and attachment mapping use the same local displacement.
+Text retains its own layout rules.
+
+Linked background, parallax, layer depth and bloom settings resolve before
+frame evaluation, including after live property edits. Image RGB tracks
+leave layer opacity independent. Camera shake samples amplitude, roughness
+and speed tracks at scene time, even when the fallback is zero. SDR Hard
+Mix compares the sum of rounded 8-bit channels against 255 before applying
+foreground opacity.
+
+Embedded RGB images in packed textures retain their authored channel values.
+The ImageIO decoder uses the same RGB profile for source and destination so
+a display profile cannot change shader inputs.
+
+Authored camera parallax includes both a pointer-driven shift and a shift based
+on each root's origin relative to the Scene center. Omitted root depth uses the
+regular `1 1` plane when camera parallax is enabled. Explicit zero depth remains
+fixed. Orthographic image lighting uses surface coordinates before the camera
+shift. The projection still moves the finished image with the pointer.
+LightingV1 point, spot, and tube lights pass authored intensity as a
+radiance multiplier, with radius and falloff carried separately. A vector
+control point specifies a tube's second endpoint in local space. Size-only
+tubes keep their centered span.
+
+Material controls bind to each shader stage independently when the stages
+give different controls the same uniform name. For example, foliage uses
+`speed` for vertex motion and `speeduv` for texture motion. A shared uniform
+with metadata on only one stage still inherits that metadata on the other.
+The composite shader also binds authored tint, opacity and sampling offset
+when their material annotations occur only in a shared shader include.
+The VHS pass recovers each displaced color channel using that sample's
+alpha before adding noise. It reapplies the original coverage once so
+later shine passes cannot amplify noise on transparent pixels.
+Shine separates emitted light from surface opacity at the transparent
+edge of a sprite. It fades in recovered surface color over the first
+four 8-bit alpha values to avoid a hard outline. When VHS samples the
+straight-color shine output, the same coverage ramp prevents blurred rays
+from exposing the image's transparent border.
+
+Local lighting passes place the flat quad halfway through the depth range
+so a model transform and its inverse cannot clip it at the near plane due
+to rounding. The final scene pass still uses the authored depth.
+Transparent text blocks without a width constraint use their glyph bounds
+for alignment. Opaque or constrained blocks retain their authored padding.
+
+Generated image rectangles draw on both sides, including direct scene
+passes whose material specifies normal face culling. Authored models
+retain their own winding and culling rules.
+Orthographic images keep their canvas coordinates when a flat scene
+enables depth testing. Perspective layers and model-space attachments
+retain their camera projection. Composition layers use the authored
+rotation in Y-up clip space. A rotated local adjustment layer samples
+the corresponding rotated background before filtering, keeping underlying
+features aligned when the result is drawn back. The scene clear color accepts a property
+binding as well as a literal RGB value.
+
+Intermediate audio bars preserve their color when a later pass supplies
+the output alpha. Additive bars that replace coverage sample the backdrop
+unless the layer explicitly disables background copying.
+
+Camera zoom changes the visible orthographic extent while retaining the
+authored canvas and output resolution. Scalar tracks drive zoom, light radius
+and intensity, and particle instance opacity. Opacity changes also affect
+particles emitted earlier. SceneScript visibility applies to light nodes
+before the renderer builds its light list.
+
+Puppet clipping masks are generated before the color draws. The color pass
+keeps the original palette order, including ordinary layers between masks.
+A full-canvas opacity adjustment with an artistic blend mode blends a
+snapshot of the scene back over its source. A translucent fullscreen
+layer uses its final opacity pass to blend the filtered image over the
+original scene. At zero opacity the scene remains visible, even when
+the renderer skips a zero-radius blur. Local filters that sample the
+backdrop apply their authored layer blend to the filtered result before
+compositing it over the original artwork. Translucent draws clamp final
+source coverage to 0–1 on floating-point targets so an effect that adds
+alpha cannot subtract the background. HDR color stays unbounded.
+Ordinary childless opacity masks remain inert.
+
+Rotating cropped quads uses the visible artwork as
+the pivot, except for nonuniform or mirrored effect canvases. Grouped
+layers convert world Y using the authored canvas height before applying
+the zoomed viewport. Flat, full-scene project snapshots reserve a fixed
+border for camera shake. This is bounded to 5% of the shorter axis or 64
+scene units per side, whichever is smaller. Extreme shake can exceed it.
+
+The attachment transform projects bone axes as directions. Subtracting
+two large translated positions loses precision and causes visible jitter
+on long attachment chains. Text alignment offsets rotate with the layer
+around its authored anchor. Centered single-line labels use the font ascent
+and the last visible glyph edge. A text script starts with the authored
+label. If a custom day list has no entry for today, the renderer preserves
+the existing label. Standard date placeholders still have a native fallback.
+Active lit image effects use the source canvas center even when a static
+block-compressed texture has been trimmed for upload. The padding offset
+rotates and scales with the surface. Disabled effects leave the direct
+image placement unchanged.
+
+Particle emitter transforms consume animated node channels before script
+writes. Parent and child sphere emitters sample on their active axes,
+then apply direction weights. A nonzero sign component selects a
+hemisphere and its magnitude scales the spread on that axis. A unit-duration
+sprite sheet with no animation settings advances once over the particle
+lifetime. Explicitly timed sheets keep their own clock.
+
+Position tracks default to absolute values and preserve the base position on
+unkeyed axes. An explicit `relative` flag enables offsets. Particles and
+lights attached to a puppet inherit the evaluated bone transform.
+
+The instance playback rate advances both particle pre-roll and elapsed scene
+time. Zero stops the clock before any initial burst. Small positive rates
+retain their authored scale. A direct instance rate link to the reserved
+property `rate` reads the desktop playback percentage (100 at normal speed).
+Keira applies its own playback speed to scene time. The emitter's separate
+rate defaults to 10 births per second. The first continuous birth occurs
+after one interval. Count scales continuous emission only. An explicit
+instantaneous burst can fire even at zero count or zero emission frequency.
+During live playback a standalone sprite emitter pauses its fractional
+countdown while every slot is occupied. The expiring sprite is drawn
+through its last simulation step. The next free slot resumes the countdown.
+The Swift provider computes this cycle directly for periodic, fixed-lifetime
+emitters without a burst. Random lifetimes, pre-roll, child systems and
+trails can still differ between the two providers.
+
+Both providers use display presentation timestamps where available. Offscreen
+ticks use monotonic host time. The display cap limits submissions. Particles
+use the same elapsed animation interval as keyframes. In particular, a 10 fps
+interval advances the simulation by 100 ms at normal speed. The 250 ms
+wake guard remains in place. Camera and audio filters retain their own
+smoothing. Spawn times are still quantized by the rendered frames.
+
+Sparse emitters can reconstruct up to 30 seconds of history. Dense
+integrated systems keep a bounded simulation budget with an eight-second
+floor. When an emitter fills a pool before any particle expires, the first
+births keep their slots, as they do during live playback.
+Particle count and size tracks affect subsequent births. Animated color uses
+the same vector sampler as the light tracks. A particle simulated before
+timeline zero starts with neutral animated opacity if the first key is open.
+Static opacity and explicit zero still apply. This pre-roll behavior is
+an approximation based on short-lived plumes in the Windows reference.
+
+For non-rope turbulent velocity, missing axes default to local Y and Z.
+The legacy scalar path estimates travel using the 1.8-second reference
+lifetime and the mean authored lifetime. Vector and angular overrides
+keep their direct speed. An impulse added to an existing random velocity
+also uses authored speed. Prewarmed particles sample noise at birth.
+Continuous turbulence converts field travel from scene units to noise
+coordinates using the spatial scale during both prewarming and live playback.
+Turbulence noise and the scalar travel factor remain approximations.
+
+Particle sprites and event children pass half extents to the vertex stream.
+Emitter launch speed includes the system instance speed and, for event children,
+the parent instance speed. Both paths apply the authored `lifetimerandom`
+exponent to the uniform sample before mapping it to the lifetime range.
+An omitted event child probability defaults to one. Explicit zero disables it.
+
+Audio-reactive particle emitters vary the continuous spawn rate with the
+mean of their selected 64-band spectrum range and the authored response
+bounds. This approximates the Windows response with a shared mono spectrum.
+The simulation keeps fractional births across frames and leaves already
+emitted particles on their normal lifetime clock.
+
+A passthrough group with only particle children and an implicit background
+uses the scene for its filter input. Mask-only groups, explicit background
+settings and named layer dependencies retain their local composition rules.
+
+When particles precede a project layer with effects and no explicit image
+children, the filter samples the scene at its authored position. Grouping only
+the images early would leave intervening particles outside the filter.
+
+When a control-point force omits its radius, Keira estimates a local radius
+of 128 scene units. An explicit zero retains unbounded influence.
+
+A grouped Puppet keeps the root parallax displacement in the local canvas.
+Background composition effects project the source layer into that canvas
+and sample its previously drawn siblings with top-origin texture coordinates.
+
+SDR layer blend equations use normalized source and backdrop channels,
+including when a bright effect arrived through a float texture. This prevents
+Hard Light from turning a saturated highlight into a dark or inverted spot.
+HDR composites retain extended range.
+
+Lit orthographic image and Puppet materials use parallel view rays for
+lighting and reflections. Materials that shade in straight color apply
+coverage once when writing premultiplied output, so partial opacity preserves
+soft cloud borders and translucent overlays. A pulse can request straight
+material color only while it still consumes the original layer. Prior passes
+that replace the layer require premultiplied input. Auxiliary targets leave
+the current layer unchanged. Scene-space image materials keep
+their world-space lighting positions when drawn into local effect textures.
+Deferred effects consume the shaded material output whenever lighting or
+reflections are active.
+
+Legacy image reflections use a top-left texture origin for the projected
+position and normal offset. Explicit level-of-detail reads from mipmapped
+render targets honor the material's roughness. Direct reflective models sample
+the current scene with trilinear mip filtering, including explicitly bound
+`_rt_MipMappedFrameBuffer` targets. The first model sees the authored clear
+color when no earlier layer has drawn. Reflections depend on existing scene
+pixels and cannot reveal occluded surfaces.
+
+For `generic4` models, the first visible shadow-casting directional light
+with valid cascade distances uses up to three 256 × 256 reverse-depth views.
+The far view follows the largest opaque caster. Smaller casters can anchor
+independent near and middle views, selected by projected size. Each view
+includes intersecting opaque casters and snaps its center to a shadow texel.
+All active views share one Metal depth pass into a 768 × 256 atlas. Set
+`SCENE_DIRECTIONAL_SHADOW_TRACE=1` for per-view bounds and depth diagnostics.
+This path does not implement translucent shadow casters or point-light shadows.
+
+The legacy orthographic image
+path excludes point lights whose radius lies entirely beyond a canvas edge.
+The light list stays in the same order as animated lights cross an edge.
+Transformed adjustment layers sample painted masks in layer coordinates
+even when the layer extends past every edge of the screen.
+
+The opt-in battery rendering budget caps Scene frame rate and internal render
+resolution while the wallpaper can play. It uses the same bounded launch-time
+configuration as the standard quality controls. When the effective budget
+changes, affected Scene providers are replaced using the existing staged
+renderer handoff.
+
+Each provider writes to its own regular file below
+`~/Library/Logs/KEIRA/SceneRuntime`. Multi-display providers never share or
+truncate the same log. The Library's Reveal Scene Runtime Log action selects
+the most recently modified isolated log while retaining compatibility with the
+older `~/Library/Logs/KEIRA/scene-runtime.log` location.
+
+The desktop provider starts authored sound layers after the first presented
+frame. A serial queue prepares AVAudioPlayer instances from local asset bytes,
+including packed clips. A Scene can use up to 16 layers, 64 MiB per clip and
+128 MiB total. Loop and single modes use the first clip. Random mode selects
+among valid local clips in the first 64 entries and observes the authored
+minimum and maximum delays between tracks. Script-triggered starts, initially
+silent layers and formats the system player cannot decode are unsupported.
+
+Live wallpaper volume multiplies each layer's own volume and visibility.
+The audio rate follows playback speed within 0.5–2×. Mute and pause preserve
+playheads, and a completed single clip stays finished. The host suppresses
+duplicate copies of the same project on mirrored displays and silences the mix
+while locked. Preview, preparation and rendition tasks stay silent.
+
+## Build and development overrides
+
+The normal app build always compiles the renderer from this checkout:
+
+```sh
+./script/build_and_run.sh --build-only
+```
+
+The renderer-only build and tests are:
+
+```sh
+./script/build_scene_renderer.sh build
+./script/build_scene_renderer.sh test
+```
+
+For protocol development only, set `KEIRA_ALLOW_EXTERNAL_SCENE_RUNTIME=1` and
+`KEIRA_SCENE_RUNTIME_PATH=/absolute/path/to/a/compatible.app` before launching
+Keira. Ordinary users never need this override, and the old persisted runtime
+picker is no longer exposed.
+
+## Current compatibility work
+
+The maintained source includes Keira's protocol, native surface, Lock Screen,
+headless input, rendering, corpus, audio/input, and upstream-compatibility
+corrections. Focused renderer tests cover package/texture compatibility, shader
+translation, layer and mask policies, HDR output, camera/parallax behavior,
+particles, Puppet binary layouts, and control commands.
+The `scene_lighting_metal_tests` target uses synthetic floating-point textures
+to check reflection mip levels, bloom thresholds and light volumes with the
+production Metal shaders. CTest skips this test when no Metal device is present.
+
+The shader translator accepts HLSL-style multiplication between float vectors
+of different widths in Wallpaper Engine exports. It uses the leading components
+of the wider operand and preserves the shader's declared varying layout.
+
+Scene camera shake translates the camera along two sinusoidal axes. Windows
+marker tests at speeds 0.5, 1, and 2 measured horizontal rates of approximately
+0.25, 1, and 4 radians per second. The vertical rate is 1.333 times the horizontal
+rate. Speed zero holds the initial offset. Roughness preserves the direction
+of the planar offset and raises its length to the cube of the authored
+roughness. Roughness 0 and 1 keep the unmodified waves. At roughness 2, the
+eighth-power response boosts peaks and suppresses small displacements.
+A layer's Shake effect evaluates its own authored shader.
+
+The parallax origin follows the shaken camera using the authored delay.
+Layer depth scales the resulting translation. Layers at zero depth receive
+the camera offset alone.
+
+Effects receive the smoothed camera parallax position in Y-up coordinates
+through `g_ParallaxPosition`. Image layer motion uses screen-space transforms.
+
+Image-rooted child origins stay in Y-up coordinates through hierarchy
+evaluation. Projection converts them to screen coordinates once, including
+uncropped images and reconstructed autosize canvases. Pure transform-node
+subtrees that already use screen coordinates keep that basis.
+
+Children in an authored compose canvas use their full owner-relative
+affine basis. The completed canvas applies the owner transform once on
+composite. A standalone local compose effect also respects an explicit
+`copybackground` value. An audio-bar generator configured to intersect
+the source alpha can sample the implicit backdrop. Disabled generators
+keep a transparent canvas for their remaining local effects. During shader
+translation, HLSL boolean multipliers become numeric masks in GLSL.
+
+Local adjustment layers retain the sign of their scale when the canvas
+is composited. Scaled background blur runs in the authored canvas even
+when it extends past the viewport. Half- and quarter-resolution composition
+buffers for a copied background follow its local canvas. Feedback buffers with a positive
+`fit` use an aspect-preserving grid with that long edge, capped at 8192.
+This keeps pointer forces and masks in the same simulation coordinates.
+The cursor ripple force pass normalizes travel to its 1/30 s integration
+interval at higher refresh rates. Other shaders see the original pointer history.
+
+The scene clock starts its first elapsed interval at command submission.
+Puppet tracks and script clocks follow elapsed scene time, including zero
+on repeated timestamps. Layers without transition settings keep their
+weight through reversals. Looping additive puppet tracks use bind-relative
+offsets unless multiple tracks share an identical opening pose for a bone.
+That shared pose is applied once so packed rigs stay assembled. A raw puppet texture prepass defers tint to the
+final skinned draw. Particle instance exposure follows the same standard
+and HDR post-processing selection as image exposure.
+
+Live and file-backed audio analysis use overlapping 2048-sample rectangular
+windows with DC removal. A square-root amplitude response retains low-level
+movement. The bounded gain follows the strongest band, holds in silence,
+and leaves fixed and synthetic diagnostic inputs unscaled. The default
+attack and release are 12 and 20 ms. Measured bands update on a 30 Hz
+scene clock independently of display refresh. The lower bands use individual bins
+at 48 kHz. Higher bands pool wider ranges. The 16- and 32-band outputs
+preserve the strongest input in each group. Gain and timing approximate
+controlled tone captures. The analyzer still mixes channels to mono.
+
+Direct text links accept text input and string choices. A slider or checkbox
+linked to the text itself keeps the authored fallback. The same slider can
+still control a numeric field such as point size.
+
+For simple, vertically centered single-line labels using local font files,
+the renderer measures point size on a 1/64-point grid at 300 dpi. It uses
+whole-pixel advances including pair adjustments, aligns the final visible
+edge, and centers the baseline using the font ascent. Scripted builds use
+the [shared rasterizer](../KeiraRenderer/Sources/SceneFontRaster/) for
+supported Latin text. It samples hinted masks with a half-texel offset
+on each axis whose centered extent is odd. Negative bearings contribute
+to the extent. A missing Latin glyph can use a system face while retaining
+the primary baseline. The substitute also supplies the spaces immediately
+following that glyph. For a supported, system-installed Arial face the
+renderer samples the substitute through the same mask path. Only a bounded
+read-only mapping of a regular file under `/System/Library/Fonts/` is
+eligible. Core Text handles unavailable font data, wrapped paragraphs,
+complex scripts and ligatures. Different system font versions can produce
+different outlines and hinting on macOS and Windows.
+
+Direct generic images in downscaled scenes retain validated, packaged
+block-compressed mip levels, including cropped levels with padded source
+rows. Animated frame UVs apply only to the original atlas. Intermediate
+opacity passes sample the complete rendered frame. Explicit LOD reads
+on default effect textures request mip levels and a mip-capable sampler.
+Billboard shaders receive the full sprite width before centering their UVs.
+
+Planar scenes without models can display up to 16 volumetric point lights
+and spotlights in total. The renderer integrates the visible segment of each
+light sphere up to the image plane. Volumes entirely behind that plane are
+skipped before cookie loading. Apple GPUs composite the scattering in linear
+light via framebuffer fetch. Other GPUs use additive blending. This approximation
+does not trace shadow maps or model depth. The
+`KEIRA_SCENE_VOLUMETRIC_LIGHTING` switch controls the pass.
+
+Texture import flags in bits 20–23 describe the RGBA components exposed
+through GLSL sampler metadata. Each imported component enables its declared
+shader combo when the material supplies no explicit value. A Puppet
+texture-space effect chain processes albedo, while the final skinned
+material also binds its authored auxiliary textures and uses the mesh
+tangent frame for normal mapping.
+
+Looping sprite trails advance their texture sequence over the particle
+lifetime, even when the texture provides a shorter animation duration.
+Ordinary looping sprites retain the texture clock when the author omits
+the sequence multiplier.
+
+The particle `alphafade` operator uses positions on the normalized lifetime.
+`fadeintime` ends the rise from zero alpha and `fadeouttime` starts the fall
+back to zero. Both default to 0.5. This applies to sprites, trails, ropes,
+and emitted child particles, including alpha-driven refraction.
+
+Material bindings through a render-target alias use a transparent-black
+border for out-of-range texels. A direct binding to the same target keeps
+its normal addressing mode.
+
+Point, spot, and other scene lights sample their authored origin and color
+keyframes before hierarchy evaluation and uniform packing. Relative position
+tracks add their offset to the authored origin. Color tracks use absolute
+values by default, and channels without keys retain their authored value.
+
+Exported layer position, angle and scale animations require all three
+channel arrays. An empty array sets the component to zero. Omitting
+one array leaves the whole transform at its authored value. Coordinates
+are absolute unless the animation contains the `relative` key. The Windows
+player treats even an explicit `false` as an offset request.
+
+The keyframe evaluator treats a Bézier handle's X value as a fraction of
+half its segment's duration. Its Y value is an offset in the property's
+units. A zero-slope handle with X = 1 reaches halfway to the adjacent key.
+An absent or disabled handle stays on its key. An exported channel's
+boolean `step` belongs to the arriving key. It holds the preceding value
+until one authored frame before arrival, then interpolates linearly over
+the final frame. The timeline's FPS controls that interval independently
+of the display refresh rate.
+
+Multiline text uses the font's own line metrics for measurement and drawing,
+including leading once per line.
+
+The original four-light image shader receives centered Y-up positions
+and packed color arrays for both loose uniforms and uniform blocks.
+
+Direct full-scene effects sampling the current framebuffer use authored
+scene texels. Named downsampling passes keep the backing grid. Precise blur retains the same grid through its intermediate pass. At lower presentation resolutions the backing textures stay small,
+and the sampling offsets still follow the authored canvas dimensions.
+
+The light-cookie alias binds the authored mask of the active spot light.
+An enabled spot with no mask name uses the stock flashlight cookie. The
+alias resolves independently of the shadow atlas.
+
+The loader follows each image effect's authored pass order to identify
+declared targets that are read before they are first written and then
+written by that same effect. Unique and stock motion-blur targets use
+per-effect history allocations. Other targets retain their existing shared
+names. Their initial contents are transparent. History
+persists across frames and resets when the allocation changes. A pass
+sampling its destination reads a snapshot, and write-before-read scratch
+targets retain their existing handling.
+
+Repeatable visual comparisons should use [Scene renderer A/B testing](SCENE_AB_TESTING.md)
+and [Scene render diagnostics](SCENE_RENDER_DIAGNOSTICS.md). The favorite corpus
+audit remains documented in [FAVORITE_CORPUS_AUDIT.md](scene-provider/FAVORITE_CORPUS_AUDIT.md).
+
+Known architectural limits:
+
+- each Scene display intentionally uses a separate provider; only the primary provider publishes a native wallpaper IOSurface;
+- incomplete SceneScript and specialized shader compatibility;
+- renderer-owned system-audio capture instead of host-fed spectrum frames;
+- topology, scaling, and quality changes rebuild affected providers rather than mutating live Metal graphs;
+- an unsandboxed helper because JavaScriptCore JIT, system audio, pointer input,
+  user assets and IOSurface requirements have not yet been reduced to a proven
+  sandbox profile.
+
+See the [component guide](SCENE_RENDERER_COMPONENT.md) and [licensing](../LICENSING.md) for source boundaries.
+
+## Remaining production work
+
+- a documented provenance/similarity audit for inherited parser code;
+- a protocol-v2 fully headless renderer with host-owned IOSurface presentation;
+- host-owned per-display IOSurface presentation;
+- host-fed audio spectrum and pointer input;
+- golden-image, GPU/memory, sleep/wake and broad corpus tests;
+- release signing, notarization, and corresponding-source publication.
+
+Application wallpapers remain outside this boundary and are never executed.

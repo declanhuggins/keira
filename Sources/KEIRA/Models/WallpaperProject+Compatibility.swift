@@ -1,0 +1,115 @@
+import Foundation
+
+extension WallpaperKind {
+    var systemImage: String {
+        switch self {
+        case .scene: "cube.transparent"
+        case .web: "globe"
+        case .video: "play.rectangle.fill"
+        case .image: "photo.fill"
+        case .application: "app.badge"
+        case .unknown: "questionmark.folder"
+        }
+    }
+
+    var isNativelyRenderable: Bool {
+        switch self {
+        case .scene, .web, .video, .image: true
+        case .application, .unknown: false
+        }
+    }
+
+    var compatibilitySummary: String {
+        switch self {
+        case .scene:
+            "Uses Keira's native Metal Scene runtime."
+        case .web:
+            "Uses Keira's native Web wallpaper runtime."
+        case .video:
+            "Uses Keira's hardware-accelerated video runtime."
+        case .image:
+            "Uses Keira's native image runtime."
+        case .application:
+            "Legacy executable wallpapers are no longer part of Wallpaper Engine's supported wallpaper types."
+        case .unknown:
+            "Keira could not identify a safe renderer for this project."
+        }
+    }
+}
+
+extension WallpaperProject {
+    var compatibilitySummary: String {
+        return kind.compatibilitySummary
+    }
+
+    /// Package selected by the Scene entry in project.json. Most projects use
+    /// scene.json/scene.pkg, while valid exporters such as GIF Scene use a
+    /// different basename (for example gifscene.json/gifscene.pkg).
+    var scenePackageURL: URL? {
+        guard kind == .scene else { return nil }
+        guard let entryURL else {
+            return directoryURL.appendingPathComponent("scene.pkg", isDirectory: false)
+        }
+        guard entryURL.pathExtension.lowercased() == "json" else { return nil }
+        return entryURL.deletingPathExtension().appendingPathExtension("pkg")
+    }
+
+    var sceneEntryPath: String? {
+        guard kind == .scene else { return nil }
+        guard let entryURL else { return "scene.json" }
+        let directoryComponents = directoryURL.standardizedFileURL.pathComponents
+        let entryComponents = entryURL.standardizedFileURL.pathComponents
+        guard entryComponents.starts(with: directoryComponents),
+              entryComponents.count > directoryComponents.count else {
+            return nil
+        }
+        return entryComponents
+            .dropFirst(directoryComponents.count)
+            .joined(separator: "/")
+    }
+
+    public var canApply: Bool {
+        guard kind.isNativelyRenderable else { return false }
+
+        if kind == .scene {
+            return isSafeRegularFile(
+                directoryURL.appendingPathComponent("project.json", isDirectory: false)
+            ) && scenePackageURL.map(isSafeRegularFile) == true
+        }
+
+        guard let entryURL else { return false }
+        if kind == .video, AppleAerialVideoSourcePolicy.allows(entryURL) {
+            return true
+        }
+        if kind == .image, AppleDesktopPictureSourcePolicy.allows(entryURL),
+           id.hasPrefix("macos-picture:") {
+            return true
+        }
+        return isSafeRegularFile(entryURL)
+    }
+
+    var displaySize: String? {
+        guard let fileSize else { return nil }
+        return ByteCountFormatter.string(fromByteCount: fileSize, countStyle: .file)
+    }
+
+    private func isSafeRegularFile(_ url: URL) -> Bool {
+        guard let values = try? url.resourceValues(forKeys: [
+            .isRegularFileKey,
+            .isSymbolicLinkKey,
+        ]) else {
+            return false
+        }
+        return values.isRegularFile == true && values.isSymbolicLink != true
+    }
+
+    private func isSafeDirectory(_ url: URL) -> Bool {
+        guard let values = try? url.resourceValues(forKeys: [
+            .isDirectoryKey,
+            .isSymbolicLinkKey,
+        ]) else {
+            return false
+        }
+        return values.isDirectory == true && values.isSymbolicLink != true
+    }
+}

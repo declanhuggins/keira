@@ -1,0 +1,156 @@
+# Property scripts and paths
+
+The in-tree renderer accepts a limited subset of
+[SceneScript](https://docs.wallpaperengine.io/en/scene/scenescript/reference.html)
+on scalar, vector and text tracks. Examples include layer position, rotation, scale,
+visibility, tint, opacity, path progress, and animated parameters of supported
+effects. Script evaluation requires explicit SceneScript permission.
+When permission is off, the provider can request a counted fallback pass.
+It validates document complexity, script types, sizes and counts, then keeps
+only each scripted property's serialized value. Missing values use the
+property default. No script source is parsed or evaluated in this mode.
+Without the fallback handler, a nonempty inline `script` fails loading.
+The same fallback applies to cached files under `materials/` when scripts
+are disabled. Each material contributes once to the count, even if several
+layers use it. There is a separate scene-wide allowance of 64 disabled
+material bindings. The material loader never executes scripts. Other asset
+documents still reject them. A document allows at most 64 scripts, 16 KiB
+per script and 128 KiB of script text altogether.
+
+With scripts off and saved values enabled, an export containing more than
+128 objects can be split by literal visibility choices. Keira validates
+each dormant option separately under the same script and layer limits.
+The selected graph, including any ancestors of sound layers, must fit the
+original 128-object and 64-script budgets together. Dynamic visibility stays
+in the graph. The whole export is limited to 512 records, 64 dormant groups,
+8 MiB, 100,000 JSON nodes and 48 levels of nesting. Changing an option
+reselects from the original immutable bytes. A rejected edit leaves playback
+on the previous graph. The reported disabled count covers the selected graph
+and cached material bindings.
+
+## Runtime
+
+The renderer parses source once into a Swift expression tree. It exposes
+specific math and vector operations, local variables, per-script globals,
+conditionals, assignments, counted loops and script-local functions. A script
+can read and write its own bound property through `thisLayer` or `thisObject`.
+The interpreter has no JavaScript engine, JIT, dynamic function calls, imports,
+file access, network, dynamic code evaluation or object reflection. Unsupported
+syntax fails during loading. Invalid operations and nonfinite property results
+fail the frame before publishing any of that frame’s script values.
+
+- [Initialization](https://docs.wallpaperengine.io/en/scene/scenescript/reference/event/init.html)
+  runs once. [Update](https://docs.wallpaperengine.io/en/scene/scenescript/reference/event/update.html)
+  receives the previous property value unless a numeric timeline supplies a
+  new value for that frame. Seeking backward restarts script state.
+- Named `shared` properties can hold numbers, booleans, vectors, text and
+  undefined values. Scripts read earlier writes in binding order. The
+  scene publishes the shared changes together with all property outputs,
+  and discards them on a failed frame or rewind.
+- [User property changes](https://docs.wallpaperengine.io/en/scene/scenescript/reference/event/applyUserProperties.html)
+  deliver all properties on startup and changed keys during live edits.
+  The launch protocol supplies strings, so the renderer infers booleans,
+  numbers and numeric vectors. Numeric-looking combo strings can lose their
+  string type. [Editor controls](https://docs.wallpaperengine.io/en/scene/scenescript/tutorial/scriptproperties.html)
+  support literal slider, checkbox, color, text and combo declarations and
+  named overrides in a `scriptproperties` map. Saved fallback chains resolve
+  the outermost available user property first, up to eight bindings deep.
+- [Engine values](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/IEngine.html)
+  include elapsed time, frame duration, time of day, authored canvas and output
+  resolution. `resizeScreen` receives the new resolution on changes.
+  The object/property form of `engine.animate` accepts a scalar or vector
+  target for the current binding, an optional start value, a duration and
+  delay in seconds or milliseconds, and linear or quadratic easing. A newer
+  animation replaces the existing one. Callbacks and cancellation handles
+  are unsupported.
+- Numeric timelines accept both a common keyframe list and independent
+  exported `c0` through `c3` channels with `options`. The latter support
+  length, frame rate, start paused, single, loop, mirror and loop wrapping.
+  Unkeyed channels retain the authored value. Cubic timing handles use an
+  approximation with normalized horizontal reach and vertical offsets.
+  Automatic curve shaping and synchronization with linked tracks remain
+  unverified. Timing metadata without keys retains the static value.
+- [Time of day timelines](https://docs.wallpaperengine.io/en/scene/timeline/modes.html)
+  use the local wall clock independently of playback speed and script
+  permission. The `time_of_day` and `timeofday` modes map the full timeline
+  to midnight through midnight. All tracks and `engine.timeOfDay` share
+  one clock reading per frame.
+- [Pointer coordinates](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/IInput.html)
+  use a top-left screen origin and a bottom-left world origin with centered
+  aspect fill. Missing input uses the center. Click events, drag capture and
+  per-layer hit testing are unavailable.
+- A top-level `engine.registerAudioBuffers` declaration requests
+  [audio bands](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/AudioBuffers.html).
+  The interpreter only receives host-provided values. Without separate audio
+  permission the bands are silent. The host supplies 64 bands per channel,
+  left followed by right. Adjacent bins are averaged for 16 or 32 bands.
+
+## Functions, loops and values
+
+- Direct calls can refer to a named, non-exported, top-level function declared
+  anywhere in the same script. The [resize event guide](https://docs.wallpaperengine.io/en/scene/scenescript/reference/event/resizeScreen.html)
+  shows this pattern. Helpers see their parameters, their own locals and the
+  script globals. Arguments are passed by value. Calls require the declared
+  number of arguments. The loader rejects cycles, missing targets and calls
+  to exported event handlers.
+- Counted `for` loops accept one integer `let` or `var` counter, a comparison
+  of that counter with a bound, and a unit step toward the bound. For example,
+  `for (let i = 0; i < bands.length; i++)` can accumulate audio levels. The
+  interpreter owns the counter. Reassigning it fails the frame. A loop may
+  return early. Unrestricted loops, `break` and `continue` are unsupported.
+- [Vec2](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/Vec2.html),
+  [Vec3](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/Vec3.html)
+  and [Vec4](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/Vec4.html)
+  support constructors from numbers, numeric strings and vectors, component
+  math, comparisons, interpolation, lengths, dot products, projection and
+  reflection. Vec2 includes rotation and perpendicular vectors. Vec3 includes
+  spherical coordinates, cross products and refraction. Vector angles are in
+  degrees. Normalizing a zero vector returns zero to preserve finite output.
+- [Clock scripts](https://docs.wallpaperengine.io/en/scene/scenescript/tutorial/basics.html)
+  can use `Date.now()` and `new Date()` with `getTime()`, `getHours()`,
+  `getMinutes()`, `getSeconds()`, `getMilliseconds()`, `getDay()`, `getDate()`,
+  `getMonth()` and `getFullYear()`. Text bindings accept a string or scalar
+  return value. Clock formatting supports concatenation, `toString()`,
+  `slice()`, `substring()` and fixed literal arrays of up to 64 labels.
+  Regular expressions, locale formatting and media callbacks are unsupported.
+  `Math.random()` uses a deterministic sequence for each binding and restarts
+  on rewind.
+
+## Resource limits
+
+Each scene can contain 64 script bindings and 128 KiB of source. A script can
+contain 16 KiB, 2,048 tokens and 32 editor controls. Text values are limited
+to 4,096 UTF-8 bytes. A scene can store 128 shared properties. Each timeline
+can contain up to 4,096 keys across its channels. Parsing limits conditional
+nesting to 12 levels, expression nesting to 24, and each expression to 64
+nodes. Up to 32 helpers can each accept eight parameters. The longest call
+chain is eight helpers. Active statements and expressions share a 64-level
+stack. Each loop runs at most 128 iterations. Every binding, helper and loop
+shares the same 8,192-step frame budget. The interpreter checks a 12 ms
+deadline every 32 steps.
+
+## Following paths
+
+A layer can follow a parent path by normalized distance using
+[`pathfollow`, `pathprogress` and `pathalign`](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/ILayer.html).
+The child origin offsets the sampled point. Alignment adds the projected
+tangent angle to the child’s Z rotation. Each path builds a shared length table
+using one chord per straight segment and 48 per cubic. Animated points and
+handles refresh the table once per sample time.
+
+The [public path guide](https://docs.wallpaperengine.io/en/scene/paths/introduction.html)
+describes behavior but leaves the serialized point schema unspecified.
+The following conventions are covered by generated fixtures. They need
+verification with authorized exports.
+
+- A `path` object contains `points` and an optional `closed` flag. Points can
+  be numeric vectors or objects containing `position`.
+- `handlein` and `handleout` are relative offsets. `controlin` and
+  `controlout` are absolute in parent-local coordinates. Explicit
+  `handles: "auto"` uses the neighboring points to estimate tangents.
+- Limits are 256 points per path, 2,048 per scene and 512 across animated
+  paths. Progress clamps to the range 0–1. Following a non-parent path,
+  deforming a layer along a path, and a shared point timeline are unsupported.
+
+Run the generated fixtures from the repository root with
+`swift test --package-path KeiraRenderer --filter 'SceneScript|ScenePath|SceneBinding'`.

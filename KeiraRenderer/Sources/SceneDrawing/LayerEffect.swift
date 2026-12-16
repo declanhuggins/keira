@@ -1,0 +1,413 @@
+// SPDX-License-Identifier: MIT
+
+import CoreImage
+import CoreImage.CIFilterBuiltins
+
+/// An allowlist of local operations. Effect files and shader strings are never executed.
+struct LayerEffect {
+    private enum Operation: String {
+        case blur, bloom, tint, opacity, brightness, contrast, saturation, hue, pixelate, vignette
+        case scroll, spin, shake, pulse, waterwave, motionblur, radialblur, sharpen
+        case fisheye, pinch, whirl, chromaticaberration, mirror, custom
+    }
+
+    private let operation: Operation
+    private let visible: Track
+    private let amount: Track
+    private let radius: Track
+    private let speed: Track
+    private let tint: Track
+    private var tintMode = 30
+    private let mask: Texture?
+    private let programs: [MaterialStep]
+    private let angle: Track
+    private let center: Track
+    private let wavelength: Track
+
+    private var surface: SurfaceEffect?
+    private var following: [SurfaceEffect] = []
+    private var filter: WorkshopFilter?
+    private var audioBars: WorkshopAudioBars?
+    private var colorGrade: WorkshopColorGrade?
+    private var gradient: WorkshopGradient?
+    private var lens: WorkshopLens?
+    private var trail: TemporalBlur?
+    private var fluid: FluidEffect?
+    private var relativeRadius = false
+    private var blurScale: Track?
+    var independentOfCanvas: Bool { programs.isEmpty && filter?.independentOfCanvas != false }
+    var referenceID: Int? { surface?.referenceID ?? filter?.referenceID }
+    var usesSpectrum: Bool { audioBars != nil || surface?.usesSpectrum == true || filter?.usesSpectrum == true || following.contains(where: \.usesSpectrum) }
+    var passCount: Int { fluid == nil ? max(1, programs.count) : FluidEffect.passCount }
+    var fragmentCount: Int { programs.count + (surface == nil && fluid == nil ? 0 : 1) }
+
+    /// Two consecutive unconditional Metal passes keep just the second
+    /// texture in the lazy canvas. The first texture is only a temporary
+    /// input. Charge both to the frame's pixel budget in all cases.
+    static func retainedPasses(_ effects: [LayerEffect]) -> Int {
+        var total = 0, previousSurface = false
+        for effect in effects {
+            let materializes = effect.surface != nil && effect.visible.isConstant
+                && effect.visible.at(0).x != 0 && effect.referenceID == nil
+            if previousSurface && materializes {
+                previousSurface = false
+            } else {
+                total += effect.passCount
+                previousSurface = materializes
+            }
+        }
+        return total
+    }
+
+    var isStatic: Bool {
+        guard audioBars == nil, trail == nil, fluid == nil, blurScale?.isConstant != false, visible.isConstant,
+              amount.isConstant, radius.isConstant, speed.isConstant,
+              tint.isConstant, mask?.isAnimated != true, center.isConstant, wavelength.isConstant,
+              angle.isConstant, programs.allSatisfy(\.isStatic) else { return false }
+        if let surface { return surface.isStatic && following.allSatisfy(\.isStatic) }
+        if let filter { return filter.isStatic }
+        if let colorGrade { return colorGrade.isStatic }
+        if let gradient { return gradient.isStatic }
+        if let lens { return lens.isStatic }
+        switch operation {
+        case .spin, .shake, .pulse, .waterwave, .whirl: return speed.at(0).x == 0
+        case .scroll: return speed.at(0).x == 0 && speed.at(0).y == 0
+        default: return true
+        }
+    }
+
+    /// Adjacent, always-visible UV distortions and pixel operations can share
+    /// one Metal dispatch. Keep reference reads, history, variable visibility,
+    /// and neighbourhood filters as barriers in the original paint order.
+    static func coalesce(_ effects: [LayerEffect]) -> [LayerEffect] {
+        var passes: [LayerEffect] = []
+        guard let owner = effects.lazy.compactMap(\.surface).first(where: \.startsChain) else { return effects }
+        for var effect in effects {
+            if effect.surface == nil && (effect.operation == .opacity || effect.operation == .tint) {
+                effect.surface = SurfaceEffect(paintWith: owner.renderer, color: effect.tint, amount: effect.amount,
+                                               mask: effect.mask, mode: effect.tintMode, opacity: effect.operation == .opacity)
+            }
+            if let surface = effect.surface, effect.visible.isConstant, surface.canFuse,
+               let last = passes.indices.last, passes[last].visible.isConstant,
+               passes[last].surface?.startsChain == true, passes[last].following.count < 7 {
+                passes[last].following.append(surface)
+            } else { passes.append(effect) }
+        }
+        return passes
+    }
+
+    init?(_ original: Object, bindings: Bindings, resources: SceneResources, layerID: Int? = nil) throws {
+        visible = try bindings.track(original, "visible", .white)
+        if visible.isConstant && visible.at(0).x == 0 { return nil }
+        let originalPath = try original.text("file")
+        let effect = try WorkshopEffect.resolve(path: originalPath, effect: original, resources: resources, layerID: layerID) ?? original
+        let path = try effect.text("file")
+        let parts = path.lowercased().split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count >= 3, parts[0] == "effects", parts.last == "effect.json" else {
+            throw SceneDrawingError.unsupported("layer effect \(path)")
+        }
+        let names = ["blurprecise": "blur", "localcontrast": "sharpen"]
+        let name = names[String(parts[1])] ?? String(parts[1])
+        let operation = parts.count == 3 ? Operation(rawValue: name) ?? .custom : .custom
+        self.operation = operation
+        let fluidLayout = path.lowercased() == FluidEffect.path
+        let authored = try effect.objects("passes", limit: fluidLayout ? FluidEffect.passCount : 16)
+        let parameters0 = authored.first?["constantshadervalues"] as? Object ?? [:]
+        if fluidLayout {
+            fluid = try FluidEffect(effect, passes: authored, resources: resources)
+        } else if parts.count == 3, WorkshopFilter.names.contains(name) {
+            filter = try WorkshopFilter(name: name, passes: authored, bindings: bindings, resources: resources)
+        } else if parts.count == 3, name == "audiobars" {
+            audioBars = try WorkshopAudioBars(passes: authored, bindings: bindings)
+        } else if parts.count == 3, name == "colorgrading" {
+            colorGrade = try WorkshopColorGrade(passes: authored, bindings: bindings, resources: resources)
+        } else if parts.count == 3, ["blendgradient", "gradientcolor", "cutoutvignette"].contains(name) {
+            gradient = try WorkshopGradient(passes: authored, bindings: bindings, resources: resources)
+        } else if parts.count == 3, ["lensflaresun", "depthoffield"].contains(name) {
+            lens = try WorkshopLens(passes: authored, bindings: bindings, resources: resources)
+        } else if operation == .motionblur, authored.count == 2 {
+            trail = try TemporalBlur(authored, bindings: bindings, resources: resources)
+        } else if parts.count == 3, let kind = SurfaceEffect.Kind.names[name],
+           !(kind == .spin && parameters0["size"] == nil && parameters0["ratio"] == nil),
+           !(kind == .fringe && parameters0["centerfalloff"] == nil && parameters0["ui_editor_properties_center_falloff"] == nil),
+           !(kind == .scroll && parameters0["speed"] != nil),
+           !(authored.isEmpty && (kind == .pulse || kind == .shake || kind == .scroll)) {
+            surface = try SurfaceEffect(kind: kind, passes: authored, bindings: bindings, resources: resources)
+        }
+        if surface != nil || filter != nil || audioBars != nil || colorGrade != nil || gradient != nil ||
+            lens != nil || trail != nil || fluid != nil {
+            programs = []
+            mask = nil
+            angle = Track(.zero)
+            center = Track(.zero)
+            wavelength = Track(.zero)
+            amount = Track(.white)
+            radius = Track(.zero)
+            speed = Track(.zero)
+            tint = Track(.white)
+            return
+        }
+        if operation == .custom {
+            let definition = try resources.json(path)
+            try definition.rejectActive(["fbos", "dependencies", "commands"])
+            let declarations = try definition.objects("passes", limit: 8)
+            let overrides = try effect.objects("passes", limit: 8)
+            guard !declarations.isEmpty, overrides.count <= declarations.count else {
+                throw SceneDrawingError.invalid("custom effect passes")
+            }
+            var programs: [MaterialStep] = []
+            for (i, declaration) in declarations.enumerated() {
+                try declaration.rejectActive(["target", "bind", "command"])
+                let material = try resources.json(declaration.text("material"))
+                let passes = try material.objects("passes", limit: 8)
+                guard !passes.isEmpty, programs.count + passes.count <= 8 else {
+                    throw SceneDrawingError.budget("custom effect passes")
+                }
+                for var pass in passes {
+                    if i < overrides.count {
+                        let update = overrides[i]
+                        for key in ["constantshadervalues", "combos"] where update[key] != nil {
+                            guard let changed = update[key] as? Object,
+                                  let initial = (pass[key] ?? Object()) as? Object else {
+                                throw SceneDrawingError.invalid("effect override \(key)")
+                            }
+                            pass[key] = initial.merging(changed) { _, new in new }
+                        }
+                        if let textures = update["textures"] { pass["textures"] = textures }
+                        try update.rejectActive(["target", "bind", "command"])
+                    }
+                    programs.append(try MaterialStep(pass, resources: resources, bindings: bindings))
+                }
+            }
+            self.programs = programs
+            mask = nil
+            angle = Track(.zero)
+            center = Track(.zero)
+            wavelength = Track(.zero)
+            amount = Track(.white)
+            radius = Track(.zero)
+            speed = Track(.zero)
+            tint = Track(.white)
+            return
+        }
+        programs = []
+        let passes = authored
+        guard passes.count <= 1 || operation == .blur || parts[1] == "localcontrast" else { throw SceneDrawingError.unsupported("effect passes") }
+        let pass = passes.first ?? [:]
+        let combos = pass["combos"] as? Object ?? [:]
+        if operation == .tint {
+            guard let mode = Int(exactly: try bindings.scalar(combos, "BLENDMODE", 30)), (0...32).contains(mode) else {
+                throw SceneDrawingError.unsupported("tint blend mode")
+            }
+            tintMode = mode
+        }
+        // In a masked pass the first sampler is the layer itself. Only one extra
+        // grayscale sampler is supported, never a render target or a custom shader.
+        var mask: Texture?
+        if let raw = pass["textures"] {
+            guard let textures = raw as? [Any], textures.count <= 8 else {
+                throw SceneDrawingError.invalid("effect textures")
+            }
+            for (index, texture) in textures.enumerated() {
+                if texture is NSNull || texture as? String == "" { continue }
+                guard index == 1, let path = texture as? String, !path.hasPrefix("_rt_") else {
+                    throw SceneDrawingError.unsupported("effect texture slot \(index)")
+                }
+                mask = try resources.image(path)
+            }
+        }
+        self.mask = mask
+        var parameters = parameters0
+        for (key, raw) in parameters0 where key.hasPrefix("ui_editor_properties_") {
+            let field = key.dropFirst("ui_editor_properties_".count).replacingOccurrences(of: "_", with: "")
+            parameters.removeValue(forKey: key)
+            if parameters[field] == nil { parameters[field] = raw }
+        }
+        if parts[1] == "localcontrast" {
+            blurScale = try bindings.track(parameters, "scale", Vector(repeating: 2), count: 2)
+            let values = passes.compactMap { ($0["constantshadervalues"] as? Object)?["strength"] }
+            parameters = ["strength": values.first ?? 1]
+        }
+        if operation == .blur, passes.count > 1 {
+            let sizes = passes.compactMap { ($0["constantshadervalues"] as? Object)?["scale"] }
+            blurScale = try bindings.track(["scale": sizes.first ?? "2 2"], "scale", .white, count: 2)
+            parameters = ["strength": 1.0]
+        }
+        if operation == .fisheye, let distortion = parameters.removeValue(forKey: "distortion") {
+            parameters["strength"] = distortion
+            parameters["radius"] = parameters.removeValue(forKey: "size") ?? 1
+            relativeRadius = true
+        }
+        let allowed: Set<String> = ["strength", "amount", "radius", "speed", "color", "alpha", "angle", "center",
+                                    "wavelength", "scale", "direction", operation.rawValue]
+        if let unknown = parameters.keys.first(where: { !allowed.contains($0) }) {
+            throw SceneDrawingError.unsupported("\(operation.rawValue) parameter \(unknown)")
+        }
+        let argument = [operation.rawValue, "strength", "amount", "alpha", "scale"].first { parameters[$0] != nil }
+        amount = try bindings.track(parameters, argument ?? "strength", .white)
+        radius = try bindings.track(parameters, "radius", Vector(repeating: 4))
+        speed = try bindings.track(parameters, "speed", Vector(1, 0, 0, 0), count: 2)
+        tint = try bindings.track(parameters, "color", .white, count: 3)
+        angle = try bindings.track(parameters, parameters["angle"] == nil ? "direction" : "angle", .zero)
+        center = try bindings.track(parameters, "center", Vector(repeating: 0.5), count: 2)
+        wavelength = try bindings.track(parameters, "wavelength", Vector(repeating: 32))
+        if operation == .tint && ![0, 2, 30].contains(tintMode) {
+            surface = try SurfaceEffect(paintWith: resources.surfaceRenderer(), color: tint, amount: amount,
+                                        mask: mask, mode: tintMode, opacity: false)
+        }
+    }
+
+    func apply(to input: CIImage, time: Double, canvas: CIImage, spectrum: [Float] = [],
+               pointer: CGPoint = CGPoint(x: 0.5, y: 0.5), previousLayers: [Int: CIImage] = [:]) throws -> CIImage {
+        guard visible.at(time).x != 0 else { return input }
+        if let filter {
+            return try filter.apply(to: input, time: time, pointer: pointer, spectrum: spectrum, canvas: canvas,
+                                    previousLayers: previousLayers)
+        }
+        if let audioBars { return try audioBars.apply(to: input, time: time, spectrum: spectrum) }
+        if let colorGrade { return try colorGrade.apply(to: input, time: time) }
+        if let gradient { return try gradient.apply(to: input, time: time) }
+        if let lens { return try lens.apply(to: input, time: time, pointer: pointer) }
+        if let trail { return try trail.apply(to: input, at: time) }
+        if let fluid { return try fluid.apply(to: input, time: time, pointer: pointer) }
+        if let surface { return try surface.apply(to: input, time: time, spectrum: spectrum, pointer: pointer, previousLayers: previousLayers, following: following) }
+        let bounds = input.extent
+        let value = amount.at(time).x
+        let width = (blurScale.map { track in
+            let scale = track.at(time)
+            return max(abs(scale.x), abs(scale.y))
+        } ?? radius.at(time).x).clamped(to: 0...64)
+        let velocity = speed.at(time)
+        let phase = (velocity.x * time).truncatingRemainder(dividingBy: 1) * 2 * .pi
+        let radians = angle.at(time).x * .pi / 180
+        let location = center.at(time)
+        let origin = CIVector(x: location.x.clamped(to: -2...3) * bounds.width,
+                              y: location.y.clamped(to: -2...3) * bounds.height)
+        let result: CIImage
+        switch operation {
+        case .custom:
+            return try programs.reduce(input) { try $1.apply(to: $0, time: time, canvas: canvas) }
+        case .pulse:
+            result = input.tint(.white * (1 + value * sin(phase)), alpha: 1)
+        case .motionblur:
+            result = input.clampedToExtent().applyingFilter("CIMotionBlur", parameters: [
+                kCIInputRadiusKey: (width * value).clamped(to: 0...128), kCIInputAngleKey: radians
+            ])
+        case .radialblur:
+            result = input.clampedToExtent().applyingFilter("CIZoomBlur", parameters: [
+                kCIInputCenterKey: origin, kCIInputAmountKey: (width * value).clamped(to: -128...128)
+            ])
+        case .sharpen:
+            result = input.clampedToExtent().applyingFilter("CIUnsharpMask", parameters: [
+                kCIInputRadiusKey: width, kCIInputIntensityKey: value.clamped(to: 0...8)
+            ])
+        case .fisheye, .pinch, .whirl:
+            let filter = operation == .whirl ? "CIVortexDistortion" :
+                (operation == .pinch ? "CIPinchDistortion" : "CIBumpDistortion")
+            let argument = operation == .whirl ? kCIInputAngleKey : kCIInputScaleKey
+            result = input.clampedToExtent().applyingFilter(filter, parameters: [
+                kCIInputCenterKey: origin,
+                kCIInputRadiusKey: (radius.at(time).x * (relativeRadius ? bounds.height : 1)).clamped(to: 1...4096),
+                argument: operation == .whirl ? sin(phase) * value.clamped(to: -8...8) : value.clamped(to: -1...1)
+            ])
+        case .mirror:
+            let flip = CGAffineTransform(translationX: bounds.width, y: 0).scaledBy(x: -1, y: 1)
+            result = input.transformed(by: flip)
+        case .chromaticaberration:
+            let offset = value.clamped(to: -128...128)
+            func channel(_ color: Vector, _ distance: Double) -> CIImage {
+                let shift = CGAffineTransform(translationX: cos(radians) * distance, y: sin(radians) * distance)
+                return input.clampedToExtent().transformed(by: shift).tint(color, alpha: 1)
+            }
+            let red = channel(Vector(1, 0, 0, 1), offset)
+            let green = channel(Vector(0, 1, 0, 1), 0)
+            let blue = channel(Vector(0, 0, 1, 1), -offset)
+            result = red.applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: green])
+                .applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: blue])
+        case .waterwave:
+            let period = wavelength.at(time).x.clamped(to: 2...4096)
+            let wave = CIFilter(name: "CIStripesGenerator", parameters: [
+                kCIInputCenterKey: CIVector(x: phase * period / (2 * .pi), y: 0),
+                "inputColor0": CIColor(red: 0.5, green: 0, blue: 0),
+                "inputColor1": CIColor(red: 0.5, green: 1, blue: 0),
+                "inputWidth": period / 2, "inputSharpness": 0
+            ])
+            guard let map = wave?.outputImage else { throw SceneDrawingError.unsupported("wave distortion") }
+            result = input.clampedToExtent().applyingFilter("CIDisplacementDistortion", parameters: [
+                "inputDisplacementImage": map.transformed(by: CGAffineTransform(rotationAngle: radians)),
+                kCIInputScaleKey: value.clamped(to: -128...128)
+            ])
+        case .blur:
+            result = input.clampedToExtent().applyingGaussianBlur(sigma: (value * width).clamped(to: 0...64))
+        case .bloom:
+            result = input.clampedToExtent().applyingFilter("CIBloom", parameters: [
+                kCIInputRadiusKey: width, kCIInputIntensityKey: value.clamped(to: 0...4)
+            ])
+        case .tint:
+            let amount = value.clamped(to: 0...1)
+            let color = tint.at(time)
+            if tintMode == 30 {
+                // Default tint uses the brightest source channel as its value.
+                let target = input.applyingFilter("CIMaximumComponent").tint(color, alpha: 1)
+                result = amount == 1 ? target : input.applyingFilter("CIDissolveTransition", parameters: [
+                    kCIInputTargetImageKey: target, kCIInputTimeKey: amount
+                ])
+            } else if tintMode == 0 {
+                // Normal tint interpolates toward the selected color, retaining coverage.
+                result = input.applyingFilter("CIColorMatrix", parameters: [
+                    "inputRVector": CIVector(x: 1 - amount, y: 0, z: 0, w: 0),
+                    "inputGVector": CIVector(x: 0, y: 1 - amount, z: 0, w: 0),
+                    "inputBVector": CIVector(x: 0, y: 0, z: 1 - amount, w: 0),
+                    "inputBiasVector": CIVector(x: amount * color.x, y: amount * color.y, z: amount * color.z, w: 0)
+                ])
+            } else {
+                result = input.tint(Vector.white + (color - Vector.white) * amount, alpha: 1)
+            }
+        case .opacity:
+            result = input.tint(.white, alpha: value)
+        case .brightness:
+            result = input.tint(.white * value, alpha: 1)
+        case .contrast:
+            result = input.applyingFilter("CIColorControls", parameters: [kCIInputContrastKey: value.clamped(to: 0...4)])
+        case .saturation:
+            result = input.applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: value.clamped(to: 0...4)])
+        case .hue:
+            result = input.applyingFilter("CIHueAdjust", parameters: [kCIInputAngleKey: value * .pi / 180])
+        case .pixelate:
+            result = input.applyingFilter("CIPixellate", parameters: [kCIInputScaleKey: value.clamped(to: 1...128)])
+        case .vignette:
+            result = input.applyingFilter("CIVignette", parameters: [
+                kCIInputRadiusKey: width, kCIInputIntensityKey: value.clamped(to: 0...4)
+            ])
+        case .spin:
+            let transform = CGAffineTransform(translationX: bounds.midX, y: bounds.midY)
+                .rotated(by: phase).translatedBy(x: -bounds.midX, y: -bounds.midY)
+            result = input.transformed(by: transform)
+        case .scroll:
+            let x = (velocity.x * time).truncatingRemainder(dividingBy: 1) * bounds.width
+            let y = (velocity.y * time).truncatingRemainder(dividingBy: 1) * bounds.height
+            let tile = CIFilter.affineTile()
+            tile.inputImage = input
+            tile.transform = CGAffineTransform(translationX: x, y: y)
+            guard let tiled = tile.outputImage else { throw SceneDrawingError.unsupported("scroll") }
+            result = tiled
+        case .shake:
+            let amplitude = value.clamped(to: 0...256)
+            let x = sin(phase) * amplitude, y = cos(phase * 3) * amplitude
+            result = input.clampedToExtent().transformed(by: CGAffineTransform(translationX: x, y: y))
+        }
+        let filtered = result.cropped(to: bounds)
+        guard let mask else { return filtered }
+        let matte = mask.frame(at: time)
+        let scale = CGAffineTransform(scaleX: bounds.width / matte.extent.width,
+                                      y: bounds.height / matte.extent.height)
+        let paint = operation == .opacity || operation == .tint
+        // Opacity masks scale coverage even when alpha is one. A black mask
+        // removes the layer, whereas a black tint mask restores its input.
+        let background = operation == .opacity ? CIImage(color: .clear).cropped(to: bounds) : input
+        return filtered.applyingFilter(paint ? "CIBlendWithRedMask" : "CIBlendWithMask", parameters: [
+            kCIInputBackgroundImageKey: background,
+            kCIInputMaskImageKey: matte.transformed(by: scale)
+        ]).cropped(to: bounds)
+    }
+}

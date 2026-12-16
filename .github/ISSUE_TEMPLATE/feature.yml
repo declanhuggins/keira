@@ -1,0 +1,21 @@
+name: Suggest a feature
+description: Tell us what you want to do with Keira and where you get stuck.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        [Search existing requests](https://github.com/declanhuggins/Keira/issues?q=is%3Aissue+label%3Aenhancement) to see if someone has suggested this already.
+        Keep personal information and wallpaper files out of public issues. [Report security vulnerabilities privately](https://github.com/declanhuggins/Keira/blob/main/SECURITY.md).
+  - type: textarea
+    id: goal
+    attributes:
+      label: What are you trying to do?
+      description: Walk us through a specific example. Which device are you using and what gets in the way?
+    validations:
+      required: true
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: What would make this easier?
+      description: Describe how you would like it to work and any workaround you use today.

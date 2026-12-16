@@ -1,0 +1,772 @@
+// SPDX-License-Identifier: MIT
+import CoreImage
+import Metal
+
+/// Fixed operators for exported image passes. Neither the shader nor the
+/// dispatch dimensions come from a wallpaper program. The input is always
+/// a bounded, finite frame and only validated local textures reach Metal.
+struct SurfaceEffect {
+    enum Kind: UInt32 {
+        case shake = 1, waterwaves, foliagesway, waterripple, waterflow, pulse, scroll, shine
+        case godrays, twirl, iris, vhs, filmgrain, perspective
+        case xray, blend, clouds, fire, reflection, colorkey, depthparallax, watercaustics, spin, fringe, shafts, paint
+
+        static let names: [String: Kind] = [
+            "shake": .shake, "waterwaves": .waterwaves, "foliagesway": .foliagesway,
+            "waterripple": .waterripple, "waterflow": .waterflow, "pulse": .pulse,
+            "scroll": .scroll, "shine": .shine, "godrays": .godrays, "lightshafts": .shafts, "twirl": .twirl,
+            "iris": .iris, "vhs": .vhs, "filmgrain": .filmgrain, "perspective": .perspective,
+            "xray": .xray, "blend": .blend, "clouds": .clouds, "fire": .fire, "reflection": .reflection,
+            "colorkey": .colorkey, "depthparallax": .depthparallax, "watercaustics": .watercaustics,
+            "spin": .spin, "chromaticaberration": .fringe
+        ]
+    }
+
+    let referenceID: Int?
+    private let operation: Kind
+    let renderer: SurfaceRenderer
+    private let mask: Texture?
+    private let map: Texture?
+    private let directionMask: Texture?
+    private let inputs: [Track]
+    private let audio: Track?
+    private var writeCloudAlpha: Track?
+    private let frequencies: (Double, Double)
+    var usesSpectrum: Bool { audio != nil }
+    var isStatic: Bool {
+        if operation == .xray || operation == .depthparallax { return false }
+        if operation == .waterripple, map != nil, inputs[4].at(0).x != 0 { return false }
+        return inputs.allSatisfy(\.isConstant) && writeCloudAlpha?.isConstant != false && mask?.isAnimated != true && map?.isAnimated != true &&
+            directionMask?.isAnimated != true && !usesSpectrum &&
+            ([.perspective, .reflection, .blend, .colorkey, .fringe, .paint].contains(operation) || (operation != .filmgrain && operation != .vhs && inputs[0].at(0).x == 0 &&
+                (operation != .scroll || inputs[1].at(0).x == 0)))
+    }
+
+    /// Reuse the exact same color, coverage and opacity tracks in a chain.
+    init(paintWith renderer: SurfaceRenderer, color: Track, amount: Track, mask: Texture?, mode: Int, opacity: Bool) {
+        operation = .paint
+        self.mask = mask
+        map = nil
+        directionMask = nil
+        referenceID = nil
+        self.renderer = renderer
+        audio = nil
+        frequencies = (0, 1)
+        inputs = [Track(.zero), amount, color, Track(Vector(Double(mode), opacity ? 1 : 0, 0, 0))]
+    }
+
+    init(kind: Kind, passes: [Object], bindings: Bindings, resources: SceneResources) throws {
+        operation = kind
+        var parameters = Object(), combos = Object()
+        var textures: [Int: Texture] = [:]
+        var layerID: Int?
+        var neutralWhite = false
+        var rippleNormalFirst = false
+        let ray = kind == .shine || kind == .godrays
+        for (index, pass) in passes.enumerated() {
+            try pass.rejectActive(["command", "target", "bind"])
+            if let values = pass["constantshadervalues"] as? Object {
+                for (key, value) in values {
+                    let lower = key.lowercased()
+                    let label = "ui_editor_properties_"
+                    let alias = lower.hasPrefix(label)
+                        ? String(lower.dropFirst(label.count)).replacingOccurrences(of: "_", with: "") : lower
+                    if parameters[alias] == nil || alias == key { parameters[alias] = value }
+                }
+            }
+            if let values = pass["combos"] as? Object { combos.merge(values) { _, new in new } }
+            guard let raw = pass["textures"] else { continue }
+            guard let slots = raw as? [Any], slots.count <= 8 else { throw SceneDrawingError.invalid("effect maps") }
+            for (i, slot) in slots.enumerated() {
+                if slot is NSNull || slot as? String == "" { continue }
+                guard let path = slot as? String else { throw SceneDrawingError.invalid("map name") }
+                let key = path.lowercased()
+                // Both sampler orders exist. Only invert the default when
+                // the first auxiliary sampler is the built-in normal map.
+                if kind == .waterripple, i == 1 {
+                    let name = key.replacingOccurrences(of: "\\", with: "/")
+                    rippleNormalFirst = ["effects/waterripplenormal", "effects/waterripplenormal.tex",
+                                         "effects/waterripplenormal.png"].contains(name)
+                }
+                if i == 1 && kind == .blend && ["util/white","util/white.tex"].contains(key) { neutralWhite = true }
+                if i == 2 && kind == .shake && ["util/white","util/white.tex"].contains(key) { continue }
+                if kind == .blend, index == 0, i == 7, !key.hasPrefix("_rt_") {
+                    guard textures[2] == nil else { throw SceneDrawingError.invalid("duplicate blend mask") }
+                    textures[2] = try resources.image(path)
+                    continue
+                }
+                if ray && key.hasPrefix("_rt_") { continue }
+                if i == 1, kind == .xray || kind == .blend, key.hasPrefix("_rt_imagelayercomposite_") {
+                    let parts = key.dropFirst("_rt_imagelayercomposite_".count).split(separator: "_")
+                    guard parts.count == 2, ["a","b"].contains(parts[1]),
+                          let id = Int(parts[0]), id >= 0 else { throw SceneDrawingError.invalid("effect layer ID") }
+                    layerID = id
+                    continue
+                }
+                guard index == 0 || ray, (1...3).contains(i), !path.lowercased().hasPrefix("_rt_") else {
+                    throw SceneDrawingError.unsupported("effect sampler")
+                }
+                textures[i] = try resources.image(path)
+            }
+        }
+        // Older exports used localized UI keys, sometimes with the name of
+        // the effect repeated. An explicit canonical control always wins.
+        if kind == .pulse {
+            for key in ["speed", "phase", "amount", "bounds"] where parameters[key] == nil {
+                parameters[key] = parameters["pulse" + key]
+            }
+        }
+        for key in ["min", "max"] where parameters["frequency" + key] == nil {
+            parameters["frequency" + key] = parameters["ui_editor_particle_element_frequency_" + key]
+        }
+        referenceID = layerID
+        let reversed = rippleNormalFirst || [.pulse, .xray, .blend, .clouds, .depthparallax, .vhs].contains(kind)
+        mask = textures[reversed ? 2 : 1]
+        map = textures[reversed ? 1 : 2]
+        directionMask = textures[3]
+        func track(_ name: String, _ x: Double, _ y: Double? = nil, _ z: Double? = nil) throws -> Track {
+            try bindings.track(parameters, name, Vector(x, y ?? x, z ?? x, 1), count: z != nil ? 3 : y != nil ? 2 : 1)
+        }
+        func flag(_ name: String, _ defaultValue: Double) throws -> Track {
+            try bindings.track(combos, name, Vector(repeating: defaultValue))
+        }
+        if try bindings.scalar(combos, "AUDIOPROCESSING") > 0 {
+            audio = try track("audioamount", 1)
+        } else { audio = nil }
+        frequencies = try (bindings.scalar(parameters, "frequencymin", 0).clamped(to: 0...1),
+                           bindings.scalar(parameters, "frequencymax", 1).clamped(to: 0...1))
+        switch kind {
+        case .paint: throw SceneDrawingError.invalid("inline paint")
+        case .shake:
+            inputs = try [track("speed", 1), track("strength", 0.1), track("friction", 1, 1),
+                          track("bounds", 0, 1), flag("DIRECTION", 0), flag("NOISE", 0)]
+        case .waterwaves:
+            inputs = try [track("speed", 5), track("strength", 0.1), track("scale", 0.01),
+                          track("direction", 0), track("perspective", 0), track("exponent", 1)]
+        case .foliagesway:
+            inputs = try [track(parameters["speeduv"] == nil ? "speed" : "speeduv", 5), track("strength", 0.4), track("scale", 0.05),
+                          track("scrolldirection", 0), track("phase", 0.5), track("ratio", 0.3), track("power", 1),
+                          Track(Vector(repeating: parameters["speeduv"] == nil && parameters["speed"] != nil ? 1 : 0))]
+        case .waterripple:
+            let scale = parameters["scale"] == nil ? "ripplescale" : "scale"
+            inputs = try [track("animationspeed", 0.15), track("ripplestrength", 0.1), track(scale, 1),
+                          track("scrolldirection", 0), track("scrollspeed", 0), track("ratio", 1)]
+        case .waterflow:
+            inputs = try [track("speed", 0.1), track("strength", 1), track("phasescale", 2)]
+        case .pulse:
+            let hasTint = parameters["tinthigh"] != nil || parameters["tintlow"] != nil
+            inputs = try [track("speed", 3), track("amount", 1), track("bounds", 0, 1),
+                          track("phase", 0), track("power", 1), track("tintlow", 1, 1, 1),
+                          track("tinthigh", 1, 1, 1), flag("PULSEALPHA", hasTint ? 0 : 1), flag("PULSECOLOR", hasTint ? 1 : 0),
+                          track("noiseamount", 0), track("noisespeed", 0.5)]
+        case .scroll:
+            inputs = try [track("speedx", 0), track("speedy", 0), track("repeat", 1, 1)]
+        case .spin:
+            inputs = try [track("speed", 1), track("phase", 0), track("size", 2), track("angle", 0),
+                          track("center", 0.5, 0.5), track("ratio", 1), track("feather", 0.005)]
+        case .fringe:
+            inputs = try [track("centerfalloff", 1), track("strength", 0.1), track("center", 0.5, 0.5)]
+        case .shafts:
+            inputs = try [track("rayspeed", 0.3), track("colorwintensity", 1), track("point0", 0, 0),
+                          track("point1", 1, 0), track("point2", 1, 1), track("point3", 0, 1),
+                          track("colorastart", 1, 1, 1), track("colorend", 1, 1, 1),
+                          track("rayfeather", 0.2, 0.1), track("rayscale", 1, 1), track("noiseamount", 0.3)]
+        case .shine, .godrays:
+            inputs = try [track(parameters["speed"] == nil ? "noisespeed" : "speed", 0.15),
+                          track("rayintensity", 1), track("raylength", 0.15), track("direction", 0),
+                          track("center", 0.5, 0.5), track("color", 1, 1, 1), track("raythreshold", 0),
+                          track("noiseamount", 0.4), track("noisescale", 3)]
+        case .twirl, .iris:
+            inputs = try [track("speed", 1), track("amount", 0.4), track("size", 0.5),
+                          track("center", 0.5, 0.5), track("angle", 0), track("phase", 0), track("feather", 0.5)]
+        case .vhs:
+            inputs = try [track("speed", 1), track("strength", 1), track("scale", 0.3),
+                          track("distortionstrength", 1), track("chromatic", 0.3),
+                          track("distortionwidth", 1), track("distortionspeed", 1)]
+        case .filmgrain:
+            inputs = try [track("speed", 1), track("strength", 0.05), track("scale", 1)]
+        case .xray, .blend:
+            guard map != nil || referenceID != nil else { throw SceneDrawingError.invalid("overlay input") }
+            inputs = try [track("size", 0.2), track("multiply", 1), track("alpha", 1),
+                          track("blendangle", 0), track("blendoffset", 0, 0), track("blendscale", 1, 1),
+                          track("ui_editor_particle_element_exponent", 2), flag("BLENDMODE", neutralWhite ? -1 : 0)]
+        case .clouds, .fire, .watercaustics:
+            if kind == .clouds { writeCloudAlpha = try flag("WRITEALPHA", 0) }
+            let start = kind == .clouds ? 1.0 : 0.25
+            inputs = try [track("speed", 0.2, 0.1), track("alpha", 1), track("scale", 1, 1),
+                          track("colorstart", start, start, start),
+                          track("colorend", 1, 1, 1), track("threshold", kind == .clouds ? 0 : 0.5),
+                          track("smoothness", 0.2), track("distortion", 0.1),
+                          track("feather", kind == .clouds ? 0.5 : 0.2), flag("BLENDMODE", 0),
+                          flag("SHADING", 1)]
+        case .reflection:
+            inputs = try [track("direction", 0), track("alpha", 1), track("offset", 0)]
+        case .colorkey:
+            inputs = try [track("tolerance", 0.1), track("alpha", 1), track("color", 0, 1, 0), track("fuzziness", 0.05)]
+        case .depthparallax:
+            inputs = try [track("sens", 0.1), track("scale", 1, 1), track("center", 0.5, 0.5)]
+        case .perspective:
+            inputs = try [track("point0", 0, 0), track("point1", 1, 0), track("point2", 1, 1), track("point3", 0, 1)]
+        }
+        renderer = try resources.surfaceRenderer()
+    }
+
+    var canFuse: Bool {
+        switch operation {
+        case .shake, .waterwaves, .foliagesway, .waterripple, .pulse, .paint,
+             .twirl, .iris, .colorkey, .depthparallax, .filmgrain: true
+        case .scroll: mask == nil
+        default: false
+        }
+    }
+
+    var startsChain: Bool { canFuse || operation == .vhs }
+
+    func apply(to input: CIImage, time: Double, spectrum: [Float], pointer: CGPoint,
+               previousLayers: [Int: CIImage], following: [SurfaceEffect] = []) throws -> CIImage {
+        guard following.count < 8, following.isEmpty || (startsChain && following.allSatisfy(\.canFuse)) else {
+            throw SceneDrawingError.invalid("surface chain")
+        }
+        var images: [CIImage?] = [input]
+        var values: [SIMD4<Float>] = []
+        for stage in [self] + following {
+            try stage.encode(time: time, spectrum: spectrum, pointer: pointer, previousLayers: previousLayers,
+                             images: &images, values: &values)
+        }
+        return try renderer.apply(images, uniforms: values)
+    }
+
+    private func encode(time: Double, spectrum: [Float], pointer: CGPoint, previousLayers: [Int: CIImage],
+                        images: inout [CIImage?], values: inout [SIMD4<Float>]) throws {
+        let secondary: CIImage?
+        if let referenceID {
+            guard let image = previousLayers[referenceID] else { throw SceneDrawingError.invalid("unavailable effect layer") }
+            secondary = image
+        } else { secondary = map?.frame(at: time) }
+        var modulation: Float = 1
+        if let audio, spectrum.count == 128 {
+            let start = Int(frequencies.0 * 63), end = max(start, Int(frequencies.1 * 63))
+            var sum: Float = 0
+            for index in start...end { sum += min(1, max(0, (spectrum[index] + spectrum[index + 64]) / 2)) }
+            modulation = 1 + sum / Float(end - start + 1) * Float(audio.at(time).x.clamped(to: -16...16))
+        }
+        var uniforms = [SIMD4<Float>](repeating: .zero, count: 12)
+        uniforms[0] = SIMD4(Float(operation.rawValue), Float(time.truncatingRemainder(dividingBy: 432000)),
+                            modulation, Float((mask == nil ? 0 : 1) + (secondary == nil ? 0 : 2) + (directionMask == nil ? 0 : 4)))
+        for (i, track) in inputs.enumerated() {
+            uniforms[i + 1] = SIMD4<Float>(track.at(time))
+        }
+        if operation == .clouds {
+            uniforms[11].y = Float(writeCloudAlpha?.at(time).x ?? 0)
+        }
+        if operation == .xray || operation == .depthparallax {
+            uniforms[11] = SIMD4(Float(pointer.x),Float(pointer.y),0,0)
+        }
+        images.append(contentsOf: [mask?.frame(at: time), secondary, directionMask?.frame(at: time)])
+        values.append(contentsOf: uniforms)
+    }
+}
+
+final class SurfaceRenderer {
+    private let device: MTLDevice
+    private let queue: MTLCommandQueue
+    private let context: CIContext
+    private let pipeline: MTLComputePipelineState
+    private let chain: MTLComputePipelineState
+    private let space = CGColorSpace(name: CGColorSpace.extendedSRGB)!
+
+    init() throws {
+        guard let card = MTLCreateSystemDefaultDevice(), let commands = card.makeCommandQueue() else {
+            throw SceneDrawingError.unsupported("surface effects without Metal")
+        }
+        device = card
+        queue = commands
+        context = CIContext(mtlCommandQueue: commands, options: [.workingColorSpace: space, .cacheIntermediates: false])
+        let library = try card.makeLibrary(source: Self.source, options: nil)
+        guard let function = library.makeFunction(name: "surface") else { throw SceneDrawingError.invalid("surface program") }
+        pipeline = try card.makeComputePipelineState(function: function)
+        guard let fused = library.makeFunction(name: "surfaceChain") else {
+            throw SceneDrawingError.invalid("surface chain program")
+        }
+        chain = try card.makeComputePipelineState(function: fused)
+    }
+
+    /// Close a lazy graph of at most 32 effects. Half floats preserve
+    /// highlights and premultiplied transparency for the following page.
+    func flatten(_ image: CIImage, bounds: CGRect) throws -> CIImage {
+        guard let frame = context.createCGImage(image, from: bounds.integral, format: .RGBAh,
+                                                colorSpace: space, deferred: false) else {
+            throw SceneDrawingError.invalid("effect checkpoint")
+        }
+        return CIImage(cgImage: frame, options: [.colorSpace: space]).cropped(to: bounds)
+    }
+
+    /// At most two 512² RGBA8 images per temporal effect. Rasterize now so
+    /// the next sample can release all textures belonging to the last tick.
+    func historyImage(_ input: CIImage) throws -> CIImage {
+        let rect = input.extent
+        let scale = min(1, 512 / max(rect.width, rect.height))
+        let image = input.transformed(by: .init(translationX: -rect.minX, y: -rect.minY))
+            .transformed(by: .init(scaleX: scale, y: scale))
+        guard let cg = context.createCGImage(image, from: image.extent.integral, format: .RGBA8,
+                                             colorSpace: space, deferred: false) else {
+            throw SceneDrawingError.invalid("motion trail history")
+        }
+        return CIImage(cgImage: cg)
+    }
+
+    /// Composite two already positioned layers using the same transfer
+    /// functions as the texture blend effect. No UV remapping or extra mask.
+    func composite(_ layer: CIImage, over background: CIImage, mode: Int) throws -> CIImage {
+        guard (1...32).contains(mode), background.extent == layer.extent,
+              background.extent.origin == .zero, !background.extent.isInfinite,
+              !background.extent.isEmpty else { throw SceneDrawingError.invalid("layer blend") }
+        var values = [SIMD4<Float>](repeating: .zero, count: 12)
+        values[0] = SIMD4(Float(SurfaceEffect.Kind.blend.rawValue), 0, 1, 2)
+        values[2].x = 1
+        values[3].x = 1
+        values[6] = SIMD4(repeating: 1)
+        values[8].x = Float(mode)
+        return try apply([background, nil, layer, nil], uniforms: values).cropped(to: background.extent)
+    }
+
+    func apply(_ images: [CIImage?], uniforms: [SIMD4<Float>]) throws -> CIImage {
+        guard let image = images[0], let commands = queue.makeCommandBuffer() else {
+            throw SceneDrawingError.invalid("surface input")
+        }
+        var length = UInt32(uniforms.count / 12)
+        guard (1...8).contains(length), uniforms.count == Int(length) * 12,
+              images.count == 1 + 3 * Int(length) else { throw SceneDrawingError.invalid("surface inputs") }
+        var pixels = 0
+        func buffer(_ rect: CGRect) throws -> MTLTexture {
+            guard (1...16_384).contains(rect.width), (1...16_384).contains(rect.height),
+                  rect.width * rect.height <= 16_777_216 else { throw SceneDrawingError.budget("surface dimensions") }
+            pixels += Int(rect.width * rect.height)
+            guard pixels <= 50_331_648 else { throw SceneDrawingError.budget("effect textures") }
+            let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: Int(rect.width),
+                                                                     height: Int(rect.height), mipmapped: false)
+            descriptor.storageMode = .private
+            descriptor.usage = [.shaderRead, .shaderWrite, .renderTarget]
+            guard let result = device.makeTexture(descriptor: descriptor) else { throw SceneDrawingError.budget("surface") }
+            return result
+        }
+        var sources = [MTLTexture]()
+        for item in images {
+            guard var item else { sources.append(sources[0]); continue }
+            // UV samplers do not need a full 8K allocation for a small
+            // viewport. Keep up to twice the target's linear resolution.
+            if !sources.isEmpty {
+                let limit = min(4096, 2 * max(image.extent.width, image.extent.height))
+                let factor = limit / max(item.extent.width, item.extent.height)
+                if factor < 1 { item = item.transformed(by: .init(scaleX: factor, y: factor)) }
+            }
+            let size = item.extent.integral
+            let source = try buffer(size)
+            context.render(item, to: source, commandBuffer: commands, bounds: size, colorSpace: space)
+            sources.append(source)
+        }
+        let output = try buffer(image.extent.integral)
+        guard let encoder = commands.makeComputeCommandEncoder() else { throw SceneDrawingError.invalid("surface encoder") }
+        encoder.setComputePipelineState(length > 1 ? chain : pipeline)
+        uniforms.withUnsafeBytes { encoder.setBytes($0.baseAddress!, length: $0.count, index: 0) }
+        for (i, source) in sources.enumerated() { encoder.setTexture(source, index: i) }
+        if length > 1 {
+            encoder.setBytes(&length, length: MemoryLayout<UInt32>.stride, index: 1)
+            for slot in sources.count..<25 { encoder.setTexture(sources[0], index: slot) }
+            encoder.setTexture(output, index: 25)
+        } else {
+            encoder.setTexture(output, index: 4)
+        }
+        encoder.dispatchThreads(MTLSize(width: output.width, height: output.height, depth: 1),
+                                threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
+        encoder.endEncoding()
+        commands.commit()
+        commands.waitUntilCompleted()
+        guard commands.status == .completed, let result = CIImage(mtlTexture: output, options: [.colorSpace: space]) else {
+            throw SceneDrawingError.invalid("surface output")
+        }
+        return result
+    }
+
+    /// Fixed host arithmetic shared with the bounded fragment evaluator.
+    static let blendLibrary = """
+    // Arithmetic applies to unassociated colors. Composite the overlap,
+    // foreground-only and backdrop-only areas in premultiplied space.
+    float3 dodge(float3 a, float3 b) {
+        return select(saturate(a / max(1.0-b,0.000001)),float3(1),b >= 1.0);
+    }
+
+    float3 hslTransfer(float3 hue, float3 saturation, float3 luminosity) {
+        float3 h = saturate(hue), s = saturate(saturation), l = saturate(luminosity);
+        float h0 = min(h.r,min(h.g,h.b)), h1 = max(h.r,max(h.g,h.b));
+        float s0 = min(s.r,min(s.g,s.b)), s1 = max(s.r,max(s.g,s.b));
+        float light = (min(l.r,min(l.g,l.b))+max(l.r,max(l.g,l.b)))*0.5;
+        float chroma = (s1-s0) / max(0.000001,1.0-abs(s0+s1-1.0)) * (1.0-abs(2.0*light-1.0));
+        float3 pure = h1 == h0 ? float3(1,0,0) : (h-h0)/(h1-h0);
+        return light + (pure-0.5)*chroma;
+    }
+
+    float3 blendRGB(float3 a, float3 b, int mode) {
+        switch (mode) {
+            case 1: case 5: return min(a,b);
+            case 2: return a*b;
+            case 3: return 1.0-dodge(1.0-a,1.0-b);
+            case 4: case 20: return max(a+b-1.0,0.0);
+            case 6: case 10: return max(a,b);
+            case 7: return a+b-a*b;
+            case 8: return dodge(a,b);
+            case 9: return a+b;
+            case 11: return select(2.0*a*b,1.0-2.0*(1.0-a)*(1.0-b),a >= 0.5);
+            case 12: return select(a-(1.0-2.0*b)*a*(1.0-a),a+(2.0*b-1.0)*(sqrt(max(a,0.0))-a),b >= 0.5);
+            case 13: return select(2.0*a*b,1.0-2.0*(1.0-a)*(1.0-b),b >= 0.5);
+            case 14: case 17: {
+                float3 vivid = select(1.0-dodge(1.0-a,1.0-2.0*b),dodge(a,2.0*b-1.0),b >= 0.5);
+                return mode == 17 ? step(0.5,vivid) : vivid;
+            }
+            case 15: return saturate(a+2.0*b-1.0);
+            case 16: return select(min(a,2.0*b),max(a,2.0*b-1.0),b >= 0.5);
+            case 18: return abs(a-b);
+            case 19: return a+b-2.0*a*b;
+            case 21: return dodge(a*a,b);
+            case 22: return dodge(b*b,a);
+            case 23: return 1.0-abs(a-b);
+            case 24: return (a+b)*0.5;
+            case 25: return 1.0-abs(1.0-a-b);
+            case 26: return hslTransfer(b,a,a);
+            case 27: return hslTransfer(a,b,a);
+            case 28: return hslTransfer(b,b,a);
+            case 29: return hslTransfer(a,a,b);
+            case 30: return b*max(a.r,max(a.g,a.b));
+            case 31: return a+b;
+            case 32: return a+a*b;
+            default: return b;
+        }
+    }
+
+    """
+
+    private static let source = """
+    #include <metal_stdlib>
+    using namespace metal;
+
+    float grain(float2 coord) {
+        float3 p = fract(float3(coord.xyx) * float3(0.1031,0.1030,0.0973));
+        p += dot(p,p.yzx + 33.33);
+        return fract((p.x + p.y) * p.z);
+    }
+
+    // VHS alters midtones with spatially correlated noise. Keep its signal
+    // separate from the independent, additive film grain operation.
+    float4 tapeSample(texture2d<float> source, texture2d<float> noiseMap,
+                      float2 uv, float2 extent, constant float4 *u) {
+        constexpr sampler edge(coord::normalized, address::clamp_to_edge, filter::linear);
+        constexpr sampler tile(coord::normalized, address::repeat, filter::linear);
+        float t = u[0].y * u[1].x;
+        float width = clamp(u[6].x, 0.0, 8.0);
+        float row = floor(uv.y * extent.y / max(1.0, width));
+        float2 phase = float2(row, floor(t * u[7].x * 24));
+        float wander = (grain(phase) - 0.5) * clamp(u[4].x,-8.0,8.0) * min(width,1.0);
+        float2 center = uv + float2(wander * 0.01, 0.0);
+        float2 offset = float2(clamp(u[5].x,-16.0,16.0) * 3.0 / extent.x, 0.0);
+        float4 color = source.sample(edge,center);
+        color.r = source.sample(edge,center+offset).r;
+        color.b = source.sample(edge,center-offset).b;
+        float2 p = uv * extent / max(1.0, abs(u[3].x)*16.0) + floor(t*24.0);
+        float2 f = smoothstep(0.0,1.0,fract(p));
+        float2 cell = floor(p);
+        float noise;
+        if (int(u[0].w) & 2) {
+            noise = noiseMap.sample(tile,p/128.0).r;
+        } else {
+            noise = mix(mix(grain(cell),grain(cell+float2(1,0)),f.x),
+                        mix(grain(cell+float2(0,1)),grain(cell+1),f.x),f.y);
+        }
+        float strength = clamp(u[2].x * u[0].z,-4.0,4.0);
+        float3 levels = saturate(color.rgb / max(color.a,0.000001));
+        color.rgb += (strength * (0.12 * (noise - 0.5) - 0.05) * color.a) * levels * (1.0 - levels);
+        return color;
+    }
+
+    \(blendLibrary)
+
+    float4 composite(float4 base, float4 top, float mode) {
+        if (mode == -1) return float4(base.rgb * top.rgb, base.a);
+        if (!(mode >= 1 && mode <= 32)) return top + base*(1.0-top.a);
+        float3 a = base.rgb / max(base.a,0.000001);
+        float3 b = top.rgb / max(top.a,0.000001);
+        float3 overlap = blendRGB(a,b,int(mode));
+        return float4(base.rgb*(1.0-top.a) + top.rgb*(1.0-base.a) + overlap*(base.a*top.a),
+                      top.a + base.a*(1.0-top.a));
+    }
+
+    bool isWarp(int mode) { return mode <= 4 || mode == 10 || mode == 11 || mode == 21; }
+
+    float2 warpUV(float2 uv, float2 extent, constant float4 *u, texture2d<float> mask,
+                  texture2d<float> map, texture2d<float> direction) {
+        constexpr sampler edge(coord::normalized, address::clamp_to_edge, filter::linear);
+        constexpr sampler tile(coord::normalized, address::repeat, filter::linear);
+        int mode = int(u[0].x), flags = int(u[0].w);
+        float t = u[0].y * u[1].x, strength = u[2].x * u[0].z;
+        float weight = (flags & 1) ? saturate(mask.sample(edge, uv).r) : 1;
+        float2 v = float2(cos(u[4].x), sin(u[4].x));
+        float2 aspect = float2(extent.y / extent.x,1);
+        float2 shift = 0;
+        if (mode == 1) {
+            float2 axis = (flags & 4) ? direction.sample(edge, uv).rg * 2 - 1 : float2(1);
+            float phase = (flags & 2) ? map.sample(tile,uv).r * 6.283185 : 0;
+            float2 wave = sin(float2(t * 2.1 + phase, t * 2.9 + phase * 0.7));
+            if (u[5].x == 1) wave.y = 0;
+            if (u[5].x == 2) wave.x = 0;
+            float2 bias = mix(float2(u[4].x), float2(u[4].y), 0.5 + 0.5 * wave) - 0.5;
+            shift = axis * bias * u[3].xy * strength * aspect * 0.04;
+        } else if (mode == 2) {
+            float2 axis = (flags & 2) ? map.sample(edge,uv).rg * 2 - 1 : v;
+            float cycle = dot(uv * extent, axis) * u[3].x * (1 + u[5].x * uv.y);
+            weight = pow(weight,clamp(u[6].x,0.01,16.0));
+            shift = axis * sin(cycle + t) * strength * aspect * 0.02;
+        } else if (mode == 3) {
+            float2 p = uv * extent * u[3].x * 0.03 + v * (t * 0.1);
+            float phase = (flags & 2) ? map.sample(tile,p).r * 6.283185 : sin(p.x + p.y);
+            float amplitude = u[8].x != 0 ? strength / extent.y : strength * 0.03;
+            shift = float2(sin(phase + t),cos(phase + t + u[5].x) * u[6].x) * amplitude * aspect;
+            weight = pow(weight,clamp(u[7].x,0.01,16.0));
+        } else if (mode == 4) {
+            float2 p = uv * float2(1,u[6].x) * u[3].x;
+            float2 speed = v * u[5].x * u[0].y;
+            float2 d = (flags & 2) ? (map.sample(tile,p+speed+float2(t,0)).rg +
+                        map.sample(tile,p-speed-float2(0,t)).gr - 1) : sin(p * 40 + t);
+            shift = d * strength * aspect * 0.035;
+        } else if (mode == 10 || mode == 11) {
+            float2 p = (uv-u[4].xy) / aspect;
+            float falloff = 1 - smoothstep(0.0,max(0.001,u[3].x),length(p));
+            float angle = (u[5].x + strength * sin(t+u[6].x)) * falloff;
+            shift = (float2(p.x*cos(angle)-p.y*sin(angle),p.x*sin(angle)+p.y*cos(angle))-p) * aspect;
+        } else if (mode == 21) {
+            float depth = (flags & 2) ? map.sample(edge,uv).r : 0.5;
+            shift = (u[11].xy - u[3].xy) * (depth - 0.5) * u[2].xy * u[1].x;
+        }
+        float2 mapped = uv + shift * weight;
+        return all(isfinite(mapped)) ? mapped : uv;
+    }
+
+    float4 pointColor(float2 uv, float2 extent, float4 base, constant float4 *u,
+                      texture2d<float> mask, texture2d<float> map) {
+        constexpr sampler edge(coord::normalized, address::clamp_to_edge, filter::linear);
+        constexpr sampler tile(coord::normalized, address::repeat, filter::linear);
+        int mode = int(u[0].x), flags = int(u[0].w);
+        float t = u[0].y * u[1].x, strength = u[2].x * u[0].z;
+        float weight = (flags & 1) ? saturate(mask.sample(edge, uv).r) : 1;
+        float4 result = base;
+        if (mode == 26) {
+            float coverage = saturate(strength) * weight;
+            if (u[4].y > 0) return base * coverage;
+            float3 tinted = blendRGB(base.rgb / max(base.a,0.000001),u[3].xyz,int(u[4].x));
+            return float4(mix(base.rgb,base.a*tinted,coverage),base.a);
+        } else if (mode == 13) {
+            float noise = grain(floor(uv * extent / max(0.01,u[3].x)) + floor(t * 24)) - 0.5;
+            result.rgb += noise * strength * result.a;
+        } else if (mode == 6) {
+            float noise = (flags & 2) ? map.sample(tile,uv + u[0].y*u[11].x).r : 0;
+            float wave = 0.5 + 0.5 * sin(t + u[4].x + noise * u[10].x);
+            float level = pow(saturate(wave),clamp(u[5].x,0.01,16.0));
+            float pulse = mix(u[3].x,u[3].y,level);
+            if (u[9].x != 0) result.rgb *= mix(u[6].rgb,u[7].rgb,level);
+            if (u[8].x != 0) result *= saturate(pulse);
+
+            weight *= saturate(strength);
+        } else if (mode == 20) {
+            float dist = distance(base.rgb / max(0.0001,base.a),u[3].xyz);
+            result *= smoothstep(u[1].x,u[1].x+max(0.001,u[4].x),dist);
+            weight *= saturate(strength);
+        }
+        return mix(base, result, saturate(weight));
+    }
+
+    // Work backward through sampling coordinates, then forward through
+    // pixel-local color operations. Never retain an intermediate texture.
+    kernel void surfaceChain(texture2d<float> source [[texture(0)]],
+                             array<texture2d<float>, 24> maps [[texture(1)]],
+                             texture2d<float, access::write> dest [[texture(25)]],
+                             constant float4 *values [[buffer(0)]], constant uint &length [[buffer(1)]],
+                             uint2 xy [[thread_position_in_grid]]) {
+        constexpr sampler edge(coord::normalized, address::clamp_to_edge, filter::linear);
+        float2 extent = float2(dest.get_width(), dest.get_height());
+        float2 uv = (float2(xy) + 0.5) / extent;
+        float2 positions[8];
+        for (int i=int(length)-1; i>=0; --i) {
+            positions[i] = uv;
+            constant float4 *u = values + 12*i;
+            if (int(u[0].x) == 7) {
+                uv = fract(uv * u[3].xy + u[0].y * float2(u[1].x, u[2].x));
+            } else if (isWarp(int(u[0].x))) {
+                uv = clamp(warpUV(uv,extent,u,maps[3*i],maps[3*i+1],maps[3*i+2]),0.5/extent,1-0.5/extent);
+            }
+        }
+        float4 color = source.sample(edge,uv);
+        for (uint i=0; i<length; ++i) {
+            constant float4 *u = values + 12*i;
+            if (i == 0 && int(u[0].x) == 12) {
+                float4 vhs = tapeSample(source,maps[1],uv,extent,u);
+                float weight = (int(u[0].w) & 1) ? saturate(maps[0].sample(edge,uv).r) : 1;
+                color = mix(color, vhs, weight);
+            } else if (!isWarp(int(u[0].x)) && int(u[0].x) != 7) {
+                float4 changed = pointColor(positions[i],extent,color,u,maps[3*i],maps[3*i+1]);
+                if (all(isfinite(changed))) color = clamp(changed,0.0,64.0);
+            }
+        }
+        dest.write(color,xy);
+    }
+
+    kernel void surface(texture2d<float> source [[texture(0)]], texture2d<float> mask [[texture(1)]],
+                        texture2d<float> map [[texture(2)]], texture2d<float> direction [[texture(3)]],
+                        texture2d<float, access::write> dest [[texture(4)]],
+                        constant float4 *u [[buffer(0)]], uint2 xy [[thread_position_in_grid]]) {
+        constexpr sampler edge(coord::normalized, address::clamp_to_edge, filter::linear);
+        constexpr sampler tile(coord::normalized, address::repeat, filter::linear);
+        float2 extent = float2(dest.get_width(), dest.get_height());
+        float2 uv = (float2(xy) + 0.5) / extent;
+        float4 base = source.sample(edge, uv);
+        int mode = int(u[0].x), flags = int(u[0].w);
+        float t = u[0].y * u[1].x, strength = u[2].x * u[0].z;
+        float4 matte = (flags & 1) ? mask.sample(edge, uv) : float4(1);
+        float weight = saturate(matte.r);
+        float2 v = float2(cos(u[4].x), sin(u[4].x));
+        float2 aspect = float2(extent.y / extent.x,1);
+        float2 shift = 0;
+        float4 result = base;
+        if (mode == 5) {
+            float2 flow = (flags & 1) ? matte.rg * 2 - 1 : float2(0);
+            float phase = (flags & 2) ? map.sample(tile, uv * u[3].x).r : 0;
+            float a = fract(t + phase), b = fract(a + 0.5);
+            float2 travel = flow * strength * 0.1;
+            result = mix(source.sample(edge,uv - (b-0.5)*travel),
+                         source.sample(edge,uv - (a-0.5)*travel),1 - abs(a*2-1));
+            weight = saturate(length(flow));
+        } else if (mode == 7) {
+            result = source.sample(tile,uv * u[3].xy + u[0].y * float2(u[1].x, u[2].x));
+        } else if (mode == 8 || mode == 9) {
+            float2 axis = mode == 9 ? (u[5].xy - uv) : v * aspect;
+            float3 scatter = 0;
+            for (int i=0; i<12; i++) {
+                float amount = float(i)/12;
+                float2 p = uv + axis * amount * u[3].x;
+                float4 tex = source.sample(edge,p);
+                float m = (flags & 1) ? mask.sample(edge,p).r : 1;
+                scatter += max(tex.rgb - u[7].x,0.0) * m * (1-amount);
+            }
+            float noise = 0.5 + 0.5*sin(dot(uv,float2(-v.y,v.x))*u[9].x*30+t);
+            float3 glow = scatter * u[6].rgb * strength * mix(1.0,noise,saturate(u[8].x)) / 6.5;
+            result.rgb += glow;
+            result.a = saturate(result.a + max(max(glow.r,glow.g),glow.b));
+            weight = 1;
+        } else if (mode == 12) {
+            result = tapeSample(source,map,uv,extent,u);
+        } else if (mode == 13) {
+            float noise = grain(floor(uv * extent / max(0.01,u[3].x)) + floor(t * 24)) - 0.5;
+            result.rgb += noise * strength * result.a;
+        } else if (mode == 14) {
+            float2 top = mix(u[1].xy,u[2].xy,uv.x), bottom = mix(u[4].xy,u[3].xy,uv.x);
+            result = source.sample(edge,mix(top,bottom,uv.y));
+        } else if (mode == 15 || mode == 16) {
+            float2 local = (uv - 0.5 - u[5].xy) / max(abs(u[6].xy),float2(0.001));
+            float2 sampleAt = float2(dot(local,float2(v.x,-v.y)),dot(local,v.yx)) + 0.5;
+            float4 other = map.sample(edge,sampleAt);
+            if (mode == 15) {
+                float radius = max(0.001,abs(u[1].x));
+                float d = length((uv - u[11].xy)/aspect) / radius;
+                weight *= 1 - smoothstep(0.0,1.0,pow(saturate(d),clamp(u[7].x,0.01,32.0)));
+            }
+            float4 overlay = float4(other.rgb * strength,other.a);
+            result = composite(base, overlay, u[8].x);
+            weight *= saturate(u[3].x);
+        } else if (mode == 17 || mode == 18 || mode == 22) {
+            float2 p = uv * u[3].xy + u[1].xy * u[0].y * 0.1;
+            float value = 0;
+            if (flags & 2) {
+                value = 0.6*map.sample(tile,p).r + 0.4*map.sample(tile,p*1.73 - 0.2*t).r;
+            } else {
+                float amplitude = 0.53;
+                for (int oct=0; oct<4; oct++) {
+                    float2 q = p*4, corner = floor(q), f=smoothstep(0.0,1.0,fract(q));
+                    float a = mix(grain(corner),grain(corner+float2(1,0)),f.x);
+                    float b = mix(grain(corner+float2(0,1)),grain(corner+1),f.x);
+                    value += amplitude*mix(a,b,f.y);
+                    p = p * 2.17 + 0.13*t;
+                    amplitude *= 0.5;
+                }
+            }
+            if (mode == 18) value *= (1.0-uv.y) + u[8].x*sin(uv.x*12+t);
+            if (mode == 22) value = 1.0 - saturate(7*abs(value-0.5));
+            float fade = max(0.001,u[9].x);
+            // The cloud field controls both its shade and its coverage.
+            // Threshold and softness operate on squared noise intensity.
+            float field = saturate(value) * saturate(value);
+            float edgeStart = u[6].x;
+            float width = mode == 17 ? fade : max(0.001,u[7].x);
+            float amount = smoothstep(edgeStart,edgeStart+width,field);
+            if (mode == 22) amount = smoothstep(edgeStart-fade*0.5,edgeStart+fade*0.5,value);
+            float3 light = mix(u[4].rgb,u[5].rgb,mode == 17 ? saturate(value) : amount);
+            if (mode == 17 && u[11].x != 0) light *= field;
+            result = composite(base, float4(light,1), u[10].x);
+            float opacity = amount*saturate(strength);
+            if (mode == 17 && u[11].y != 0) result = mix(base,result,opacity) * opacity;
+            else weight *= opacity;
+        } else if (mode == 19) {
+            float2 normal = float2(sin(u[1].x),cos(u[1].x));
+            float2 reflected = uv - 2.0 * normal * (dot(uv-0.5,normal)-u[3].x);
+            result = source.sample(edge,reflected);
+            weight *= saturate(strength);
+        }
+        if (mode == 23) {
+            float2 ratio = float2(max(0.001,abs(u[6].x)) * aspect.x, 1);
+            float2 p = (uv-u[5].xy)/ratio;
+            float radius = abs(u[3].x), feather = max(abs(u[7].x),0.0001);
+            float angle = -6.2831853*(t + u[2].x) - u[4].x;
+            float2 q = float2(p.x*cos(angle)-p.y*sin(angle),p.x*sin(angle)+p.y*cos(angle));
+            weight *= 1-smoothstep(max(0.0,radius-feather),radius+feather,length(p));
+            result = source.sample(edge,u[5].xy + ratio*q);
+        }
+        if (mode == 25) {
+            // Invert the authored bilinear quadrilateral with a bounded
+            // Newton solve. Degenerate or outside points have zero coverage.
+            float2 corner = u[3].xy, x = u[4].xy-corner, y = u[6].xy-corner;
+            float2 crossTerm = u[5].xy - x - y - corner;
+            float2 q = float2(0.5);
+            bool valid = true;
+            for (int j=0; j<5; ++j) {
+                float2 residual = corner + q.x*x + q.y*y + q.x*q.y*crossTerm - uv;
+                float2 dx = x + q.y*crossTerm, dy = y + q.x*crossTerm;
+                float det = dx.x*dy.y - dx.y*dy.x;
+                if (abs(det)<0.000001) { valid = false; break; }
+                q -= float2(residual.x*dy.y - residual.y*dy.x, dx.x*residual.y-dx.y*residual.x)/det;
+            }
+            if (valid && all(q >= 0) && all(q <= 1)) {
+                float2 feather = max(abs(u[9].xy),float2(0.0001));
+                float2 fade = smoothstep(float2(0),feather,min(q,1-q));
+                float phase = q.x * 80 * u[10].x + t;
+                float bands = 0.5 + 0.25 * (sin(phase) + sin(phase*2.7 + q.y*u[10].y));
+                float alpha = saturate(strength * fade.x * fade.y * (1-q.y) *
+                                       mix(1.0,bands,saturate(u[11].x)));
+                float3 rgb = mix(u[7].xyz,u[8].xyz,q.y);
+                result = float4(rgb * alpha,alpha) + base*(1-alpha);
+            }
+        }
+        if (mode == 24) {
+            float2 p = uv-u[3].xy;
+            float amount = pow(saturate(length(p)*2),clamp(u[1].x,0.001,16.0));
+            float2 offset = p * amount * strength * 0.025;
+            result.r = source.sample(edge,uv+offset).r;
+            result.b = source.sample(edge,uv-offset).b;
+        }
+        if (isWarp(mode)) {
+            result = source.sample(edge,warpUV(uv, extent, u, mask, map, direction));
+            weight = 1;
+        } else if (mode == 6 || mode == 20 || mode == 26) {
+            result = pointColor(uv, extent, base, u, mask, map);
+            weight = 1;
+        }
+        float4 pixel = mix(base,result,saturate(weight));
+        dest.write(all(isfinite(pixel)) ? clamp(pixel,0.0,64.0) : base, xy);
+    }
+    """
+}

@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: MIT
+import XCTest
+@testable import KeiraSceneProvider
+
+final class ProviderControlTests: XCTestCase {
+    func testDisplayIntervalsPreserveLowFrameRatesAndBoundWakeGaps() {
+        XCTAssertEqual(SceneFrameClock.elapsed(previous: 92, sample: 92.1), 0.1, accuracy: 1e-9)
+        XCTAssertEqual(SceneFrameClock.elapsed(previous: 92, sample: 92), 0)
+        XCTAssertEqual(SceneFrameClock.elapsed(previous: 92, sample: 0), 0)
+        XCTAssertEqual(SceneFrameClock.elapsed(previous: 92, sample: 105), 0.25)
+    }
+
+    private func environment(_ root: URL) -> [String: String] {
+        ["SCENE_GUI_PROJECT": root.path + "/project.json", "KEIRA_SCENE_PROVIDER": "1",
+         "KEIRA_SCENE_PROTOCOL_VERSION": "1", "KEIRA_SCENE_STATUS_TOKEN": UUID().uuidString,
+         "KEIRA_SCENE_STATUS_FILE": root.path + "/status-\(UUID().uuidString).json",
+         "KEIRA_SCENE_FALLBACK_SNAPSHOT_PATH": root.path + "/.scene-first-frame-\(UUID().uuidString).png"]
+    }
+
+    func testConsentAndSafeSwitchBoundaries() throws {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+        let env = environment(root)
+        let initial = try Launch(env)
+        let channel = try HostChannel(env)
+        XCTAssertFalse(initial.scripts)
+        XCTAssertFalse(initial.audioResponse)
+        XCTAssertTrue(initial.muted)
+        let request = UUID().uuidString
+        let url = root.appendingPathComponent(".scene-first-frame-\(UUID().uuidString).png")
+        func change(_ path: String, _ dest: String, _ token: String) throws -> Launch {
+            try ProjectChange(projectManifestPath: path, requestToken: token,
+                              properties: ["color":"1 0 0"], muted: false, outputScalingMode: 2,
+                              presentation: nil, nativeWallpaperSession: nil, fallbackSnapshotPath: dest)
+                .validate(current: initial, channel: channel).0
+        }
+        XCTAssertThrowsError(try change("/tmp/../project.json", url.path, request))
+        XCTAssertThrowsError(try change("/tmp/project.json", "/tmp/" + url.lastPathComponent, request))
+        XCTAssertThrowsError(try change("/tmp/project.json", channel.poster!.path, request))
+        XCTAssertThrowsError(try change("/tmp/project.json", url.path, "bad"))
+        let new = try change("/tmp/project.json", url.path, request)
+        XCTAssertEqual(new.properties["color"], "1 0 0")
+        XCTAssertFalse(new.scripts)
+        XCTAssertFalse(new.audioResponse)
+        XCTAssertFalse(new.muted)
+        XCTAssertTrue(initial.muted)
+        XCTAssertThrowsError(try PropertyUpdate.validate(["bad\0name": "value"]))
+    }
+
+    func testRenderBudgetHasHysteresisAndRespectsFixedScale() throws {
+        var env = ["SCENE_GUI_PROJECT": "/tmp/project.json", "KEIRA_SCENE_DYNAMIC_RESOLUTION": "1"]
+        var budget = try RenderBudget(config: Launch(env))
+        for _ in 0..<7 { budget.observe(0.1) }
+        XCTAssertEqual(budget.scale, 1)
+        budget.observe(0.1)
+        XCTAssertEqual(budget.scale, 0.875)
+        for _ in 0..<89 { budget.observe(0.002) }
+        XCTAssertEqual(budget.scale, 0.875)
+        budget.observe(0.002)
+        XCTAssertEqual(budget.scale, 1)
+        for _ in 0..<120 { budget.observe(1) }
+        XCTAssertEqual(budget.scale, 0.5)
+        env["KEIRA_SCENE_METALFX"] = "1"
+        env["KEIRA_SCENE_METALFX_SCALE"] = "0.67"
+        var fixed = try RenderBudget(config: Launch(env))
+        for _ in 0..<128 { fixed.observe(1) }
+        XCTAssertEqual(fixed.scale, 0.67)
+    }
+
+    func testNativeSessionIsBoundToExactRequestAndDisplay() throws {
+        let fileManager = FileManager.default
+        let root = fileManager.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        let entry = UUID().uuidString
+        let display = UUID()
+        let token = UUID().uuidString + UUID().uuidString
+        let dir = root.appendingPathComponent(entry, isDirectory: true)
+        try fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fileManager.removeItem(at: root) }
+        let request = dir.appendingPathComponent("scene-request-\(display.uuidString).json")
+        let output = dir.appendingPathComponent("scene-session-\(display.uuidString).json")
+        func session() throws -> NativeSession {
+            try NativeSession(entry: entry, path: output.path, token: token, display: display, root: root)
+        }
+        func issue(_ nonce: String) throws {
+            try JSONSerialization.data(withJSONObject: ["schemaVersion":1, "sessionToken":nonce])
+                .write(to: request, options: .atomic)
+        }
+        XCTAssertThrowsError(try session())
+        try issue(token)
+        let valid = try session()
+        XCTAssertThrowsError(try NativeSession(entry: entry, path: output.path, token: token, display: nil, root: root))
+        try issue("replaced")
+        XCTAssertThrowsError(try valid.publish(surfaceID: 1))
+        XCTAssertFalse(fileManager.fileExists(atPath: output.path))
+        try issue(token)
+        XCTAssertThrowsError(try valid.publish(surfaceID: 0))
+        try valid.publish(surfaceID: 42)
+        XCTAssertThrowsError(try valid.publish(surfaceID: 43))
+        let result = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: output)) as? [String: Any])
+        XCTAssertEqual(result["sessionToken"] as? String, token)
+        XCTAssertEqual(result["surfaceID"] as? UInt32, 42)
+        XCTAssertEqual(result["providerPID"] as? Int32, getpid())
+        try JSONSerialization.data(withJSONObject: ["schemaVersion": 1, "providerPID": Int32.max,
+                                                      "sessionToken": "another-session"])
+            .write(to: output, options: .atomic)
+        XCTAssertThrowsError(try valid.publish(surfaceID: 44))
+        try JSONSerialization.data(withJSONObject: ["schemaVersion": 1, "providerPID": Int32.max,
+                                                      "sessionToken": token])
+            .write(to: output, options: .atomic)
+        try valid.publish(surfaceID: 45)
+        try fileManager.removeItem(at: output)
+        try fileManager.createSymbolicLink(at: output, withDestinationURL: request)
+        XCTAssertThrowsError(try valid.publish(surfaceID: 44))
+        try fileManager.removeItem(at: request)
+        try fileManager.createSymbolicLink(at: request, withDestinationURL: output)
+        XCTAssertThrowsError(try session())
+    }
+}

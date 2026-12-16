@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: MIT
+import Foundation
+
+/// Decode exact types. JSON booleans and numbers must never substitute for
+/// each other in consent, mute, scaling or framing fields.
+struct Envelope: Decodable {
+    let command: String
+    let requestToken: String?
+}
+
+struct PropertyUpdate: Decodable {
+    let properties: [String: String]
+    static func validate(_ properties: [String: String]) throws {
+        guard properties.count <= 512, properties.allSatisfy({
+            !$0.key.isEmpty && $0.key.utf8.count <= 256 && $0.value.utf8.count <= 16384
+                && !$0.key.utf8.contains(0) && !$0.value.utf8.contains(0)
+        }) else { throw ProviderError.configuration("properties") }
+    }
+}
+
+struct PointerUpdate: Decodable {
+    let x: Double
+    let y: Double
+}
+
+struct MuteUpdate: Decodable { let muted: Bool }
+struct SpectrumUpdate: Decodable { let bins: Data }
+
+struct LivePresentation: Decodable {
+    let outputScalingMode: Int
+    let freeFraming: Bool
+    let horizontalPosition, verticalPosition, zoom: Double
+    let flippedHorizontally: Bool
+    let imageFilter, tintHex: String
+    let imageFilterStrength: Double?
+    let tintStrength, brightness, contrast, saturation, hueShift, audioVolume, playbackRate: Double
+
+    func applying(to base: Launch) throws -> Launch {
+        let strength = imageFilterStrength ?? 1
+        guard (0...2).contains(outputScalingMode), (-1...1).contains(horizontalPosition),
+              (-1...1).contains(verticalPosition), (0.1...4).contains(zoom), (0...1).contains(strength),
+              (0...1).contains(tintStrength), (-1...1).contains(brightness), (0...2).contains(contrast),
+              (0...2).contains(saturation), (-180...180).contains(hueShift), (0...1).contains(audioVolume),
+              (0.25...2).contains(playbackRate), imageFilter.utf8.count <= 128,
+              tintHex.utf8.count == 7, tintHex.first == "#", tintHex.dropFirst().allSatisfy(\.isHexDigit),
+              let tint = UInt32(tintHex.dropFirst(), radix: 16) else {
+            throw ProviderError.configuration("presentation")
+        }
+        var next = base
+        next.scaling = outputScalingMode
+        next.pan = freeFraming ? CGPoint(x: horizontalPosition, y: verticalPosition) : .zero
+        next.zoom = freeFraming ? zoom : 1
+        next.flip = flippedHorizontally
+        next.filter = imageFilter
+        next.filterStrength = strength
+        next.tint = tint
+        next.tintStrength = tintStrength
+        next.hue = hueShift
+        next.adjustments = (brightness, saturation, contrast)
+        next.volume = audioVolume
+        next.rate = playbackRate
+        return next
+    }
+}
+
+struct ProjectChange: Decodable {
+    struct Session: Decodable {
+        let entryID, path, token: String
+    }
+    let projectManifestPath: String
+    let requestToken: String
+    let properties: [String: String]
+    let muted: Bool
+    let outputScalingMode: Int
+    let presentation: LivePresentation?
+    let nativeWallpaperSession: Session?
+    let fallbackSnapshotPath: String?
+
+    func validate(current: Launch, channel: HostChannel) throws -> (Launch, URL?) {
+        guard !current.prepare, UUID(uuidString: requestToken) != nil, (0...2).contains(outputScalingMode),
+              projectManifestPath.hasPrefix("/"), projectManifestPath.utf8.count <= 4096,
+              !projectManifestPath.utf8.contains(0), !projectManifestPath.split(separator: "/").contains(".."),
+              projectManifestPath.hasSuffix("/project.json"),
+              (nativeWallpaperSession != nil) == (current.session != nil)
+        else { throw ProviderError.configuration("replacement") }
+        try PropertyUpdate.validate(properties)
+        var next = try presentation?.applying(to: current) ?? current
+        next.project = URL(fileURLWithPath: projectManifestPath)
+        next.properties = properties
+        next.scaling = outputScalingMode
+        next.muted = muted
+        if let session = nativeWallpaperSession {
+            next.session = try NativeSession(entry: session.entryID, path: session.path,
+                                             token: session.token, display: current.display)
+        }
+        let dest = try fallbackSnapshotPath.map { raw -> URL in
+            let url = try HostChannel.output(raw, prefix: ".scene-first-frame-", suffix: ".png")
+            guard let initial = channel.poster, url.deletingLastPathComponent() == initial.deletingLastPathComponent(),
+                  url != initial else { throw ProviderError.output }
+            return url
+        }
+        return (next, dest)
+    }
+}

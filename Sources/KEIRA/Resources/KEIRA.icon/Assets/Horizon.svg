@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+<defs><linearGradient id="beam" gradientUnits="userSpaceOnUse" x1="362" y1="526" x2="671" y2="799"><stop offset="0.000" stop-color="#4088FF"/><stop offset="0.333" stop-color="#8754FF"/><stop offset="0.667" stop-color="#EA58E5"/><stop offset="1.000" stop-color="#FF847D"/></linearGradient></defs>
+<path fill="url(#beam)" d="M306 575L436 492 731 801 565 801 371 599 365 763 309 803 279 779Z"/>
+<path fill="#FFC9FB" opacity="0.32" d="M306 575L436 492 731 801 563 706 399 558Z"/>
+<path fill="#742CCA" opacity="0.7" d="M371 599L565 801 628 801Z"/>
+</svg>

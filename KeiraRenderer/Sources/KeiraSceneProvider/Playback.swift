@@ -1,0 +1,424 @@
+// SPDX-License-Identifier: MIT
+import AppKit
+import CoreImage
+import IOSurface
+import Metal
+import QuartzCore
+import KeiraFilters
+import SceneDrawing
+import SceneInput
+
+/// A single synchronous GPU submission per tick bounds the number of live
+/// frames. The UI host, library and network services run in other processes.
+@MainActor
+final class Playback {
+    private var frames: SceneFrames
+    private var config: Launch { frames.config }
+    private let channel: HostChannel
+    private var budget: RenderBudget
+    private var switchTask: Task<Void, Never>?
+    private var spectrum: [Float] = []
+    private var parentMonitor: DispatchSourceProcess?
+    private static let encoders = DispatchSemaphore(value: 2)
+    // Match the authored SDR framebuffer's encoded interpolation and alpha
+    // blending. Mesh lighting and HDR tone mapping need linear radiance.
+    private struct Contexts: Sendable {
+        private let linear: CIContext
+        private let encoded: CIContext
+
+        init(queue: MTLCommandQueue) {
+            linear = CIContext(mtlCommandQueue: queue, options: [.cacheIntermediates: false])
+            encoded = CIContext(mtlCommandQueue: queue, options: [
+                .cacheIntermediates: false, .workingColorSpace: CGColorSpace(name: CGColorSpace.extendedSRGB)!
+            ])
+        }
+
+        func context(for graph: SceneFrames) -> CIContext {
+            graph.composition.requiresLinearColor ? linear : encoded
+        }
+    }
+
+    private let contexts: Contexts
+    private var gpu: CIContext { contexts.context(for: frames) }
+    private let queue: MTLCommandQueue
+    private let color = CGColorSpace(name: CGColorSpace.sRGB)!
+    private let bounds: CGRect
+    private let screenRect: CGRect
+    private let layer: CAMetalLayer?
+    private let window: NSWindow?
+    private var surface: IOSurfaceRef?
+    private var clock = 0.0
+    private var previous: Double?
+    private var timer: Timer?
+    private var displayLink: CADisplayLink?
+    private var targetScreen: NSScreen?
+    private var observers: [DispatchSourceSignal] = []
+    private var pipe: DispatchSourceRead?
+    private var commands = CommandFramer()
+    private var pointer: CGPoint?
+    private var paused = false
+    private var needsFrame = false
+
+    init(config: Launch, channel: HostChannel) throws {
+        self.channel = channel
+        frames = try SceneFrames(config: config)
+        budget = RenderBudget(config: config)
+        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else {
+            throw ProviderError.frame
+        }
+        self.queue = queue
+        contexts = Contexts(queue: queue)
+        if let size = config.size {
+            screenRect = .zero
+            bounds = CGRect(origin: .zero, size: size)
+            window = nil
+            layer = nil
+            surface = config.preview ? try Self.makeSurface(size) : nil
+        } else {
+            guard let screen = Self.display(config.display) else { throw ProviderError.display }
+            targetScreen = screen
+            let frame = config.spans ? NSScreen.screens.reduce(screen.frame) { $0.union($1.frame) } : screen.frame
+            screenRect = frame
+            let scale = screen.backingScaleFactor
+            bounds = CGRect(x: 0, y: 0, width: round(frame.width * scale), height: round(frame.height * scale))
+            guard bounds.width * bounds.height <= 33_554_432 else { throw ProviderError.display }
+            surface = config.session != nil ? try Self.makeSurface(bounds.size) : nil
+            if config.prepare || config.session != nil {
+                window = nil
+                layer = nil
+            } else {
+                let layer = CAMetalLayer()
+                layer.device = device
+                layer.pixelFormat = .bgra8Unorm
+                layer.framebufferOnly = false
+                layer.contentsScale = scale
+                layer.drawableSize = bounds.size
+                layer.colorspace = color
+                let view = NSView(frame: CGRect(origin: .zero, size: frame.size))
+                view.layer = layer
+                view.wantsLayer = true
+                let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+                window.setFrame(frame, display: false)
+                window.contentView = view
+                window.backgroundColor = .black
+                window.hasShadow = false
+                window.ignoresMouseEvents = true
+                window.hidesOnDeactivate = false
+                window.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
+                window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) - 1)
+                window.isReleasedWhenClosed = false
+                self.window = window
+                self.layer = layer
+            }
+        }
+    }
+
+    private static func display(_ identifier: UUID?) -> NSScreen? {
+        guard let identifier else { return NSScreen.screens.first }
+        return NSScreen.screens.first { screen in
+            guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber,
+                  let id = CGDisplayCreateUUIDFromDisplayID(number.uint32Value)?.takeRetainedValue()
+            else { return false }
+            return CFUUIDCreateString(nil, id) as String == identifier.uuidString
+        }
+    }
+
+    private static func makeSurface(_ size: CGSize) throws -> IOSurfaceRef {
+        let attrs: [CFString: Any] = [
+            kIOSurfaceWidth: Int(size.width), kIOSurfaceHeight: Int(size.height),
+            kIOSurfaceBytesPerElement: 4, kIOSurfacePixelFormat: kCVPixelFormatType_32BGRA,
+            kIOSurfaceIsGlobal: true
+        ]
+        guard let value = IOSurfaceCreate(attrs as CFDictionary) else { throw ProviderError.frame }
+        return value
+    }
+
+    private var canPlay: Bool { !config.prepare && config.size == nil }
+    private var wantsSpectrum: Bool {
+        canPlay && config.audioResponse && frames.composition.usesSpectrum
+    }
+
+    private func syncSound() {
+        guard canPlay else { return }
+        frames.composition.soundtrack.setPlayback(paused: paused, muted: config.muted,
+                                                   volume: config.volume, rate: config.rate)
+    }
+
+    func start() throws {
+        let first = try image()
+        let snapshot = try channel.poster.map { _ in try FrozenFrame(first, gpu: gpu, bounds: bounds) }
+        if !config.asyncSnapshot, let url = channel.poster { try snapshot?.save(to: url) }
+        try present(first)
+        if let session = config.session, let surface { try session.publish(surfaceID: IOSurfaceGetID(surface)) }
+        watchSignals()
+        readCommands()
+        window?.orderFrontRegardless()
+        try ready()
+        if config.asyncSnapshot, let url = channel.poster, let snapshot { Self.enqueue(snapshot, to: url) }
+        syncSound()
+        updateClock()
+        if let duration = config.duration {
+            DispatchQueue.main.asyncAfter(deadline: .now() + duration) { [weak self] in self?.finish() }
+        }
+    }
+
+    private func ready(request: String? = nil) throws {
+        let id = config.preview ? surface.map { IOSurfaceGetID($0) } : nil
+        try channel.respond(surface: id, request: request, wantsSpectrum: wantsSpectrum)
+    }
+
+    private static func enqueue(_ frame: FrozenFrame, to url: URL) {
+        let gate = encoders
+        // Backpressure bounds the number of full-resolution images retained by
+        // asynchronous PNG work even if commands arrive faster than the disk.
+        guard gate.wait(timeout: .now()) == .success else {
+            try? frame.save(to: url)
+            return
+        }
+        DispatchQueue.global(qos: .utility).async {
+            defer { gate.signal() }
+            try? frame.save(to: url)
+        }
+    }
+
+    // Still images stay resident without scheduling redraws. Property changes
+    // can add or remove animated layers, so re-evaluate after every graph edit.
+    private func updateClock() {
+        let animate = (layer != nil || surface != nil) && !paused && !frames.composition.isStatic
+        guard animate else {
+            displayLink?.invalidate()
+            displayLink = nil
+            timer?.invalidate()
+            timer = nil
+            previous = nil
+            return
+        }
+        guard timer == nil, displayLink == nil else { return }
+        previous = CACurrentMediaTime()
+        if let screen = targetScreen {
+            let link = screen.displayLink(target: self, selector: #selector(refresh(_:)))
+            let fps = Float(min(config.fps, max(1, screen.maximumFramesPerSecond)))
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: min(10, fps), maximum: fps, preferred: fps)
+            displayLink = link
+            link.add(to: .main, forMode: .common)
+            return
+        }
+        // Offscreen exports have no corresponding NSScreen.
+
+        let timer = Timer(timeInterval: 1 / Double(config.fps), repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tick() }
+        }
+        self.timer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    @objc private func refresh(_ link: CADisplayLink) {
+        guard link === displayLink else { return }
+        tick(presentationTime: link.targetTimestamp)
+    }
+
+    private func image() throws -> CIImage {
+        if config.interaction {
+            let mouse = NSEvent.mouseLocation
+            pointer = CGPoint(x: (mouse.x - screenRect.minX) / screenRect.width,
+                              y: (screenRect.maxY - mouse.y) / screenRect.height)
+        }
+        return try frames.image(at: clock, bounds: bounds, scale: budget.scale, pointer: pointer, spectrum: spectrum)
+    }
+
+    private func present(_ image: CIImage, on target: IOSurfaceRef? = nil) throws {
+        if let surface = target ?? surface {
+            gpu.render(image, to: surface, bounds: bounds, colorSpace: color)
+        } else if let layer {
+            guard let drawable = layer.nextDrawable(), let buffer = queue.makeCommandBuffer() else {
+                throw ProviderError.frame
+            }
+            gpu.render(image, to: drawable.texture, commandBuffer: buffer, bounds: bounds, colorSpace: color)
+            buffer.present(drawable)
+            buffer.commit()
+            buffer.waitUntilCompleted()
+            guard buffer.status == .completed else { throw ProviderError.frame }
+        }
+    }
+
+    private func tick(presentationTime: Double? = nil) {
+        guard !paused || needsFrame else { return }
+        let now = CACurrentMediaTime()
+        // A busy main queue changes callback latency without changing the
+        // presentation interval. Measure GPU work separately on the host.
+        let sample = presentationTime ?? now
+        if !paused, let previous {
+            clock += SceneFrameClock.elapsed(previous: previous, sample: sample) * config.rate
+        }
+        previous = sample
+        do {
+            try autoreleasepool { try present(image()) }
+            budget.observe(CACurrentMediaTime() - now)
+            needsFrame = false
+        } catch { finish() }
+    }
+
+    private func watchSignals() {
+        let parent = getppid()
+        if parent > 1 {
+            let monitor = DispatchSource.makeProcessSource(identifier: parent, eventMask: .exit, queue: .main)
+            monitor.setEventHandler { [weak self] in self?.finish() }
+            monitor.resume()
+            parentMonitor = monitor
+        }
+        for number in [SIGUSR1, SIGUSR2, SIGTERM] {
+            signal(number, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
+            source.setEventHandler { [weak self] in
+                guard let self else { return }
+                if number == SIGTERM { self.finish(); return }
+                self.paused = number == SIGUSR1
+                self.previous = nil
+                self.syncSound()
+                self.updateClock()
+            }
+            source.resume()
+            observers.append(source)
+        }
+    }
+
+    private func readCommands() {
+        let source = DispatchSource.makeReadSource(fileDescriptor: STDIN_FILENO, queue: .main)
+        source.setEventHandler { [weak self] in
+            guard let self else { return }
+            var bytes = [UInt8](repeating: 0, count: 16384)
+            let n = Darwin.read(STDIN_FILENO, &bytes, bytes.count)
+            if n < 0 && (errno == EINTR || errno == EAGAIN) { return }
+            guard n > 0 else { self.finish(); return }
+            var batch: [Data] = []
+            self.commands.accept(Data(bytes.prefix(n))) { line in batch.append(line) }
+            for line in batch { self.command(line) }
+        }
+        pipe = source
+        source.resume()
+    }
+
+    private func command(_ data: Data) {
+        let decoder = JSONDecoder()
+        guard let envelope = try? decoder.decode(Envelope.self, from: data) else { return }
+        do {
+            switch envelope.command {
+            case "set-user-properties-v1":
+                let props = try decoder.decode(PropertyUpdate.self, from: data).properties
+                try PropertyUpdate.validate(props)
+                let old = frames.composition.soundtrack
+                try frames.composition.update(properties: props)
+                frames.composition.soundtrack.adoptPlayback(from: old)
+                syncSound()
+                updateClock()
+            case "preview-pointer-v1":
+                guard config.previewPointer else { return }
+                let point = try decoder.decode(PointerUpdate.self, from: data)
+                guard (0...1).contains(point.x), (0...1).contains(point.y) else { return }
+                pointer = CGPoint(x: point.x, y: point.y)
+            case "set-presentation-v1":
+                let changes = try decoder.decode(LivePresentation.self, from: data)
+                frames.configure(try changes.applying(to: config))
+                syncSound()
+            case "set-muted-v1":
+                frames.mute(try decoder.decode(MuteUpdate.self, from: data).muted)
+                syncSound()
+                return
+            case "set-spectrum-v1":
+                guard wantsSpectrum, !paused, data.count < 512 else { return }
+                let bins = try decoder.decode(SpectrumUpdate.self, from: data).bins
+                guard bins.count == 128 else { return }
+                spectrum = bins.map { Float($0) / 255 }
+                return
+            case "load-project-v1":
+                guard switchTask == nil else { throw ProviderError.configuration("switch already pending") }
+                let change = try decoder.decode(ProjectChange.self, from: data)
+                let (next, url) = try change.validate(current: config, channel: channel)
+                load(next, request: change.requestToken, poster: url)
+                return
+            default: return
+            }
+            needsFrame = true
+            if timer == nil && displayLink == nil { tick() }
+        } catch {
+            if envelope.command == "load-project-v1", let request = envelope.requestToken, UUID(uuidString: request) != nil {
+                try? channel.respond(error: error, request: request)
+            }
+        }
+    }
+
+    private struct Prepared {
+        let graph: SceneFrames
+        let first: FrozenFrame
+    }
+
+    // Decoding, graph construction and first-frame work happen off the AppKit
+    // actor. No object in the new graph is shared with the outgoing one.
+    private nonisolated static func prepare(_ next: Launch, bounds: CGRect, pointer: CGPoint?,
+                                            contexts: Contexts) async throws -> sending Prepared {
+        try Task.checkCancellation()
+        let graph = try SceneFrames(config: next)
+        try Task.checkCancellation()
+        let first = try graph.image(at: 0, bounds: bounds, scale: next.resolution,
+                                    pointer: pointer, spectrum: [])
+        return try Prepared(graph: graph, first: FrozenFrame(first, gpu: contexts.context(for: graph), bounds: bounds))
+    }
+
+    private func load(_ next: Launch, request: String, poster: URL?) {
+        let bounds = bounds, contexts = contexts, point = pointer
+        switchTask = Task { [weak self] in
+            defer { self?.switchTask = nil }
+            do {
+                let prepared = try await Self.prepare(next, bounds: bounds, pointer: point, contexts: contexts)
+                guard let self, !Task.isCancelled else { return }
+                let first = CIImage(cgImage: prepared.first.image)
+                if let poster, !next.asyncSnapshot { try prepared.first.save(to: poster) }
+                if let session = next.session {
+                    let isolated = try Self.makeSurface(bounds.size)
+                    try present(first, on: isolated)
+                    try session.publish(surfaceID: IOSurfaceGetID(isolated))
+                    surface = isolated
+                } else {
+                    try present(first)
+                }
+                // This is the commit point. No failed warm-up can clear the
+                // previous surface, audio, clock or animation state.
+                frames.composition.soundtrack.setPlayback(paused: true, muted: true, volume: 0, rate: 1)
+                frames = prepared.graph
+                clock = 0
+                previous = nil
+                spectrum = []
+                budget = RenderBudget(config: next)
+                syncSound()
+                updateClock()
+                try ready(request: request)
+                if let poster, next.asyncSnapshot { Self.enqueue(prepared.first, to: poster) }
+            } catch {
+                guard !Task.isCancelled else { return }
+                try? self?.channel.respond(error: error, request: request)
+            }
+        }
+    }
+
+    private func finish() {
+        displayLink?.invalidate()
+        timer?.invalidate()
+        switchTask?.cancel()
+        parentMonitor?.cancel()
+        frames.composition.soundtrack.setPlayback(paused: true, muted: true, volume: 0, rate: 1)
+        pipe?.cancel()
+        observers.forEach { $0.cancel() }
+        window?.orderOut(nil)
+        if config.size != nil {
+            CFRunLoopStop(CFRunLoopGetMain())
+        } else {
+            NSApp.terminate(nil)
+        }
+    }
+}
+
+enum SceneFrameClock {
+    static func elapsed(previous: Double, sample: Double) -> Double {
+        max(0, min(sample - previous, 0.25))
+    }
+}

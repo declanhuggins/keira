@@ -1,0 +1,907 @@
+// SPDX-License-Identifier: MIT
+
+import CoreImage
+import SceneInput
+import simd
+
+/// A playback session owns one composition. Call its methods serially on the render queue.
+/// The returned image is a lazy graph. The caller owns the CIContext and display surface.
+public final class SceneComposition {
+    private let resources: SceneResources
+    private let scene: Object
+    private let optionSource: Data?
+    private let sceneScriptEnabled: Bool
+    private var disabledSceneScripts: Int
+    public var disabledScriptCount: Int { disabledSceneScripts + resources.disabledMaterialScripts }
+    private let quality: SceneQuality
+    private var graph: Graph
+    private var pointerHistory: (seconds: Double, offset: CGPoint)?
+    private var staticFrame: CIImage?
+    private var staticStretch = false
+
+    /// Logical scene dimensions before display fitting or camera movement.
+    public var canvasSize: CGSize { graph.projection }
+    public var requiresLinearColor: Bool { graph.meshPass != nil || graph.bloom.hdr }
+
+    /// When true, a host can suspend its frame timer after drawing. Invalidate on
+    /// resize or property changes and check this flag again after each update.
+    public var isStatic: Bool { graph.isStatic }
+    public var usesSpectrum: Bool { graph.bindings.usesSpectrum || graph.reactiveEffects }
+    public var soundtrack: SceneSoundtrack { graph.soundtrack }
+
+    public init(archive: SceneArchive, properties: [String: String] = [:], sceneScriptEnabled: Bool = false,
+                postProcessing: Bool = true, shadows: Bool = true, reflections: Bool = true,
+                volumetrics: Bool = true, useSavedScriptValues: Bool = false,
+                instancedParticles: Bool = false) throws {
+        quality = SceneQuality(postProcessing: postProcessing, shadows: shadows,
+                               reflections: reflections, volumetrics: volumetrics, instancedParticles: instancedParticles)
+        self.sceneScriptEnabled = sceneScriptEnabled
+        resources = SceneResources(archive, useSavedMaterials: useSavedScriptValues && !sceneScriptEnabled)
+        var skipped = 0
+        let fallback: (() -> Void)? = useSavedScriptValues ? { skipped += 1 } : nil
+        let values = archive.propertyDefaults.merging(properties) { _, chosen in chosen }
+        let bindings = try Bindings(values, scalarControls: archive.scalarControls, sceneScriptEnabled: sceneScriptEnabled)
+        let data = try archive.sceneData()
+        var hasOptions = false
+        scene = try document(data, limit: 8_388_608, sceneScriptEnabled: sceneScriptEnabled,
+                             selecting: bindings, onSelection: { hasOptions = true }, onDisabledScript: fallback)
+        optionSource = hasOptions ? data : nil
+        disabledSceneScripts = skipped
+        graph = try Graph(scene, resources: resources, quality: quality, bindings: bindings)
+    }
+
+    /// Replaces all property overrides together. Keep the old graph if validation fails.
+    public func update(properties: [String: String]) throws {
+        let values = resources.archive.propertyDefaults.merging(properties) { _, chosen in chosen }
+        let bindings = try Bindings(values, scalarControls: resources.archive.scalarControls,
+                                    sceneScriptEnabled: sceneScriptEnabled, previous: graph.bindings)
+        var skipped = 0
+        let selected = try optionSource.map {
+            try document($0, limit: 8_388_608, selecting: bindings, onDisabledScript: { skipped += 1 })
+        } ?? scene
+        graph = try resources.withStagedCaches {
+            try Graph(selected, resources: resources, quality: quality, bindings: bindings)
+        }
+        if optionSource != nil { disabledSceneScripts = skipped }
+        pointerHistory = nil
+        staticFrame = nil
+    }
+
+    /// Aspect-fills the output with the center of the scene. Time is in seconds.
+    /// Pointer coordinates are normalized, relative to the upper left.
+    public func frame(at time: Double, size: CGSize, pointer: CGPoint?, spectrum: [Float] = [],
+                      screenSize: CGSize? = nil, stretch: Bool = false) throws -> CIImage {
+        guard time.isFinite, time >= 0, time < 1e12,
+              (1...16_384).contains(size.width), (1...16_384).contains(size.height),
+              size.width * size.height <= 33_554_432 else {
+            throw SceneDrawingError.invalid("time or output size")
+        }
+        let target = pointer ?? CGPoint(x: 0.5, y: 0.5)
+        guard target.x.isFinite, target.y.isFinite else { throw SceneDrawingError.invalid("pointer") }
+        if let staticFrame, staticFrame.extent.size == size, staticStretch == stretch { return staticFrame }
+        try graph.bindings.beginFrame(time: time, canvas: graph.projection, size: screenSize ?? size, pointer: pointer,
+                                      spectrum: spectrum)
+        var offset = CGPoint(x: 0.5 - min(1, max(0, target.x)), y: min(1, max(0, target.y)) - 0.5)
+        if let previous = pointerHistory, previous.seconds <= time, graph.delay > 0 {
+            let fade = exp((previous.seconds - time) / graph.delay)
+            offset.x += fade * (previous.offset.x - offset.x)
+            offset.y += fade * (previous.offset.y - offset.y)
+        }
+        let cursor = pointer.map {
+            CGPoint(x: Double($0.x).clamped(to: 0...1) * size.width, y: (1 - Double($0.y).clamped(to: 0...1)) * size.height)
+        }
+        let output = try graph.frame(time: time, size: size, offset: offset, stretch: stretch,
+                                     spectrum: spectrum, cursor: cursor)
+        staticStretch = stretch
+        if graph.isStatic { staticFrame = output }
+        pointerHistory = (time, offset)
+        return output
+    }
+}
+
+struct SceneQuality {
+    let postProcessing: Bool
+    let shadows: Bool
+    let reflections: Bool
+    let volumetrics: Bool
+    let instancedParticles: Bool
+}
+
+private struct Graph {
+    let quality: SceneQuality
+    let bindings: Bindings
+    let soundtrack: SceneSoundtrack
+    let meshPass: MeshPass?
+    let spritePass: SpritePass?
+    let wind: ParticleWind
+    let ambient: Track
+    let fov: Double
+    let worldCamera: SceneWorldCamera?
+    let layers: [Layer]
+    let surfaces: [(index: Int, material: Material)]
+    let projection: CGSize
+    let clear: Track
+    let parallax: Double
+    let delay: Double
+    let shake: Track
+    let frequency: Track
+    let bloom: SceneBloom
+    let isStatic: Bool
+    let reactiveEffects: Bool
+    let sharedLayers: [Int: Int]
+    let inputOrder: [Int]
+    let checkpoint: (index: Int, renderer: SurfaceRenderer)?
+
+    init(_ scene: Object, resources: SceneResources, quality: SceneQuality, bindings: Bindings) throws {
+        let combinations = FragmentCombinations()
+        resources.fragmentCombinations = combinations
+        defer { resources.fragmentCombinations = nil }
+        self.quality = quality
+        self.bindings = bindings
+        let general = scene["general"] as? Object ?? [:]
+        try scene.rejectActive(["timeline", "globaltimeline", "effects", "animationlayers"])
+        try general.rejectActive(["fogdistance", "fogheight"])
+        wind = try ParticleWind(general, bindings: bindings)
+        let camera = general["orthogonalprojection"] as? Object ?? general["orthographicprojection"] as? Object
+        let perspective = try bindings.scalar(general, "perspective") != 0
+        fov = try bindings.scalar(general, perspective ? "fov" : "perspectiveoverridefov", 60).clamped(to: 5...170)
+        if try bindings.scalar(general, "clearenabled", 1) == 0 {
+            throw SceneDrawingError.unsupported("frame feedback")
+        }
+        let objects = try scene.objects("objects", limit: 128)
+        soundtrack = try SceneSoundtrack(archive: resources.archive, objects: objects, bindings: bindings)
+        var ids: [Int: Int] = [:]
+        for (index, object) in objects.enumerated() {
+            if let raw = object["id"] {
+                guard let id = try Int(exactly: number(raw, field: "id", default: -1)), id >= 0,
+                      ids.updateValue(index, forKey: id) == nil else {
+                    throw SceneDrawingError.invalid("layer identifier")
+                }
+            }
+        }
+        var layers: [Layer] = []
+        var surfaces: [(index: Int, material: Material)] = []
+        var textBytes = 0
+        var pathPoints = 0
+        var movingPathPoints = 0
+        var particleCount = 0
+        var vertexCount = 0
+        var puppetBudget = 64 * 1024 * 1024
+        var lightCount = 0
+        let authoredCamera = scene["camera"] as? Object
+        let exported = authoredCamera?["eye"] != nil && authoredCamera?["up"] != nil
+        for object in objects {
+            var layer = try Layer(object, ids: ids, resources: resources, bindings: bindings,
+                                  perspective: perspective, exported: exported, puppetBudget: &puppetBudget)
+            // A single, unlit image at Z=0 has perspective divisor one.
+            // Keep it in the ordinary image color space, including bloom.
+            if objects.count == 1, layer.isFlatPerspectiveImage { layer.mesh = nil }
+            if let path = layer.path {
+                pathPoints += path.count
+                if !path.isStatic { movingPathPoints += path.count }
+                guard pathPoints <= 2048, movingPathPoints <= 512 else {
+                    throw SceneDrawingError.budget("scene path points")
+                }
+            }
+            if layer.light != nil { lightCount += 1 }
+            if let mesh = layer.mesh { vertexCount += mesh.vertices.count }
+            guard vertexCount <= 600_000, lightCount <= 16 else {
+                throw SceneDrawingError.budget("mesh geometry, passes or lights")
+            }
+            if let material = layer.material {
+                surfaces.append((layers.count, material))
+                for other in layer.additionalMaterials { surfaces.append((layers.count, other)) }
+            }
+            guard surfaces.count <= 256 else { throw SceneDrawingError.budget("scene surfaces") }
+            particleCount += layer.particles?.capacity ?? 0
+            if !quality.instancedParticles && particleCount > 256 { throw SceneDrawingError.budget("active particles") }
+            if layer.isText, let image = layer.material?.texture.first {
+                textBytes += Int(image.extent.width * image.extent.height) * 4
+                guard textBytes <= 64 * 1024 * 1024 else { throw SceneDrawingError.budget("text memory") }
+            }
+            layers.append(layer)
+        }
+        var runs = 0
+        var inRun = false
+        var drawable = Set<Int>()
+        for (index, layer) in layers.enumerated() {
+            var parent = layer.parent
+            var hidden = layer.alwaysHidden
+            if let name = layer.attachment, parent.flatMap({ layers[$0].puppet })?.hasAttachment(name) != true {
+                throw SceneDrawingError.invalid("puppet attachment parent")
+            }
+            if layer.follower.requiresPath, parent.flatMap({ layers[$0].path }) == nil {
+                throw SceneDrawingError.invalid("path parent")
+            }
+            for _ in 0..<32 {
+                guard let index = parent else { break }
+                hidden = hidden || layers[index].alwaysHidden
+                parent = layers[index].parent
+            }
+            guard parent == nil else { throw SceneDrawingError.invalid("parent cycle or depth") }
+            // Inactive variants consume geometry memory but never start or
+            // split a depth pass. Parent visibility applies to all children.
+            if !hidden, layer.material != nil {
+                drawable.insert(index)
+                if layer.mesh != nil, !inRun { runs += 1 }
+                inRun = layer.mesh != nil
+            }
+        }
+        guard let first = layers.first(where: { $0.material != nil }) else { throw SceneDrawingError.empty }
+        // Offscreen inputs have their own dependency order. They may come
+        // from hidden layers, and must not change the canvas paint order.
+        var sources = [Int: Int]()
+        var order = [Int]()
+        var active = Set<Int>()
+        func visitInput(_ id: Int) throws {
+            guard let index = ids[id] else { throw SceneDrawingError.invalid("effect dependency") }
+            if sources[index] != nil { return }
+            let layer = layers[index]
+            guard active.count < 32, active.insert(index).inserted,
+                  let material = layer.material, !material.readsCanvas, material.programs.isEmpty,
+                  layer.mesh == nil, layer.particles == nil, layer.additionalMaterials.isEmpty,
+                  layer.effects.allSatisfy(\.independentOfCanvas) else {
+                throw SceneDrawingError.invalid("effect dependency")
+            }
+            for reference in layer.effects.compactMap(\.referenceID) { try visitInput(reference) }
+            active.remove(index)
+            sources[index] = id
+            order.append(index)
+        }
+        for layer in layers {
+            for id in layer.effects.compactMap(\.referenceID) { try visitInput(id) }
+        }
+        let activeSurfaces = layers.indices.filter { drawable.contains($0) }
+        if runs > MeshPass.batchLimit {
+            // A plain unlit image between two coplanar batches can use
+            // the same depth attachment. Keep authored order. A different
+            // Z, framebuffer read or shadow still requires the original split.
+            for i in activeSurfaces.indices.dropFirst().dropLast() where runs > MeshPass.batchLimit {
+                let index = activeSurfaces[i]
+                guard layers[index].mesh == nil, layers[index].canJoinPlaneBatch,
+                      sources[index] == nil, layers[activeSurfaces[i - 1]].mesh != nil,
+                      layers[activeSurfaces[i + 1]].mesh != nil else { continue }
+                var start = i - 1, end = i + 1
+                while start > 0, layers[activeSurfaces[start - 1]].mesh != nil { start -= 1 }
+                while end + 1 < activeSurfaces.count, layers[activeSurfaces[end + 1]].mesh != nil { end += 1 }
+                guard activeSurfaces[start...end].allSatisfy({ layers[$0].canJoinPlaneBatch }) else { continue }
+                let layer = layers[index]
+                let plane = try SceneMesh.plane(size: layer.size, anchor: layer.anchor)
+                vertexCount += plane.vertices.count
+                guard vertexCount <= 600_000 else { throw SceneDrawingError.budget("mesh geometry") }
+                layers[index].mesh = plane
+                runs -= 1
+            }
+            guard runs <= MeshPass.batchLimit else { throw SceneDrawingError.budget("mesh passes") }
+        }
+        // Keep the shared inputs live across both pages. Never separate
+        // adjacent mesh draws that rely on one depth buffer, even where an
+        // intervening image may be hidden by a timeline or property.
+        func cost(_ index: Int) -> Int {
+            let layer = layers[index]
+            guard layer.effects.reduce(0, { $0 + $1.passCount }) <= 32 else { return 33 }
+            let filters = LayerEffect.retainedPasses(layer.effects)
+            return filters * (1 + layer.additionalMaterials.count) + (layer.material?.programs.count ?? 0)
+                + layer.additionalMaterials.reduce(0) { $0 + $1.programs.count }
+        }
+        let retained = order.reduce(0) { $0 + cost($1) }
+        var remaining = activeSurfaces.reduce(0) { $0 + (sources[$1] == nil ? cost($1) : 0) }
+        var used = retained
+        var split: Int?
+        var inDepthRun = false
+        let lastMesh = activeSurfaces.last { layers[$0].mesh != nil } ?? -1
+        for index in activeSurfaces {
+            // A dynamic separator might vanish on a later tick. A boundary
+            // before a depth run or at a permanent separator is safe even
+            // when intervening alpha and visibility tracks change.
+            let layer = layers[index]
+            if layer.alwaysSeparatesDepth || index > lastMesh { inDepthRun = false }
+            if retained + remaining <= 32, used <= 32, !inDepthRun { split = index }
+            if layer.mesh != nil { inDepthRun = true }
+            if sources[index] == nil {
+                remaining -= cost(index)
+                used += cost(index)
+            }
+        }
+        if used <= 32 {
+            checkpoint = nil
+        } else if let split {
+            checkpoint = (split, try resources.surfaceRenderer())
+        } else {
+            throw SceneDrawingError.budget("layer effects")
+        }
+        sharedLayers = sources
+        inputOrder = order
+        self.layers = layers
+        self.surfaces = surfaces
+        reactiveEffects = layers.contains { $0.effects.contains(where: \.usesSpectrum) || $0.particles?.usesSpectrum == true }
+        if wind.acceleration != .zero && !layers.contains(where: { $0.particles?.hasMovement == true }) {
+            throw SceneDrawingError.unsupported("wind without moving particles")
+        }
+        let batch = particleCount > 256 || layers.contains { $0.particles != nil && $0.material?.distortion != 0 }
+        spritePass = try batch ? SpritePass() : nil
+        meshPass = try vertexCount > 0 ? MeshPass(meshes: layers.map(\.mesh)) : nil
+        ambient = try bindings.track(general, "ambientcolor", Vector(repeating: lightCount == 0 ? 1 : 0.05), count: 3)
+        // A 2D export can also contain editor camera data. Enter world
+        // space only for a root-level model stack with no orthographic canvas.
+        if let authoredCamera, exported, authoredCamera["center"] != nil,
+           general["orthogonalprojection"] == nil, general["orthographicprojection"] == nil,
+           general["perspective"] == nil || perspective,
+           objects.contains(where: { $0["model"] != nil }),
+           layers.allSatisfy({ $0.parent == nil && $0.particles == nil && ($0.material == nil ||
+               ($0.mesh != nil && $0.mesh?.imagePlaneSize == nil && $0.puppet?.isRigged != true)) }) {
+            worldCamera = try SceneWorldCamera(camera: authoredCamera, general: general,
+                                               bindings: bindings, resources: resources)
+        } else {
+            worldCamera = nil
+        }
+        let reference = worldCamera == nil ? first.size : CGSize(width: 1920, height: 1080)
+        let width = try bindings.scalar(camera ?? [:], "width", reference.width)
+        let height = try bindings.scalar(camera ?? [:], "height", reference.height)
+        guard (1...65_536).contains(width), (1...65_536).contains(height) else {
+            throw SceneDrawingError.invalid("projection dimensions")
+        }
+        projection = CGSize(width: width, height: height)
+        clear = try bindings.track(general, "clearcolor", .zero, count: 3)
+        let parallaxEnabled = try bindings.scalar(general, "cameraparallax") != 0
+        let amount = try bindings.scalar(general, "cameraparallaxamount", 1).clamped(to: 0...2)
+        let influence = try bindings.scalar(general, "cameraparallaxmouseinfluence", 1).clamped(to: -1...1)
+        parallax = parallaxEnabled ? amount * influence * 0.1 : 0
+        delay = try bindings.scalar(general, "cameraparallaxdelay").clamped(to: 0...2)
+        let shakeEnabled = try bindings.scalar(general, "camerashake") != 0
+        shake = try shakeEnabled ? bindings.track(general, "camerashakeamplitude", .white) : Track(.zero)
+        frequency = try bindings.track(general, "camerashakespeed", .white)
+        bloom = try SceneBloom(general, bindings: bindings)
+        isStatic = parallax == 0 && shake.isConstant && shake.at(0).x <= 0 && clear.isConstant && ambient.isConstant &&
+            bloom.isStatic && worldCamera?.isStatic != false && layers.allSatisfy(\.isStatic)
+        try combinations.validate()
+        try bindings.validateScripts(in: scene)
+    }
+
+    func frame(time: Double, size: CGSize, offset: CGPoint, stretch: Bool, spectrum: [Float], cursor: CGPoint?) throws -> CIImage {
+        let output = CGRect(origin: .zero, size: size)
+        // An individually valid render target can still exhaust the GPU when
+        // repeated across layers. Count whole-frame and interpreted passes together.
+        var remainingPixels = 50_331_648
+        func reserve(_ bounds: CGRect, passes: Int = 1) throws {
+            let area = bounds.integral.width * bounds.integral.height
+            guard area.isFinite, area > 0, area * Double(passes) <= Double(remainingPixels) else {
+                throw SceneDrawingError.budget("framebuffer memory")
+            }
+            remainingPixels -= Int(area) * passes
+        }
+        let scale = max(size.width / projection.width, size.height / projection.height)
+        let shake = self.shake.at(time).x.clamped(to: 0...128)
+        let phase = time * frequency.at(time).x.clamped(to: 0...100)
+        let view = try worldCamera?.view(at: time, aspect: size.width / size.height,
+            offset: CGPoint(x: 2 * (offset.x * parallax + shake * sin(phase * 2.9) / projection.width),
+                            y: 2 * (offset.y * parallax + shake * cos(phase * 3.7) / projection.height)))
+        let camera = CGAffineTransform(translationX: size.width / 2, y: size.height / 2)
+            .scaledBy(x: stretch ? size.width / projection.width : scale,
+                      y: stretch ? size.height / projection.height : scale)
+            .translatedBy(x: shake * sin(phase * 2.9) - projection.width / 2,
+                          y: shake * cos(phase * 3.7) - projection.height / 2)
+        var poses = Array<Pose?>(repeating: nil, count: layers.count)
+        // Skinning and all attached children must use the same bone sample,
+        // including when the child is drawn before the parent.
+        var rigs: [Int: ScenePuppet.Pose] = [:]
+        func rig(_ index: Int) throws -> ScenePuppet.Pose {
+            if let cached = rigs[index] { return cached }
+            guard let puppet = layers[index].puppet else { throw SceneDrawingError.invalid("puppet parent") }
+            let result = try puppet.pose(at: time)
+            rigs[index] = result
+            return result
+        }
+        func pose(_ index: Int) throws -> Pose {
+            if let cached = poses[index] { return cached }
+            let layer = layers[index]
+            let inherited: Pose
+            if let parent = layer.parent {
+                let state = try pose(parent)
+                if let name = layer.attachment, let puppet = layers[parent].puppet {
+                    let model = layers[parent].meshTransform(puppet.mesh, state: state, time: time)
+                    let offset = try puppet.attachment(name, in: rig(parent))
+                    let (x, y, z, position) = (model * offset).columns
+                    let xy = CGAffineTransform(a: CGFloat(x.x), b: CGFloat(x.y), c: CGFloat(y.x), d: CGFloat(y.y),
+                                               tx: CGFloat(position.x), ty: CGFloat(position.y))
+                    inherited = Pose(transform: xy, alpha: state.alpha, z: Double(position.z), zScale: Double(z.z))
+                } else {
+                    inherited = state
+                }
+            } else if view != nil {
+                inherited = Pose(transform: .identity, alpha: 1, z: 0, zScale: 1)
+            } else {
+                let depth = layer.depth.at(time)
+                let x = offset.x * parallax * projection.width * depth.x
+                let y = offset.y * parallax * projection.height * depth.y
+                inherited = Pose(transform: camera.translatedBy(x: x, y: y), alpha: 1, z: 0, zScale: scale)
+            }
+            var origin = layer.origin?.at(time) ?? (layer.parent == nil && view == nil
+                ? Vector(projection.width / 2, projection.height / 2, 0, 0) : .zero)
+            var angles = layer.rotationDegrees(at: time)
+            if let parent = layer.parent, let path = layers[parent].path {
+                layer.follower.apply(path, at: time, origin: &origin, angles: &angles)
+            }
+            let scale = layer.scale.at(time)
+            var transform = inherited.transform.translatedBy(x: origin.x, y: origin.y)
+                .rotated(by: angles.z * .pi / 180)
+            // Project Ry * Rx onto the XY plane for flat layers and their children.
+            // Mesh and light orientation are handled in 3D by their own passes.
+            if layer.mesh == nil, layer.light == nil, angles.x != 0 || angles.y != 0 {
+                let pitch = angles.x * .pi / 180, yaw = angles.y * .pi / 180
+                transform = CGAffineTransform(a: cos(yaw), b: 0, c: sin(yaw) * sin(pitch),
+                                              d: cos(pitch), tx: 0, ty: 0).concatenating(transform)
+            }
+            transform = transform.scaledBy(x: scale.x, y: scale.y)
+            guard [transform.a, transform.b, transform.c, transform.d, transform.tx, transform.ty]
+                .allSatisfy({ abs($0) <= 16_777_216 }) else {
+                throw SceneDrawingError.budget("layer transform")
+            }
+            let alpha = layer.visible.at(time).x == 0 ? 0 : layer.alpha.at(time).x.clamped(to: 0...1)
+            let z = inherited.z + origin.z * inherited.zScale
+            let zScale = inherited.zScale * scale.z
+            guard abs(z) <= 16_777_216, abs(zScale) <= 16_777_216 else {
+                throw SceneDrawingError.budget("layer depth")
+            }
+            let result = Pose(transform: transform, alpha: inherited.alpha * alpha, z: z, zScale: zScale)
+            poses[index] = result
+            return result
+        }
+
+        let color = clear.at(time)
+        var canvas = CIImage(color: CIColor(red: color.x.clamped(to: 0...1), green: color.y.clamped(to: 0...1),
+                                            blue: color.z.clamped(to: 0...1))).cropped(to: output)
+        var drawn = false
+        var lights: [MeshLight] = []
+        for (index, layer) in layers.enumerated() {
+            guard let light = layer.light else { continue }
+            let state = try pose(index)
+            guard state.alpha > 0 else { continue }
+            let position = SIMD3<Float>(Float(state.transform.tx), Float(state.transform.ty), Float(state.z))
+            let tint = layer.tint.at(time) * (layer.brightness.at(time).x * state.alpha)
+            lights.append(light.sample(time: time, position: position, angles: layer.rotationDegrees(at: time),
+                                       color: tint, scale: view == nil ? scale : 1, quality: quality))
+        }
+        let particleBudget = ParticleFrameBudget()
+        let sampling = SceneLayerSampling()
+        var models: [MeshDraw] = []
+        var meshBatches = 0
+        var inputs: [Int: CIImage] = [:]
+        let pointer = CGPoint(x: (cursor?.x ?? output.midX) / output.width, y: (cursor?.y ?? output.midY) / output.height)
+        func flushModels() throws {
+            guard !models.isEmpty, let meshPass else { return }
+            meshBatches += 1
+            guard meshBatches <= MeshPass.batchLimit else { throw SceneDrawingError.budget("mesh passes") }
+            try reserve(output)
+            let focalLength = projection.height * scale / (2 * tan(fov * .pi / 360))
+            let image = try meshPass.render(models, size: size, lights: lights, background: canvas, ambient: ambient.at(time),
+                                            focalLength: focalLength, sampling: sampling, camera: view)
+            // Additive batches load the existing canvas as their destination
+            // so normal and additive surfaces can share the depth buffer.
+            canvas = models.contains(where: \.additive) ? image : image.composited(over: canvas).cropped(to: output)
+            drawn = true
+            models.removeAll(keepingCapacity: true)
+        }
+        func shade(_ layer: Layer, _ material: Material, _ matrix: CGAffineTransform, _ tint: Vector) throws -> CIImage {
+            var input: CIImage
+            if let caption = material.caption {
+                input = try caption.image()
+                try reserve(input.extent)
+            } else {
+                input = material.readsCanvas ? canvas : material.texture.frame(at: time)
+            }
+            let passCount = layer.effects.reduce(material.programs.count) { $0 + $1.fragmentCount }
+            if passCount > 0 {
+                // Filter enlarged source art at its rendered size. This keeps
+                // the transient textures proportional to the display area.
+                if !material.readsCanvas && !layer.isText && layer.particles == nil {
+                    let fitting = max(hypot(matrix.a, matrix.b) * layer.size.width / input.extent.width,
+                                      hypot(matrix.c, matrix.d) * layer.size.height / input.extent.height)
+                    // Normalized UVs on puppet meshes do not depend on the
+                    // uploaded texture dimensions. Leave room for deformation.
+                    let detail = layer.mesh == nil ? 1.0 : 1.5
+                    let ceiling = sqrt(16_777_216 / (input.extent.width * input.extent.height))
+                    let scale = min(1, fitting * detail, ceiling)
+                    if scale < 0.9 || ceiling < 1 {
+                        let rounding: FloatingPointRoundingRule = ceiling < 1 ? .down : .up
+                        let w = max(1, (input.extent.width * scale).rounded(rounding))
+                        let h = max(1, (input.extent.height * scale).rounded(rounding))
+                        let resize = CGAffineTransform(scaleX: w / input.extent.width, y: h / input.extent.height)
+                        input = sampling.place(input, by: resize, croppedTo: CGRect(x: 0, y: 0, width: w, height: h))
+                    }
+                }
+                try reserve(input.extent, passes: passCount)
+            }
+            let shaded = try material.programs.reduce(input) { try $1.apply(to: $0, time: time, canvas: canvas) }
+            let colored = shaded.tint(tint, alpha: 1)
+            return try layer.effects.reduce(colored) {
+                try $1.apply(to: $0, time: time, canvas: canvas, spectrum: spectrum,
+                             pointer: pointer, previousLayers: inputs)
+            }
+        }
+        for index in inputOrder {
+            let layer = layers[index]
+            guard let id = sharedLayers[index], let material = layer.material else {
+                throw SceneDrawingError.invalid("effect dependency")
+            }
+            let layerColor = material.usesLayerColor ? layer.tint.at(time) : .white
+            let tint = layerColor * material.tint * (layer.brightness.at(time).x * material.brightness)
+            let image = try shade(layer, material, pose(index).transform, tint)
+            try reserve(image.extent)
+            inputs[id] = image
+        }
+        var boundary = checkpoint
+        func compose(_ source: CIImage, layer: Layer, over backdrop: CIImage) throws -> CIImage {
+            guard let blend = layer.colorBlend else {
+                return layer.blend.composite(source, over: backdrop).cropped(to: output)
+            }
+            // A layer blend runs in screen space, after shading, opacity and
+            // placement. Pixels outside the transformed quad are transparent.
+            try reserve(output)
+            let clipped = source.cropped(to: output)
+            let foreground = clipped.extent == output ? clipped
+                : clipped.composited(over: CIImage(color: .clear).cropped(to: output))
+            return try blend.renderer.composite(foreground, over: backdrop, mode: blend.mode)
+        }
+        for (index, material) in surfaces {
+            let layer = layers[index]
+            let state = try pose(index)
+            let alpha = state.alpha * material.alpha
+            let matrix = state.transform
+            guard alpha > 0, abs(matrix.a * matrix.d - matrix.b * matrix.c) > 1e-12 else { continue }
+            let layerColor = material.usesLayerColor ? layer.tint.at(time) : .white
+            let tint = layerColor * material.tint * (layer.brightness.at(time).x * material.brightness)
+            if layer.mesh == nil { try flushModels() }
+            // A zero-alpha boundary can disappear at draw time. Delay the
+            // checkpoint until the next visible layer, and reject a split
+            // inside a depth batch instead of changing its occlusion.
+            if let page = boundary, index >= page.index {
+                guard models.isEmpty else { throw SceneDrawingError.budget("layer effects") }
+                try reserve(output)
+                canvas = try page.renderer.flatten(canvas, bounds: output)
+                boundary = nil
+            }
+            let filtered = try sharedLayers[index].flatMap { inputs[$0] } ?? shade(layer, material, matrix, tint)
+            let source = filtered.tint(.white, alpha: alpha)
+            if let mesh = layer.mesh {
+                let transform = layer.meshTransform(mesh, state: state, time: time, world: view != nil)
+                guard (0..<4).allSatisfy({ column in
+                    (0..<4).allSatisfy { row in abs(transform[column][row]) <= 16_777_216 }
+                }) else { throw SceneDrawingError.budget("mesh transform") }
+                let perSurface = !layer.additionalMaterials.isEmpty
+                let reflection = perSurface ? (material.reflectivity ?? 0) : layer.reflection
+                models.append(MeshDraw(index: index, transform: transform, perspective: layer.perspective,
+                                       color: source, normals: material.normals?.frame(at: time),
+                                       emissive: material.emissive?.frame(at: time), lighting: perSurface ? material.lighting : layer.lit,
+                                       roughness: material.roughness, metalness: material.metalness,
+                                       emission: (material.emissionTrack?.at(time).x ?? material.emission).clamped(to: 0...64),
+                                       reflection: quality.reflections ? reflection : 0,
+                                       castsShadow: layer.castsShadow,
+                                       posedVertices: try layer.puppet?.isStatic == false
+                                            ? layer.puppet?.vertices(in: rig(index)) : nil,
+                                       mask: material.mask?.frame(at: time), specularTint: material.specularTint,
+                                       emissiveColor: material.emissiveColor, vertexRange: material.vertexRange,
+                                       lightMap: material.lightMap?.frame(at: time), detailInAlpha: material.detailInAlpha,
+                                       secondUV: material.secondUV,
+                                       additive: (perSurface ? material.blend : layer.blend).isAdditive))
+                continue
+            }
+            if let particles = layer.particles {
+                let batch = spritePass?.batch(output, over: canvas, normalMap: material.normals?.frame(at: time),
+                                              refraction: material.distortion, budget: particleBudget)
+                if try particles.draw(source, time: time, transform: state.transform,
+                                      blend: layer.blend, canvas: &canvas, pointer: cursor, spectrum: spectrum,
+                                      wind: wind.acceleration.applying(camera),
+                                      budget: particleBudget, sink: batch?.append) {
+                    if let batch, let spritePass, !batch.instances.isEmpty {
+                        try reserve(output)
+                        canvas = try spritePass.draw(batch, over: canvas, normalMap: material.normals?.frame(at: time),
+                                                     refraction: material.distortion)
+                    }
+                    drawn = true
+                }
+                continue
+            }
+            if material.readsCanvas {
+                canvas = try compose(source, layer: layer, over: canvas)
+                drawn = true
+                continue
+            }
+            let displayed = layer.isText ? source.extent.size : layer.size
+            let transform = state.transform
+                .translatedBy(x: -layer.anchor.x * displayed.width, y: -layer.anchor.y * displayed.height)
+                .scaledBy(x: displayed.width / source.extent.width, y: displayed.height / source.extent.height)
+            let bounds = source.extent.applying(transform)
+            guard bounds.intersects(output), bounds.width > 0, bounds.height > 0 else { continue }
+            guard bounds.width < 16_777_216, bounds.height < 16_777_216 else {
+                throw SceneDrawingError.budget("layer coverage")
+            }
+            let clip = output.intersection(bounds.integral)
+            let rendered: CIImage
+            if let wrapped = material.texture.wrapped, layer.effects.isEmpty, material.programs.isEmpty,
+               transform.b == 0, transform.c == 0, abs(transform.a) > 1 || abs(transform.d) > 1 {
+                rendered = wrapped.tint(tint, alpha: alpha).transformed(by: transform).cropped(to: clip)
+            } else {
+                let storage = layer.effects.isEmpty && material.programs.isEmpty ? material.texture.pageSize : nil
+                rendered = sampling.place(source, by: transform, croppedTo: clip, pageSize: storage)
+            }
+            canvas = try compose(rendered, layer: layer, over: canvas)
+            drawn = true
+        }
+        try flushModels()
+        guard drawn else { throw SceneDrawingError.empty }
+        return quality.postProcessing ? bloom.apply(canvas, time: time, scale: scale).cropped(to: output) : canvas
+    }
+}
+
+private struct Pose {
+    let transform: CGAffineTransform
+    let alpha: Double
+    let z: Double
+    let zScale: Double
+}
+
+private struct Layer {
+    let parent: Int?
+    let attachment: String?
+    let path: ScenePath?
+    let follower: ScenePathFollower
+    let origin: Track?
+    let angles: Track
+    private let angleScale: Double
+
+    func rotationDegrees(at time: Double) -> Vector { angles.at(time) * angleScale }
+    let scale: Track
+    let depth: Track
+    let visible: Track
+    let alpha: Track
+    let tint: Track
+    let brightness: Track
+    let material: Material?
+    private(set) var additionalMaterials: [Material] = []
+    let blend: Blend
+    let colorBlend: (mode: Int, renderer: SurfaceRenderer)?
+    let anchor: CGPoint
+    let size: CGSize
+    let isText: Bool
+    let effects: [LayerEffect]
+    let particles: SpriteSystem?
+    var mesh: SceneMesh?
+    let puppet: ScenePuppet?
+    let fitMesh: Bool
+    let perspective: Bool
+    let light: SceneLight?
+    let lit: Bool
+    let reflection: Double
+    let castsShadow: Bool
+
+    var alwaysHidden: Bool {
+        (visible.isConstant && visible.at(0).x == 0) || (alpha.isConstant && alpha.at(0).x <= 0)
+    }
+
+    var alwaysSeparatesDepth: Bool {
+        guard mesh == nil, parent == nil, material?.alpha ?? 0 > 0,
+              visible.isConstant, visible.at(0).x != 0, alpha.isConstant, alpha.at(0).x > 0,
+              scale.isConstant, angles.isConstant else { return false }
+        let rotation = rotationDegrees(at: 0)
+        // Even at the smallest supported display-to-projection ratio this
+        // determinant remains safely above the draw loop's singularity test.
+        return rotation.x == 0 && rotation.y == 0 && abs(scale.at(0).x * scale.at(0).y) >= 0.01
+    }
+
+    var isFlatPerspectiveImage: Bool {
+        guard perspective, mesh?.imagePlaneSize != nil, !lit, !castsShadow, reflection == 0,
+              !isText, effects.isEmpty, let material, material.programs.isEmpty, !material.readsCanvas,
+              material.emission == 0, material.emissionTrack == nil, case .normal = blend,
+              origin?.isConstant != false, (origin?.at(0).z ?? 0) == 0, angles.isConstant else { return false }
+        let rotation = angles.at(0)
+        return rotation.x == 0 && rotation.y == 0
+    }
+
+    var canJoinPlaneBatch: Bool {
+        guard let material, colorBlend == nil, !material.readsCanvas, material.programs.isEmpty,
+              !perspective, !castsShadow, reflection == 0, parent == nil,
+              origin?.isConstant != false, (origin?.at(0).z ?? 0) == 0,
+              angles.isConstant, angles.at(0).x == 0, angles.at(0).y == 0 else { return false }
+        if let mesh { return mesh.imagePlaneSize != nil && effects.allSatisfy(\.independentOfCanvas) }
+        guard case .normal = blend else { return false }
+        return effects.isEmpty && !isText && particles == nil && material.texture.wrapped == nil
+    }
+
+    var isStatic: Bool {
+        particles == nil && puppet?.isStatic != false && effects.allSatisfy(\.isStatic) &&
+        material?.isStatic != false && additionalMaterials.allSatisfy(\.isStatic) && light?.isStatic != false &&
+        path?.isStatic != false && follower.isStatic &&
+        origin?.isConstant != false && angles.isConstant && scale.isConstant && depth.isConstant &&
+        visible.isConstant && alpha.isConstant && tint.isConstant && brightness.isConstant
+    }
+
+    init(_ object: Object, ids: [Int: Int], resources: SceneResources, bindings: Bindings,
+         perspective: Bool, exported: Bool, puppetBudget: inout Int) throws {
+        try object.rejectActive(["puppet", "puppetwarp", "animation", "mask", "audioresponse", "colorblendingmode"])
+        if let name = object["attachment"] as? String, !name.isEmpty {
+            guard name.utf8.count <= 1_024 else { throw SceneDrawingError.budget("attachment name") }
+            attachment = name
+        } else {
+            try object.rejectActive(["attachment"])
+            attachment = nil
+        }
+        if let raw = object["parent"], !(raw is NSNull) {
+            let value = try number(raw, field: "parent", default: -1)
+            guard let id = Int(exactly: value), id == -1 || ids[id] != nil else {
+                throw SceneDrawingError.invalid("parent reference")
+            }
+            parent = ids[id]
+        } else {
+            parent = nil
+        }
+        origin = try object["origin"] == nil ? nil : bindings.track(object, "origin", .zero, count: 3, relative: true)
+        angles = try bindings.track(object, "angles", .zero, count: 3, relative: true)
+        // Exported camera scenes store rotations in radians. Legacy loose
+        // fixtures also accept explicit degree rotations such as 90. Choose
+        // once at load, never as an animation crosses a full revolution.
+        let initial = angles.at(0)
+        let radians = exported && max(abs(initial.x), abs(initial.y), abs(initial.z)) <= 2 * .pi + 0.0001
+        angleScale = radians ? 180 / .pi : 1
+        scale = try bindings.track(object, "scale", .white, count: 3, relative: true)
+        depth = try bindings.track(object, object["parallaxdepth"] == nil ? "parallaxDepth" : "parallaxdepth",
+                                   .white, count: 2)
+        visible = try bindings.track(object, "visible", .white)
+        alpha = try bindings.track(object, "alpha", .white)
+        tint = try bindings.track(object, "color", .white, count: 3)
+        brightness = try bindings.track(object, "brightness", .white)
+        isText = object["text"] != nil
+        self.perspective = try bindings.scalar(object, "perspective", perspective ? 1 : 0) != 0
+        path = try ScenePath(object, bindings: bindings)
+        follower = try ScenePathFollower(object, bindings: bindings)
+        light = try object["light"] == nil ? nil : SceneLight(object, bindings: bindings)
+        let layerID = try Int(exactly: number(object["id"], field: "id", default: -1))
+        let authoredEffects = try object.objects("effects", limit: 64).compactMap {
+            try LayerEffect($0, bindings: bindings, resources: resources, layerID: layerID)
+        }
+        effects = LayerEffect.coalesce(authoredEffects)
+        if let path = (object["particle"] ?? object["particlesystem"]) as? String {
+            particles = try SpriteSystem(path, layer: object, resources: resources, bindings: bindings)
+        } else {
+            particles = nil
+        }
+        var model: SceneMesh?
+        let descriptor: Object
+        if let path = object["image"] as? String, path.lowercased().hasSuffix(".json") {
+            descriptor = try resources.json(path)
+        } else { descriptor = [:] }
+        let direct = object["model"] as? String
+        if let path = descriptor["puppet"] as? String ?? direct, path.lowercased().hasSuffix(".mdl") {
+            let data = try resources.archive.data(at: path)
+            guard data.count <= puppetBudget else { throw SceneDrawingError.budget("puppet data") }
+            puppetBudget -= data.count
+            puppet = try ScenePuppet(data: data, object: object, bindings: bindings)
+        } else {
+            try object.rejectActive(["animationlayers"])
+            puppet = nil
+        }
+        if let puppet {
+            let override = object["material"] as? String ?? descriptor["material"] as? String
+            model = puppet.mesh
+            let entries = try puppet.surfaces.map { surface -> Material in
+                let path = override ?? surface.path
+                guard !path.isEmpty else { throw SceneDrawingError.invalid("puppet material") }
+                var entry = try resources.material(path, bindings: bindings)
+                entry.vertexRange = surface.range
+                entry.secondUV = puppet.secondUV
+                if puppet.surfaces.count > 1 {
+                    if let override = object["blending"] as? String { entry.blend = try Blend(override) }
+                    if case .filter = entry.blend, !entry.blend.isAdditive {
+                        throw SceneDrawingError.unsupported("model surface blend")
+                    }
+                    entry.lighting = try bindings.scalar(object, "lighting", entry.lighting ? 1 : 0) != 0
+                    entry.reflectivity = try bindings.scalar(object, "reflectionstrength", entry.reflectivity ?? entry.metalness)
+                        .clamped(to: 0...64)
+                }
+                return entry
+            }
+            material = entries.first
+            additionalMaterials = Array(entries.dropFirst())
+        } else if let raw = object["model"] {
+            let result = try resources.model(raw, object: object, bindings: bindings)
+            model = result.0
+            material = result.1
+        } else if let particles {
+            material = particles.material
+        } else if let image = object["image"] as? String {
+            material = try resources.material(image, bindings: bindings)
+        } else if object["shape"] as? String == "quad" {
+            // A direct light-shaft quad generates its own color and alpha.
+            let drawsLight = try object.objects("effects", limit: 64).contains {
+                try $0.text("file").lowercased() == "effects/lightshafts/effect.json"
+            }
+            guard drawsLight else { throw SceneDrawingError.unsupported("quad material") }
+            let area = CGRect(x: 0, y: 0, width: 1024, height: 1024)
+            material = Material(texture: Texture(CIImage(color: .clear).cropped(to: area)))
+        } else if isText {
+            material = try Material.text(object, bindings: bindings, resources: resources)
+        } else if object["group"] != nil || object["empty"] != nil || object["sound"] != nil || light != nil ||
+                    path != nil || (object["id"] != nil && object["name"] != nil && object["shape"] == nil) {
+            guard effects.isEmpty else { throw SceneDrawingError.unsupported("group effects") }
+            material = nil
+        } else {
+            throw SceneDrawingError.unsupported("layer \(try object.text("name", default: "of unknown type"))")
+        }
+        if let mode = object["blending"] as? String {
+            blend = try Blend(mode)
+        } else {
+            blend = material?.blend ?? .normal
+        }
+        let original = model.map { CGSize(width: max(1, Double($0.size.x)), height: max(1, Double($0.size.y))) }
+            ?? material?.texture.first.extent.size ?? CGSize(width: 1, height: 1)
+        var dimensions = try bindings.vector(object, "size", Vector(original.width, original.height, 0, 0), count: 2)
+        if exported && dimensions.x == 0 && dimensions.y == 0 && object["image"] != nil {
+            dimensions = Vector(original.width, original.height, 0, 0)
+        }
+        guard (0.001...65_536).contains(dimensions.x), (0.001...65_536).contains(dimensions.y) else {
+            throw SceneDrawingError.invalid("layer size")
+        }
+        // The exported text bounds describe the original string at its original size.
+        // Stretching new glyphs back into that rectangle cancels point size edits.
+        size = isText ? original : CGSize(width: dimensions.x, height: dimensions.y)
+        let horizontal = isText ? try object.text("horizontalalign", default: "center").lowercased() : "center"
+        let fallback = ["left", "right"].contains(horizontal) ? horizontal : "center"
+        let alignment = try object.text("alignment", default: fallback).lowercased()
+            .replacingOccurrences(of: " ", with: "")
+        switch alignment {
+        case "center", "top", "bottom", "left", "right", "topleft", "topright", "bottomleft", "bottomright":
+            anchor = CGPoint(x: alignment.contains("left") ? 0 : alignment.contains("right") ? 1 : 0.5,
+                             y: alignment.contains("bottom") ? 0 : alignment.contains("top") ? 1 : 0.5)
+        default: throw SceneDrawingError.unsupported("layer alignment \(alignment)")
+        }
+        lit = try bindings.scalar(object, "lighting", material?.lighting == true ? 1 : 0) != 0
+        reflection = try bindings.scalar(object, "reflectionstrength", material?.reflectivity ?? material?.metalness ?? 0).clamped(to: 0...64)
+        castsShadow = try bindings.scalar(object, "castshadows", model == nil ? 0 : 1) != 0
+        fitMesh = model != nil && puppet?.isRigged != true && object["size"] != nil
+        let rotation = angles.at(0)
+        if let model {
+            mesh = model
+        } else if material != nil && particles == nil &&
+                    (lit || self.perspective || rotation.x != 0 || rotation.y != 0 ||
+                     reflection > 0 || material?.emissionTrack != nil || (material?.emission ?? 0) > 0) {
+            mesh = try SceneMesh.plane(size: size, anchor: anchor)
+        } else {
+            mesh = nil
+        }
+        if mesh != nil, case .filter = blend, !blend.isAdditive { throw SceneDrawingError.unsupported("model blend mode") }
+        guard let mode = Int(exactly: try bindings.scalar(object, "colorBlendMode")), (0...32).contains(mode) else {
+            throw SceneDrawingError.invalid("layer color blend mode")
+        }
+        colorBlend = try mode != 0 && material != nil && mesh == nil && particles == nil
+            ? (mode, resources.surfaceRenderer()) : nil
+    }
+
+    func meshTransform(_ mesh: SceneMesh, state: Pose, time: Double, world: Bool = false) -> simd_float4x4 {
+        let xy = state.transform
+        var matrix = simd_float4x4(columns: (
+            SIMD4(Float(xy.a), Float(xy.b), 0, 0),
+            SIMD4(Float(xy.c), Float(xy.d), 0, 0),
+            SIMD4(0, 0, Float(state.zScale), 0),
+            SIMD4(Float(xy.tx), Float(xy.ty), Float(state.z), 1)
+        ))
+        if world {
+            let factors = scale.at(time)
+            let position = matrix.columns.3
+            matrix = meshRotation(rotationDegrees(at: time)) *
+                simd_float4x4(diagonal: SIMD4(Float(factors.x), Float(factors.y), Float(factors.z), 1))
+            matrix.columns.3 = position
+        } else {
+            var rotation = rotationDegrees(at: time)
+            rotation.z = 0
+            matrix *= meshRotation(rotation)
+        }
+        if fitMesh {
+            let x = mesh.size.x > 0 ? Float(size.width) / mesh.size.x : 1
+            let y = mesh.size.y > 0 ? Float(size.height) / mesh.size.y : 1
+            var fit = simd_float4x4(diagonal: SIMD4(x, y, min(x, y), 1))
+            fit.columns.3 = fit * SIMD4(-mesh.center, 1)
+            matrix *= fit
+        }
+        return matrix
+    }
+}

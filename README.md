@@ -1,0 +1,67 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/keira-dark.svg">
+    <img alt="Keira" src="docs/brand/keira-light.svg" width="196">
+  </picture>
+</p>
+
+<p align="center"><strong>Live wallpapers for Mac</strong><br>
+Play supported Wallpaper Engine projects, build collections and choose what plays on each display.</p>
+
+<p align="center">
+  <a href="https://keiraengine.com/">Website</a> ·
+  <a href="https://github.com/declanhuggins/Keira/releases">Releases</a> ·
+  <a href="docs/MAC_GUIDE.md">Mac guide</a> ·
+  <a href="docs/COMPATIBILITY.md">Compatibility</a> ·
+  <a href="#support">Support</a>
+</p>
+
+## Get Keira
+
+**Apple silicon · macOS 14 or later**
+
+Keira is in development. The first signed and notarized Mac app will appear on [GitHub Releases](https://github.com/declanhuggins/Keira/releases). There’s no public download yet.
+
+You can use personal videos, photos and Apple Aerials without Steam. Downloading Wallpaper Engine projects from the Workshop requires a Steam account that owns Wallpaper Engine.
+
+## What you can do
+
+- **Play Workshop scenes on Mac.** Keira’s [Swift and Metal renderer](docs/SCENE_RENDERER_COMPONENT.md) reads the project’s layers, materials and animations. Scene playback is opt-in. Some shaders, scripts and effects render differently.
+- **Keep a different wallpaper on each display.** Put a collection on your external monitor and keep one wallpaper on your MacBook. Save the layout as a display profile.
+- **Organize your library.** Drag selected wallpapers into a collection. Start it from the menu bar and skip ahead without opening the library.
+- **Browse and edit.** Find a creator in Discover, preview a wallpaper in its own window and [edit a local copy](docs/WALLPAPER_EDITOR.md) without changing the Workshop original.
+- **Take a wallpaper to your phone.** The [iPhone and iPad companion](iOS/README.md) pairs with your Mac to export stills and Live Photos. It requires iOS or iPadOS 26 or later.
+
+See [supported formats](docs/COMPATIBILITY.md) before importing a project. Keira blocks executable Application wallpapers. The experimental Lock Screen extension is separate from the Mac release.
+
+## Support
+
+If a wallpaper is missing, check [Steam downloads](docs/STEAM_DOWNLOADS.md). If playback stops, check the [menu bar and playback rules](docs/MAC_GUIDE.md#menu-bar) before filing a report.
+
+[Search existing issues](https://github.com/declanhuggins/Keira/issues) by symptom or Workshop ID. If you can reproduce the problem, choose the form that fits.
+
+| What happened? | Where to go |
+| --- | --- |
+| One wallpaper looks wrong or fails to load | [Report a wallpaper](https://github.com/declanhuggins/Keira/issues/new?template=wallpaper.yml) |
+| Something in Keira or the companion stopped working | [Report a bug](https://github.com/declanhuggins/Keira/issues/new?template=bug.yml) |
+| You have a suggestion | [Request a feature](https://github.com/declanhuggins/Keira/issues/new?template=feature.yml) |
+| You found a security or privacy vulnerability | [Report it privately](SECURITY.md) |
+
+Please share a public Workshop link instead of uploading wallpaper files. Remove account details, local paths, pairing codes and tokens from diagnostics.
+
+## Contributing
+
+Start with the [contributor guide](CONTRIBUTING.md). For a development build on a Mac with full Xcode and Node.js 20 or later, run these commands from the repository root.
+
+```sh
+./script/codex_setup.sh
+./script/build_and_run.sh --build-only
+```
+
+[Development setup](docs/DEVELOPMENT.md) · [Architecture](docs/ARCHITECTURE.md) · [Desktop bridge](Companion/README.md) · [Release process](docs/MAC_RELEASES.md)
+
+## License
+
+Keira’s native source, including the Swift renderer, is available under the [MIT license](LICENSE). See [licensing and attribution](LICENSING.md) for the other notices and the rights to Workshop content.
+
+Keira is independent of Valve, Steam and Wallpaper Engine.

@@ -1,0 +1,85 @@
+# Keira scene renderer
+
+This Swift 6 package targets macOS 14 and later. It is distributed under the
+[Keira MIT license](../LICENSE) and uses the local [shared filter package](../Sources/Package.swift). It has no third-party Swift package dependencies.
+
+The [renderer build script](../script/build_scene_renderer.sh) also builds
+[FreeType](../LICENSING.md#font-rendering) for hinted scene labels. The
+first build fetches a pinned source archive and verifies its SHA-256.
+Build products and the download stay in `.build/scene-fonts`. For an offline
+build without the cache, set `KEIRA_SCENE_FONTS=coretext`. Direct SwiftPM
+builds use Core Text. Run the scripted renderer tests to exercise both the
+hinted rasterizer and its fallback.
+
+- [SceneInput](Sources/SceneInput/) validates and reads projects, packages, local assets and textures.
+- [SceneDrawing](Sources/SceneDrawing/) evaluates layers at a specific time and composes a Core Image frame.
+- [KeiraSceneProvider](Sources/KeiraSceneProvider/) presents frames with Metal and implements Keira's host protocol. Fixed-size previews and exports run without an NSApplication.
+- [KeiraSceneCheck](Sources/KeiraSceneCheck/) samples explicit scene copies without starting a GUI. See [windowless scene checks](../docs/SCENE_RENDERER_COMPONENT.md#windowless-scene-checks).
+
+Scene option links compare literal values during initial loading and live
+edits. File-based text layers use private Core Text fonts from `fonts/`
+in the archive, project or shared asset root. Only local TTF and OTF files
+are accepted. The direct font reader allows 8 MiB per file. Static horizontal
+labels with up to 256 distinct printable ASCII or basic CJK characters can
+also use a larger local TrueType file. For eligible fonts the renderer reads
+only the necessary tables and glyphs and builds a private subset. Reads share
+the 8 MiB allowance across label changes. Layout-dependent scripts, missing
+glyphs, unsupported outlines and restricted fonts reject this route. The
+font cache is limited to 16 MiB per scene. The renderer never registers
+these fonts system-wide. Text edits recompute
+glyph bounds. Simple single-line labels use integral scene-pixel advances
+with kerning. Complex scripts keep Core Text layout. A missing Latin character can use a system glyph on the primary baseline.
+A missing glyph and any following spaces share the substitute font. The
+hinted path uses the system font when available and falls back to Core
+Text if access is unavailable. Outlines can differ from Windows.
+
+Exported layer position, angle and scale animations require all three
+channel arrays. An empty array sets the component to zero. Omitting
+one array leaves the whole transform at its authored value. Coordinates
+are absolute unless the animation contains the `relative` key. The Windows
+player treats even an explicit `false` as an offset request.
+
+Exported animation channels use half-segment horizontal handle units.
+An omitted handle stays on its key. Stepped values change over the last
+authored frame before the destination, independently of display refresh.
+
+Direct text links accept text input and string choices. A slider or checkbox
+linked to the text itself keeps the authored fallback. The same slider can
+still control a numeric field such as point size.
+
+A particle instance rate scales simulation time, including warmup. A zero
+clock suppresses the initial burst as well as subsequent births. Emitter
+frequency defaults to 10 Hz. Count scales the frequency independently of
+the instantaneous burst. The first periodic birth follows one interval.
+For a fixed lifetime with continuous emission and no burst, a full pool
+suspends that interval until a slot becomes available.
+Each random particle color uses one interpolation factor across all three
+channels. Grayscale endpoints therefore yield grayscale particles.
+
+Large local MP3 and FLAC tracks and selected self-contained MP4 textures
+can use pinned file ranges. The renderer checks container metadata before
+playback and confines reads to 256 KiB chunks inside the selected file or
+package entry. Each stream is limited to 512 MiB. The movie reader keeps
+up to 8 MiB of immutable metadata and accepts a single media payload.
+In-memory Ogg audio requires a local Vorbis decoder. The loader rejects
+chained and multiplexed streams. No external player or codec is fetched.
+
+[SceneScript](SCENESCRIPT.md) remains opt-in. Windowless scene checks can
+use serialized property values for scripts in the scene and its materials.
+Render acceptance, frame-to-frame motion and visual agreement are separate
+measurements. See the [scene limits](../docs/SCENE_RENDERER_COMPONENT.md#windowless-scene-checks)
+for GPU budgets and interpretation of the samples.
+
+Run `swift test --package-path KeiraRenderer` from the repository root for unit
+tests. Run `KEIRA_RENDERER=mit ./script/build_scene_renderer.sh test --configuration Debug`
+for the signed helper and cross-process preview test. See the
+[implementation and acceptance guide](../docs/SCENE_RENDERER_COMPONENT.md)
+for coverage, limitations and how to compare implementations. The
+[property script and path guide](SCENESCRIPT.md) lists the opt-in interpreter’s
+supported operations, resource limits and path format assumptions.
+
+Public references include [texture format notes](https://github.com/shlTou/we-tex-extract/blob/main/docs/FORMAT.md),
+[RePKG format documentation](https://github.com/notscuffed/repkg),
+[scene layers](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/ILayer.html)
+and [timelines](https://docs.wallpaperengine.io/en/scene/timeline/introduction.html).
+These are references for file layouts and behavior. The tests build their own fixtures.

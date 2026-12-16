@@ -1,0 +1,39 @@
+name: Report a wallpaper compatibility issue
+description: A specific wallpaper fails to load, looks different or behaves unexpectedly.
+labels: [bug, compatibility]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use one report per wallpaper so others can find it by Workshop ID. **Treat every report as public.** Keep project files, artwork and full logs private.
+
+        If you suspect a security vulnerability, [report it privately](https://github.com/declanhuggins/Keira/blob/main/SECURITY.md).
+  - type: input
+    id: wallpaper
+    attributes:
+      label: Which wallpaper is affected?
+      description: Share the public Steam Workshop link or item ID. For a local wallpaper, describe its format and contents.
+      placeholder: Steam Workshop item 1926677846
+    validations:
+      required: true
+  - type: textarea
+    id: playback
+    attributes:
+      label: What looks wrong or fails to play?
+      description: Describe where it happens, what you expected and how to reproduce it. Mention any settings you changed.
+      placeholder: The preview shows moving clouds, but the clouds stop when I apply the scene to my external display.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Keira version, macOS version and Mac chip
+      description: Find the app version in Keira → About Keira and the system details in Apple menu → About This Mac.
+    validations:
+      required: true
+  - type: textarea
+    id: error
+    attributes:
+      label: Error message
+      description: For a Scene, open Settings → About → Help → Show Renderer Log in Finder. Paste only the relevant lines after removing file paths, account details and tokens.
+      render: text

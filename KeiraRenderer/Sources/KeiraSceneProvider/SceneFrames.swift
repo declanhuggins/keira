@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: MIT
+import CoreImage
+import Foundation
+import ImageIO
+import KeiraFilters
+import SceneDrawing
+import SceneInput
+import UniformTypeIdentifiers
+
+/// A graph and its filters have one owner at a time. Replacement graphs are
+/// warmed on a worker and transferred to the main actor only after a GPU read.
+final class SceneFrames {
+    let composition: SceneComposition
+    private(set) var config: Launch
+    private var filters: [CIFilter] = []
+    private var tint: CIImage?
+
+    init(config: Launch) throws {
+        self.config = config
+        let archive = try SceneArchive(manifestURL: config.project, assetsURL: config.assets)
+        composition = try SceneComposition(archive: archive, properties: config.properties,
+                                           sceneScriptEnabled: config.scripts, postProcessing: config.postProcessing,
+                                           shadows: config.shadows, reflections: config.reflections,
+                                           volumetrics: config.volumetrics, useSavedScriptValues: true,
+                                           instancedParticles: true)
+        if composition.disabledScriptCount > 0 {
+            let message = "SceneScript off. Using saved values for \(composition.disabledScriptCount) bindings.\n"
+            FileHandle.standardError.write(Data(message.utf8))
+        }
+        configure(config)
+    }
+
+    func configure(_ new: Launch) {
+        config = new
+        // The extension owns color and (unless requested) viewport transforms
+        // for a native surface. Applying them here too doubles their strength.
+        guard new.session == nil else { return }
+        filters = WallpaperFilterPipeline.filters(
+            forPreset: new.filter, strength: new.filterStrength, brightness: new.adjustments.brightness,
+            contrast: new.adjustments.contrast, saturation: new.adjustments.saturation, hueShift: new.hue
+        )
+        let rgb = new.tint
+        tint = new.tintStrength > 0.001 ? CIImage(color: CIColor(
+            red: CGFloat(rgb >> 16) / 255, green: CGFloat((rgb >> 8) & 255) / 255,
+            blue: CGFloat(rgb & 255) / 255, alpha: new.tintStrength
+        )) : nil
+    }
+
+    func mute(_ muted: Bool) { config.muted = muted }
+
+    func image(at seconds: Double, bounds: CGRect, scale: Double, pointer: CGPoint?,
+               spectrum: [Float]) throws -> CIImage {
+        let canvas = composition.canvasSize
+        let fit = min(bounds.width / canvas.width, bounds.height / canvas.height)
+        let fitted = CGSize(width: max(1, (canvas.width * fit).rounded()),
+                            height: max(1, (canvas.height * fit).rounded()))
+        let stretch = config.scaling == 0 && !composition.requiresLinearColor
+        let target = config.scaling == 2 || stretch ? bounds.size : fitted
+        let extent = CGSize(width: max(1, (target.width * scale).rounded()),
+                            height: max(1, (target.height * scale).rounded()))
+        var image = try composition.frame(at: seconds, size: extent, pointer: pointer, spectrum: spectrum,
+                                          screenSize: bounds.size, stretch: stretch)
+        let output = config.scaling == 1 ? target : bounds.size
+        if output != extent {
+            let sx = output.width / extent.width
+            let sy = output.height / extent.height
+            image = image.clampedToExtent()
+                .applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: sy, kCIInputAspectRatioKey: sx / sy])
+                .cropped(to: CGRect(origin: .zero, size: output))
+        }
+        let viewport = CGRect(x: (bounds.width - output.width) / 2, y: (bounds.height - output.height) / 2,
+                              width: output.width, height: output.height)
+        image = image.transformed(by: CGAffineTransform(translationX: viewport.minX, y: viewport.minY))
+        if !filters.isEmpty {
+            image = image.clampedToExtent()
+            for filter in filters {
+                filter.setValue(image, forKey: kCIInputImageKey)
+                guard let filtered = filter.outputImage else { throw ProviderError.frame }
+                image = filtered
+            }
+            image = image.cropped(to: viewport)
+        }
+        if config.session == nil || config.framePixels {
+            image = image.transformed(by: config.transform(in: bounds.size))
+        }
+        if let tint { image = tint.composited(over: image) }
+        let background = config.preview && output != bounds.size ? CIColor.clear : .black
+        return image.composited(over: CIImage(color: background)).cropped(to: bounds)
+    }
+}
+
+/// Lower quality only after a sustained overrun. Recover more slowly than we
+/// back off. Timings exclude the time spent idle between frames.
+struct RenderBudget {
+    private(set) var scale: Double
+    private let adaptive: Bool
+    private let frameSeconds: Double
+    private var late = 0
+    private var early = 0
+
+    init(config: Launch) {
+        scale = config.resolution
+        adaptive = config.adaptive && config.resolution == 1
+        frameSeconds = 1 / Double(config.fps)
+    }
+
+    mutating func observe(_ duration: Double) {
+        guard adaptive, duration.isFinite, duration > 0 else { return }
+        late = duration > frameSeconds * 1.05 ? late + 1 : 0
+        early = duration < frameSeconds * 0.65 ? early + 1 : 0
+        if late >= 8 {
+            scale = max(0.5, scale - 0.125)
+            late = 0
+        } else if early >= 90 {
+            scale = min(1, scale + 0.125)
+            early = 0
+        }
+    }
+}
+
+struct FrozenFrame: Sendable {
+    let image: CGImage
+
+    init(_ frame: CIImage, gpu: CIContext, bounds: CGRect) throws {
+        guard let result = gpu.createCGImage(frame, from: bounds, format: .RGBA8,
+                                            colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!, deferred: false)
+        else { throw ProviderError.frame }
+        image = result
+    }
+
+    func save(to url: URL) throws {
+        let bytes = NSMutableData()
+        guard let writer = CGImageDestinationCreateWithData(bytes, UTType.png.identifier as CFString, 1, nil)
+        else { throw ProviderError.output }
+        CGImageDestinationAddImage(writer, image, nil)
+        guard CGImageDestinationFinalize(writer), bytes.length > 0, bytes.length <= 96 * 1024 * 1024
+        else { throw ProviderError.output }
+        try ProviderDirectory(url.deletingLastPathComponent()).publish(bytes as Data, as: url.lastPathComponent,
+                                                                     replace: false)
+    }
+}

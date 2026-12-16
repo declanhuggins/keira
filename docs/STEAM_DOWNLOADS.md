@@ -1,0 +1,62 @@
+# Steam downloads on Mac
+
+## Shared Scene assets
+
+Open **Settings → Scene Wallpapers → Install from Steam…**. The same action
+appears in **Settings → Steam Workshop → Shared Scene Assets** when assets
+are missing. A Scene download also offers to install them. Leave the checkbox
+off if you plan to select an existing assets folder later.
+
+Use a Steam account that owns Wallpaper Engine. Keira reuses Local Downloads
+or offers its existing Steam Guard setup. It requests only the Windows
+depot's `assets/` tree for app 431960 using the pinned
+[DepotDownloader file filter](https://github.com/SteamRE/DepotDownloader/blob/DepotDownloader_3.4.0/DepotDownloader/Program.cs#L90-L123).
+Keira validates the tree, checks for nonempty materials and shaders, and
+selects `~/Library/Application Support/Keira/WallpaperEngine/assets`.
+It leaves existing installations and Steam's platform preference untouched.
+Scene playback, SceneScript and audio response each keep their existing setting.
+
+The desktop Steam client can still manage subscriptions. The Steam console
+instructions under **Sync subscriptions in Steam** apply to that separate
+workflow. Installing shared assets alone does not install the Windows desktop
+application or sync subscriptions.
+
+## Workshop presets
+
+For local downloads tagged Scene, Web or Video, Keira recognizes the
+[single-base preset format](https://github.com/Almamu/linux-wallpaperengine/issues/447).
+The manifest identifies a base Workshop item and a set of property values.
+Keira checks the public item's ID, app, kind, content rating and size before
+asking Steam for the base. Both downloads use the same authorized account.
+
+Keira assembles one independent project under the preset's ID. Only the
+base supplies playback content and property definitions. Supported overrides
+include booleans, sliders, colors, combo choices, text and local image files.
+Keira moves referenced PNG, JPEG, GIF and WebP files into the project under
+generated names. WebKit can resolve these names inside its existing read root.
+It never treats a preset as permission to read an external file.
+
+Private or unavailable dependencies, nested presets, self references,
+multiple dependencies, incompatible kinds and Application wallpapers are
+unsupported. Grouped downloads are limited to 8 GiB of reported size.
+Published projects must pass the normal checks for size, 20,000 entries,
+depth, regular files, links and playable content. The original Workshop
+subscription state and existing local copies remain unchanged.
+
+## Checking for updates
+
+In **Settings → Steam Workshop → Wallpaper Updates**, choose **Check Now**
+or enable **Check when Discover opens**. Automatic checks run at most once
+per 24 hours while Keira stays open. Guest mode pauses checks.
+
+Checks use the Workshop IDs of visible Local Downloads with Steam timestamps
+recorded by this version, including their base wallpapers. Requests go to
+Steam's public details endpoint in batches of up to 100 IDs. Keira compares
+the response to small receipts stored under
+`~/Library/Application Support/Keira/WorkshopReceipts`, outside the project.
+Folders replaced manually no longer match the receipt. Existing copies without
+a receipt and other imports are skipped.
+
+**View Update** opens the Workshop listing. Detection never overwrites local
+edits, changes subscriptions or runs downloaded content. Steam continues to
+manage updates for its own subscribed copies.

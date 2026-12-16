@@ -1,0 +1,268 @@
+// SPDX-License-Identifier: MIT
+
+import CoreImage
+import SceneInput
+import XCTest
+@testable import SceneDrawing
+
+final class ParticleMotionTests: XCTestCase {
+    private var folder: URL!
+    private let context = CIContext(options: [.workingColorSpace: NSNull(), .cacheIntermediates: false])
+    private let size = CGSize(width: 100, height: 80)
+    private let single: Object = ["name": "boxrandom", "instantaneous": 1, "rate": 0]
+
+    override func setUpWithError() throws {
+        folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        for (name, color, height) in [("red", CIColor.red, 16), ("blue", .blue, 16), ("bar", .red, 8), ("white", .white, 16)] {
+            let image = CIImage(color: color).cropped(to: CGRect(x: 0, y: 0, width: 16, height: height))
+            try context.writePNGRepresentation(of: image, to: folder.appending(path: name + ".png"), format: .RGBA8,
+                                               colorSpace: XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)))
+        }
+    }
+
+    override func tearDownWithError() throws {
+        if let folder { try FileManager.default.removeItem(at: folder) }
+    }
+
+    private func scene(
+        initializers: [Object] = [], operators: [Object] = [], emitter: Object? = nil,
+        material: String = "red.png", maxCount: Int = 1000, overrides: Object = [:],
+        wind: Object = [:], scale: String = "1 1 1"
+    ) throws -> SceneComposition {
+        let system: Object = [
+            "material": material, "emitter": [emitter ?? single], "maxcount": maxCount,
+            "initializer": [["name": "lifetimerandom", "min": 4] as Object] + initializers,
+            "operator": operators
+        ]
+        let project: Object = [
+            "general": wind.merging(["orthogonalprojection": ["width": 100, "height": 80]]) { $1 },
+            "objects": [["image": "blue.png", "size": "100 80"] as Object,
+                        ["particle": "system.json", "origin": "50 40 0", "id": 7,
+                         "instanceoverride": overrides, "scale": scale]]
+        ]
+        let url = folder.appending(path: "scene.json")
+        try JSONSerialization.data(withJSONObject: project).write(to: url)
+        try JSONSerialization.data(withJSONObject: system).write(to: folder.appending(path: "system.json"))
+        return try SceneComposition(archive: SceneArchive(manifestURL: url))
+    }
+
+    func testSceneWindDriftsInWorldSpaceAndRespectsLiveEnablement() throws {
+        let wind: Object = ["windenabled": ["value": 1, "user": "wind"],
+                            "winddirection": "3 4 0", "windstrength": 10]
+        let movement: [Object] = [["name": "movement"]]
+        let project = try scene(operators: movement, wind: wind, scale: "-2 1 1")
+        let drifted = try render(project, at: 2)
+        // Acceleration (6, 8) for two seconds puts the center at (62, 56).
+        // The rendered bitmap is read from the top scanline down.
+        XCTAssertEqual(red(drifted, 62, 24), 255)
+        XCTAssertEqual(red(drifted, 50, 40), 0)
+        XCTAssertEqual(red(drifted, 38, 24), 0)
+        _ = try render(project, at: 3)
+        XCTAssertEqual(try render(project, at: 2), drifted)
+        try project.update(properties: ["wind": "0"])
+        XCTAssertEqual(red(try render(project, at: 2), 50, 40), 255)
+        XCTAssertThrowsError(try scene(wind: wind))
+        for options: Object in [["winddirection": "0 0 0"], ["winddirection": "0 1 1"], ["windstrength": 10001]] {
+            XCTAssertThrowsError(try scene(operators: movement, wind: wind.merging(options) { $1 }))
+        }
+    }
+
+    private func render(_ scene: SceneComposition, at time: Double) throws -> [UInt8] {
+        let frame = try scene.frame(at: time, size: size, pointer: nil)
+        var bytes = [UInt8](repeating: 0, count: 100 * 80 * 4)
+        context.render(frame, toBitmap: &bytes, rowBytes: 400, bounds: frame.extent, format: .RGBA8, colorSpace: nil)
+        return bytes
+    }
+
+    private func red(_ pixels: [UInt8], _ x: Int, _ y: Int) -> Int {
+        Int(pixels[4 * (y * 100 + x)])
+    }
+
+    func testPositionAlphaAndSizeOscillationUseParticleAgeAndRadians() throws {
+        let shared: Object = ["frequencymin": 2 * Double.pi, "phasemin": 0, "phasemax": 0]
+        func wave(_ name: String, _ low: Double, _ high: Double) -> Object {
+            shared.merging(["name": name, "scalemin": low, "scalemax": high, "mask": "1 0 0"]) { $1 }
+        }
+        let delayed = single.merging(["delay": 0.5]) { $1 }
+        let project = try scene(operators: [
+            wave("oscillateposition", 12, 12), wave("oscillatealpha", 0.25, 1), wave("oscillatesize", 0.5, 2)
+        ], emitter: delayed)
+        XCTAssertEqual(red(try render(project, at: 0.25), 50, 40), 0)
+        let crest = try render(project, at: 0.75)
+        XCTAssertEqual(red(crest, 62, 40), 255)
+        XCTAssertEqual(red(crest, 68, 40), 255)
+        XCTAssertEqual(red(crest, 50, 40), 0)
+        let trough = try render(project, at: 1.25)
+        XCTAssertEqual(red(trough, 38, 40), 64, accuracy: 2)
+        XCTAssertEqual(red(trough, 41, 40), 0)
+        XCTAssertEqual(try render(project, at: 0.75), crest)
+    }
+
+    func testGustRespectsForwardOffsetAndMovementRequirement() throws {
+        let gust: Object = ["name": "turbulentvelocityrandom", "scale": 0, "forward": "0 1 0",
+                            "normal": "0 0 1", "offset": -Double.pi / 2, "speedmin": 18, "speedmax": 18]
+        let staticSprite = try scene(initializers: [gust])
+        XCTAssertEqual(red(try render(staticSprite, at: 1), 50, 40), 255)
+        let moving = try scene(initializers: [gust], operators: [["name": "movement"]])
+        let frame = try render(moving, at: 1)
+        XCTAssertEqual(red(frame, 68, 40), 255)
+        XCTAssertEqual(red(frame, 50, 40), 0)
+    }
+
+    func testZeroRadiusConeKeepsHeadingAndSign() throws {
+        let beam: Object = ["name": "sphererandom", "rate": 0, "instantaneous": 1, "cone": 1, "speedmin": 15]
+        let positive = try scene(operators: [["name": "movement"]], emitter: beam)
+        XCTAssertEqual(red(try render(positive, at: 1), 65, 40), 255)
+        let flipped = beam.merging(["sign": "-1 0 0"]) { $1 }
+        let negative = try scene(operators: [["name": "movement"]], emitter: flipped)
+        XCTAssertEqual(red(try render(negative, at: 1), 35, 40), 255)
+        XCTAssertThrowsError(try scene(emitter: beam.merging(["cone": 1.1]) { $1 }))
+    }
+
+    func testChangingTurbulenceAndBiasedSpeedAreSeekable() throws {
+        let project = try scene(
+            initializers: [
+                ["name": "velocityrandom", "speedmin": "-4 0 0", "speedmax": "6 0 0", "exponent": 3],
+                ["name": "turbulentvelocityrandom", "speedmin": 3, "noisespeed": 2, "phasemax": 1]
+            ],
+            operators: [
+                ["name": "movement", "drag": 0.2],
+                ["name": "turbulence", "noisespeed": 0.7, "noisescale": 0.1,
+                 "mask": "0 1 0", "speedmin": 5, "speedmax": 16],
+                ["name": "oscillatealpha", "frequencymin": 1, "frequencymax": 3]
+            ], emitter: ["name": "boxrandom", "rate": 2]
+        )
+        let reference = try render(project, at: 3.125)
+        XCTAssertNotEqual(try render(project, at: 3.625), reference)
+        _ = try render(project, at: 900_000_000)
+        XCTAssertEqual(try render(project, at: 3.125), reference)
+    }
+
+    func testRandomColorUsesOneInterpolationWeightForAllChannels() throws {
+        func pixel(from start: String, to end: String) throws -> [Int] {
+            let project = try scene(
+                initializers: [["name": "colorrandom", "min": start, "max": end, "exponent": 2]],
+                material: "white.png"
+            )
+            let bytes = try render(project, at: 0)
+            let index = (40 * 100 + 50) * 4
+            return bytes[index..<(index + 3)].map(Int.init)
+        }
+        let grey = try pixel(from: "0 0 0", to: "255 255 255")
+        XCTAssertEqual(grey[0], grey[1])
+        XCTAssertEqual(grey[1], grey[2])
+        XCTAssertGreaterThan(grey[0], 0)
+        XCTAssertLessThan(grey[0], 255)
+        let gradient = try pixel(from: "0 255 0", to: "255 0 255")
+        XCTAssertEqual(gradient[0], grey[0])
+        XCTAssertEqual(gradient[2], grey[0])
+        XCTAssertEqual(gradient[0] + gradient[1], 255, accuracy: 1)
+    }
+
+    func testAngularAccelerationAndNegativeDrag() throws {
+        let project = try scene(
+            initializers: [["name": "sizerandom", "min": 16], ["name": "velocityrandom", "speedmin": "10 0 0"]],
+            operators: [["name": "angularmovement", "force": "0 0 180"], ["name": "movement", "drag": -1]],
+            material: "bar.png"
+        )
+        let start = try render(project, at: 0)
+        XCTAssertEqual(red(start, 56, 40), 255)
+        XCTAssertEqual(red(start, 50, 46), 0)
+        let turned = try render(project, at: 1)
+        // A 90-degree turn and x displacement 10 * (e - 1).
+        XCTAssertEqual(red(turned, 67, 46), 255)
+        XCTAssertEqual(red(turned, 73, 40), 0)
+    }
+
+    func testRejectsInvalidRangesAndUnboundedGain() throws {
+        let invalid: [Object] = [
+            ["name": "oscillateposition", "frequencymin": -1],
+            ["name": "oscillatealpha", "scalemax": 1.01],
+            ["name": "oscillatesize", "phasemin": 3, "phasemax": 2],
+            ["name": "turbulence", "speedmin": "nan"],
+            ["name": "movement", "drag": -10], ["name": "angularmovement", "drag": -20]
+        ]
+        for item in invalid { XCTAssertThrowsError(try scene(operators: [item]), "\(item)") }
+        XCTAssertThrowsError(try scene(initializers: [["name": "alpharandom", "exponent": -1]]))
+        XCTAssertThrowsError(try scene(initializers: [["name": "turbulentvelocityrandom", "normal": "1 0 0"]]))
+        XCTAssertThrowsError(try scene(operators: Array(repeating: ["name": "oscillatealpha"], count: 25)))
+    }
+
+    func testFullPoolKeepsFirstBirthUntilItExpires() throws {
+        let project = try scene(
+            initializers: [["name": "velocityrandom", "min": "8 0 0"]],
+            operators: [["name": "movement"]],
+            emitter: ["name": "boxrandom", "rate": 10000, "instantaneous": 1], maxCount: 1
+        )
+        let initial = try render(project, at: 3)
+        XCTAssertEqual(red(initial, 74, 40), 255)
+        XCTAssertEqual(red(initial, 50, 40), 0)
+        XCTAssertEqual(red(try render(project, at: 4), 50, 40), 255)
+        XCTAssertEqual(try render(project, at: 900_000_003), initial)
+    }
+
+    func testClockAndCountHaveSeparateEmissionSemantics() throws {
+        let clock: Object = ["user": "clock", "value": 0]
+        let burst = try scene(overrides: ["count": 0, "rate": clock])
+        XCTAssertEqual(red(try render(burst, at: 0.1), 50, 40), 0)
+        try burst.update(properties: ["clock": "0.001"])
+        XCTAssertEqual(red(try render(burst, at: 0.1), 50, 40), 255)
+
+        let periodic = try scene(emitter: ["name": "boxrandom", "rate": 2],
+                                 overrides: ["rate": clock, "count": 0.5])
+        try periodic.update(properties: ["clock": "0.5"])
+        XCTAssertEqual(red(try render(periodic, at: 1.99), 50, 40), 0)
+        XCTAssertEqual(red(try render(periodic, at: 2), 50, 40), 255)
+        try periodic.update(properties: ["clock": "0"])
+        XCTAssertEqual(red(try render(periodic, at: 500), 50, 40), 0)
+
+        let omitted = try scene(emitter: ["name": "boxrandom"])
+        XCTAssertEqual(red(try render(omitted, at: 0.099), 50, 40), 0)
+        XCTAssertEqual(red(try render(omitted, at: 0.1), 50, 40), 255)
+        let silent = try scene(emitter: ["name": "boxrandom", "rate": 0])
+        XCTAssertEqual(red(try render(silent, at: 1), 50, 40), 0)
+    }
+
+    func testReservedRateUsesDesktopPercentAndPreservesOrdinaryClockLinks() throws {
+        let movement: [Object] = [["name": "movement"]]
+        let velocity: [Object] = [["name": "velocityrandom", "min": "10 0 0"]]
+        let builtin = try scene(initializers: velocity, operators: movement,
+                                overrides: ["rate": ["user": "rate", "value": 0]])
+        try builtin.update(properties: ["rate": "0"])
+        XCTAssertEqual(red(try render(builtin, at: 0.02), 70, 40), 255)
+        let standard = try scene(initializers: velocity, operators: movement, overrides: ["rate": 0.5])
+        XCTAssertEqual(red(try render(standard, at: 4), 70, 40), 255)
+    }
+
+    func testFullPoolPausesContinuousEmissionUntilRelease() throws {
+        let initializer: [Object] = [["name": "lifetimerandom", "min": 0.14, "max": 0.14]]
+        let emitter: Object = ["name": "boxrandom", "rate": 4]
+        let limited = try scene(initializers: initializer, emitter: emitter, maxCount: 1)
+        // The first sprite lives from .25 to .39. A fresh interval
+        // starts at .39, so the next sprite arrives at .64.
+        for (time, value) in [(0.25, 255), (0.51, 0), (0.65, 255), (0.52, 0), (1.04, 255)] {
+            XCTAssertEqual(red(try render(limited, at: time), 50, 40), value)
+        }
+        let spare = try scene(initializers: initializer, emitter: emitter, maxCount: 2)
+        XCTAssertEqual(red(try render(spare, at: 0.51), 50, 40), 255)
+    }
+
+    func testBirthWindowMatchesSequentialFixedLifetimePool() {
+        for period in [1, 2, 7, 13] {
+            for burst in [0, 1, 3, 8] {
+                for capacity in [1, 3, 6] {
+                    var accepted = Array(0..<min(burst, capacity))
+                    for tick in 1...32 {
+                        func alive(_ id: Int) -> Bool { tick - max(0, id - burst + 1) < period }
+                        accepted.removeAll { !alive($0) }
+                        if accepted.count < capacity { accepted.append(tick + burst - 1) }
+                        let window = ParticleBirths(attempts: tick, burst: burst, capacity: capacity, period: period)
+                        XCTAssertLessThanOrEqual(window.active.count, capacity)
+                        XCTAssertEqual(window.active.map { window[$0] }.filter(alive), accepted)
+                    }
+                }
+            }
+        }
+    }
+}

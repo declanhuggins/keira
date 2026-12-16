@@ -1,0 +1,625 @@
+// SPDX-License-Identifier: MIT
+
+import Foundation
+
+public enum SceneDrawingError: LocalizedError {
+    case invalid(String)
+    case unsupported(String)
+    case budget(String)
+    case empty
+
+    public var errorDescription: String? {
+        switch self {
+        case let .invalid(field): "Invalid scene \(field)."
+        case let .unsupported(feature): "Keira cannot draw \(feature)."
+        case let .budget(resource): "Scene exceeds the \(resource) limit."
+        case .empty: "No visible layers intersect the scene."
+        }
+    }
+}
+
+typealias Object = [String: Any]
+typealias Vector = SIMD4<Double>
+
+func document(_ data: Data, limit: Int, sceneScriptEnabled: Bool = false,
+              selecting options: Bindings? = nil, onSelection: (() -> Void)? = nil,
+              onDisabledScript: (() -> Void)? = nil) throws -> Object {
+    guard data.count <= limit else { throw SceneDrawingError.budget("JSON size") }
+    guard let root = try JSONSerialization.jsonObject(with: data) as? Object else {
+        throw SceneDrawingError.invalid("document")
+    }
+    var remaining = 100_000
+    var scriptBytes = 0
+    var scriptCount = 0
+    func validate(_ value: Any, depth: Int) throws -> Any? {
+        remaining -= 1
+        guard remaining >= 0, depth < 48 else { throw SceneDrawingError.budget("JSON complexity") }
+        if let dictionary = value as? Object {
+            let source = dictionary.present("script")
+            let active = source != nil && (source as? String) != ""
+            if active {
+                guard let source = source as? String else { throw SceneDrawingError.invalid("SceneScript") }
+                scriptCount += 1
+                scriptBytes += source.utf8.count
+                guard source.utf8.count <= 16_384, scriptCount <= 64, scriptBytes <= 131_072 else {
+                    throw SceneDrawingError.budget("SceneScript document")
+                }
+                guard sceneScriptEnabled || onDisabledScript != nil else {
+                    throw SceneDrawingError.unsupported("SceneScript")
+                }
+            }
+            // Validate the entire binding, including fields discarded below.
+            // Null dictionary entries stand for unset options in exported files.
+            var result = Object()
+            for (key, child) in dictionary {
+                let validated = try validate(child, depth: depth + 1)
+                if !(child is NSNull) || key == "value" { result[key] = validated }
+            }
+            if active && !sceneScriptEnabled { return result.present("value") }
+            return result
+        }
+        if let array = value as? [Any] {
+            // Null array slots matter, especially for texture sampler indices.
+            return try array.map { try validate($0, depth: depth + 1) ?? NSNull() }
+        }
+        return value
+    }
+    var selected = root
+    if let options, !sceneScriptEnabled, onDisabledScript != nil,
+       let objects = root["objects"] as? [Object], objects.count > 128 {
+        let variants = try SceneOptions(objects, bindings: options)
+        // Validate each inactive option independently, without retaining its
+        // data or running any code. Every node spends the original document
+        // complexity budget. The entire selected graph shares one set of
+        // script limits and will still be checked for dangling dependencies.
+        for group in variants.dormant {
+            for object in group { _ = try validate(object, depth: 2) }
+            scriptCount = 0
+            scriptBytes = 0
+        }
+        selected["objects"] = variants.selected
+        onSelection?()
+    }
+    guard let result = try validate(selected, depth: 0) as? Object else { throw SceneDrawingError.invalid("document") }
+    if !sceneScriptEnabled, let onDisabledScript {
+        for _ in 0..<scriptCount { onDisabledScript() }
+    }
+    return result
+}
+
+extension Dictionary where Key == String, Value == Any {
+    func present(_ key: String) -> Any? {
+        self[key] is NSNull ? nil : self[key]
+    }
+
+    /// Disabled options and empty editor metadata have no visual effect.
+    func rejectActive(_ fields: [String]) throws {
+        for key in fields {
+            guard let raw = self[key], !(raw is NSNull) else { continue }
+            if let array = raw as? [Any], array.isEmpty { continue }
+            if let object = raw as? Object, object.isEmpty { continue }
+            if let string = raw as? String, string.isEmpty || string == "0" || string == "false" { continue }
+            if let value = raw as? NSNumber, value.doubleValue == 0 { continue }
+            throw SceneDrawingError.unsupported(key)
+        }
+    }
+
+    func objects(_ key: String, limit: Int) throws -> [Object] {
+        guard let raw = present(key) else { return [] }
+        guard let items = raw as? [Object] else { throw SceneDrawingError.invalid(key) }
+        guard items.count <= limit else { throw SceneDrawingError.budget(key) }
+        return items
+    }
+
+    func text(_ key: String, default fallback: String = "") throws -> String {
+        guard let value = present(key) else { return fallback }
+        guard let string = value as? String, string.utf8.count <= 4_096 else {
+            throw SceneDrawingError.invalid(key)
+        }
+        return string
+    }
+}
+
+func number(_ raw: Any?, field: String, default fallback: Double) throws -> Double {
+    guard let raw, !(raw is NSNull) else { return fallback }
+    let result: Double?
+    switch raw {
+    case let numeric as NSNumber:
+        result = numeric.doubleValue
+    case let string as String:
+        switch string.lowercased() {
+        case "true": result = 1
+        case "false": result = 0
+        default: result = Double(string)
+        }
+    default: result = nil
+    }
+    guard let result, result.isFinite, abs(result) <= 10_000_000 else {
+        throw SceneDrawingError.invalid(field)
+    }
+    return result
+}
+
+func components(_ raw: Any?, field: String, default fallback: Vector, count: Int) throws -> Vector {
+    guard let raw, !(raw is NSNull) else { return fallback }
+    let parts: [Any]
+    if let array = raw as? [Any] {
+        parts = array
+    } else if let string = raw as? String {
+        guard string.utf8.count <= 512 else { throw SceneDrawingError.invalid(field) }
+        parts = string.split(whereSeparator: { $0.isWhitespace || $0 == "," }).map(String.init)
+    } else {
+        parts = [raw]
+    }
+    guard (1...4).contains(parts.count), count > 1 || parts.count == 1 else {
+        throw SceneDrawingError.invalid(field)
+    }
+    var result = fallback
+    for (i, part) in parts.enumerated() {
+        guard !(part is NSNull) else { throw SceneDrawingError.invalid(field) }
+        result[i] = try number(part, field: field, default: 0)
+    }
+    if parts.count == 1 && count > 1 {
+        for i in 1..<count { result[i] = result.x }
+    }
+    return result
+}
+
+/// One lazily sampled local clock for every track and script in a frame.
+/// Using the UTC offset at the sampled instant keeps the phase aligned to
+/// clock time across daylight-saving changes, including the repeated hour.
+final class SceneWallClock {
+    private var sampled: Date?
+    private var fraction: Double?
+    private var calendarParts: DateComponents?
+    private let zone: TimeZone
+
+    init(zone: TimeZone = .autoupdatingCurrent) { self.zone = zone }
+
+    func beginFrame(date: Date? = nil) {
+        sampled = date
+        fraction = nil
+        calendarParts = nil
+    }
+
+    var localCalendar: DateComponents {
+        if let calendarParts { return calendarParts }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone
+        let result = calendar.dateComponents([.year, .month, .day, .weekday], from: date)
+        calendarParts = result
+        return result
+    }
+
+    var date: Date {
+        if let sampled { return sampled }
+        let value = Date()
+        sampled = value
+        return value
+    }
+
+    var dayFraction: Double {
+        if let fraction { return fraction }
+        let now = date
+        let local = now.timeIntervalSince1970 + Double(zone.secondsFromGMT(for: now))
+        let phase = local / 86_400
+        let result = phase - floor(phase)
+        fraction = result
+        return result
+    }
+}
+
+/// Bindings are resolved while building a graph. The render loop never parses JSON or strings.
+struct Bindings {
+    let properties: [String: String]
+    private let scalarControls: Set<String>
+    private let scripts: SceneScripts?
+    private let clock: SceneWallClock
+    var usesSpectrum: Bool { scripts?.usesSpectrum == true }
+
+    init(_ properties: [String: String], scalarControls: Set<String> = [],
+         sceneScriptEnabled: Bool = false, previous: Bindings? = nil,
+         clock: SceneWallClock = SceneWallClock()) throws {
+        guard properties.count <= 1024,
+              properties.allSatisfy({ $0.key.utf8.count <= 256 && $0.value.utf8.count <= 4096 }) else {
+            throw SceneDrawingError.budget("user property")
+        }
+        self.properties = properties
+        self.scalarControls = scalarControls
+        self.clock = clock
+        scripts = sceneScriptEnabled ? SceneScripts(properties: properties, previous: previous?.scripts) : nil
+    }
+
+    func beginFrame(time: Double, canvas: CGSize, size: CGSize, pointer: CGPoint?, spectrum: [Float] = [],
+                    date: Date? = nil) throws {
+        clock.beginFrame(date: date)
+        try scripts?.advance(time: time, canvas: canvas, size: size, pointer: pointer, spectrum: spectrum, clock: clock)
+    }
+
+    func validateScripts(in scene: Object) throws {
+        try scripts?.validate(in: scene)
+    }
+
+    func resolved(_ raw: Any?, scriptedTrack: Bool = false) throws -> Any? {
+        if raw is NSNull { return nil }
+        guard let spec = raw as? Object else { return raw }
+        if !scriptedTrack { try spec.rejectActive(["script"]) }
+        guard spec["value"] != nil || spec["user"] != nil || spec["animation"] != nil || scriptedTrack else {
+            throw SceneDrawingError.invalid("property binding")
+        }
+        try spec.rejectActive(["audioresponse", "expression"])
+        guard let binding = spec.present("user") else { return spec.present("value") }
+        let descriptor = binding as? Object
+        guard let name = binding as? String ?? descriptor?["name"] as? String else {
+            throw SceneDrawingError.invalid("user property")
+        }
+        guard let value = properties[name] else { return spec.present("value") }
+        // An exported user descriptor contains an option token, including
+        // spaces and operator characters. It is distinct from an Inspector
+        // expression or an older sibling comparison on the binding itself.
+        if let choice = descriptor?.present("condition") {
+            if let token = choice as? String {
+                guard token.utf8.count <= 512 else { throw SceneDrawingError.invalid("condition") }
+                return value == token
+            }
+            if let number = choice as? NSNumber {
+                let token = Int64(exactly: number)?.description ?? number.stringValue
+                return value == token
+            }
+            throw SceneDrawingError.invalid("condition")
+        }
+        guard let expression = spec["condition"] as? String, !expression.isEmpty else { return value }
+        guard expression.utf8.count <= 512 else { throw SceneDrawingError.invalid("condition") }
+        let comparisons = ["===", "!==", "==", "!=", "<=", ">=", "<", ">"]
+        guard let comparison = comparisons.first(where: { expression.contains($0) }),
+              let delimiter = expression.range(of: comparison) else {
+            throw SceneDrawingError.unsupported("this user property condition")
+        }
+        let leftHand = expression[..<delimiter.lowerBound].trimmingCharacters(in: .whitespaces)
+        let rightHand = expression[delimiter.upperBound...].trimmingCharacters(in: .whitespaces)
+        guard leftHand == "value" || leftHand == name, !rightHand.isEmpty,
+              !rightHand.contains("&&"), !rightHand.contains("||") else {
+            throw SceneDrawingError.unsupported("this user property condition")
+        }
+        let match = rightHand.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+        switch comparison {
+        case "==", "===": return value == match
+        case "!=", "!==": return value != match
+        case "<", "<=", ">", ">=":
+            let left = try number(value, field: name, default: 0)
+            let right = try number(match, field: name, default: 0)
+            switch comparison {
+            case "<": return left < right
+            case "<=": return left <= right
+            case ">": return left > right
+            default: return left >= right
+            }
+        default: throw SceneDrawingError.unsupported("this user property condition")
+        }
+    }
+
+    func scalar(_ object: Object, _ key: String, _ fallback: Double = 0) throws -> Double {
+        if (object[key] as? Object)?.present("animation") != nil {
+            throw SceneDrawingError.unsupported("animation on \(key)")
+        }
+        return try number(resolved(object[key]), field: key, default: fallback)
+    }
+
+    func vector(_ object: Object, _ key: String, _ fallback: Vector = .zero,
+                count: Int = 3) throws -> Vector {
+        if (object[key] as? Object)?.present("animation") != nil {
+            throw SceneDrawingError.unsupported("animation on \(key)")
+        }
+        return try components(resolved(object[key]), field: key, default: fallback, count: count)
+    }
+
+    private func scriptOverrides(_ binding: Object?) throws -> Object {
+        var overrides = Object()
+        if let raw = binding?.present("scriptproperties") ?? binding?.present("scriptProperties") {
+            guard let controls = raw as? Object, controls.count <= 32 else {
+                throw SceneDrawingError.invalid("SceneScript controls")
+            }
+            for (name, control) in controls {
+                // A saved control may wrap an older user binding as its
+                // fallback. Resolve from the outside in, keeping the first
+                // live override and bounding chains independently of JSON.
+                var value: Any? = control
+                for _ in 0..<8 {
+                    guard let object = value as? Object else { break }
+                    try object.rejectActive(["animation"])
+                    value = try resolved(object)
+                }
+                guard !(value is Object) else { throw SceneDrawingError.budget("SceneScript control depth") }
+                if !(value is NSNull) { overrides[name] = value }
+            }
+        }
+        return overrides
+    }
+
+    func textTrack(_ raw: Any?) throws -> SceneTextTrack {
+        let binding = raw as? Object
+        let source = binding?["script"] as? String ?? ""
+        guard binding?.present("animation") == nil else { throw SceneDrawingError.unsupported("text timeline") }
+        var value = try resolved(raw, scriptedTrack: !source.isEmpty)
+        let user = binding?.present("user")
+        let descriptor = user as? Object
+        if let key = user as? String ?? descriptor?["name"] as? String,
+           scalarControls.contains(key), descriptor?.present("condition") == nil,
+           binding?.present("condition") == nil {
+            value = binding?.present("value")
+        }
+        guard let initial = (value ?? "") as? String, initial.utf8.count <= 4096 else {
+            throw SceneDrawingError.invalid("text")
+        }
+        guard !source.isEmpty else { return SceneTextTrack(initial: initial, script: nil) }
+        guard let scripts else { throw SceneDrawingError.unsupported("SceneScript") }
+        let slot = try scripts.bind(source, field: "text", base: .zero, width: 1,
+                                    overrides: scriptOverrides(binding), text: initial)
+        return SceneTextTrack(initial: initial, script: slot)
+    }
+
+    func track(_ object: Object, _ key: String, _ fallback: Vector,
+               count: Int = 1, relative: Bool = false) throws -> Track {
+        let binding = object[key] as? Object
+        let source = binding?["script"] as? String ?? ""
+        let raw = try resolved(object[key], scriptedTrack: !source.isEmpty)
+        let value = try components(raw, field: key, default: fallback, count: count)
+        var timeline: Track?
+        if let animation = binding?.present("animation") {
+            guard var spec = animation as? Object else { throw SceneDrawingError.invalid("timeline on \(key)") }
+            let transform = count == 3 && ["origin", "angles", "scale"].contains(key) && spec.present("options") != nil
+            if transform {
+                // On exported layer transforms, relative is a presence
+                // flag. A serialized false still selects offset mode.
+                spec["relative"] = spec["relative"] != nil
+            }
+            // An empty axis evaluates to zero, even in offset mode.
+            // An omitted axis disables the entire exported vector.
+            var base = value
+            var complete = true
+            if transform {
+                for index in 0..<3 {
+                    guard let keys = spec["c\(index)"] as? [Any] else { complete = false; continue }
+                    if keys.isEmpty { base[index] = 0 }
+                }
+            }
+            let parsed = try Track(base, timeline: spec, width: count, relative: relative, clock: clock)
+            if complete { timeline = parsed }
+        }
+        guard !source.isEmpty else { return timeline ?? Track(value) }
+        guard let scripts else { throw SceneDrawingError.unsupported("SceneScript") }
+        let overrides = try scriptOverrides(binding)
+        let slot = try scripts.bind(source, field: key, base: value, width: count,
+                                    overrides: overrides, timeline: timeline)
+        return Track(value, script: slot)
+    }
+}
+
+struct SceneTextTrack {
+    let initial: String
+    let script: SceneScriptBinding?
+    var value: String { script?.state.text ?? initial }
+    var isConstant: Bool { script == nil }
+}
+
+extension Vector {
+    static let white = Vector(repeating: 1)
+}
+
+struct Track {
+    private enum Mode: String { case loop, mirror, single, timeOfDay = "time_of_day" }
+    private enum Curve: String { case linear, step, smooth }
+    private struct Key {
+        let frame: Double
+        let value: Vector
+        let curve: Curve
+    }
+
+    private let base: Vector
+    private var script: SceneScriptBinding?
+    private var clock: SceneWallClock?
+    private var keys: [Key] = []
+    private var channels = [TimelineChannel]()
+    private var wrap = false
+    private var mode: Mode = .loop
+    private var fps: Double = 30
+    private var duration: Double = 0
+    private var relative = false
+
+    var isConstant: Bool { keys.isEmpty && channels.isEmpty && script == nil }
+
+    init(_ value: Vector, script: SceneScriptBinding? = nil) {
+        base = value
+        self.script = script
+    }
+
+    init(_ value: Vector, timeline: Object, width: Int, relative: Bool, clock: SceneWallClock? = nil) throws {
+        base = value
+        try timeline.rejectActive(["events", "audioresponse", "script"])
+        let options: Object
+        if let exported = timeline.present("options") {
+            guard let descriptor = exported as? Object, timeline.present("keyframes") == nil else {
+                throw SceneDrawingError.invalid("timeline options")
+            }
+            try descriptor.rejectActive(["events", "audioresponse", "script"])
+            options = descriptor
+        } else {
+            options = timeline
+        }
+        let raw = try options.text("mode", default: "loop").lowercased()
+        guard let mode = Mode(rawValue: raw == "timeofday" ? "time_of_day" : raw) else {
+            throw SceneDrawingError.unsupported("this timeline mode")
+        }
+        self.mode = mode
+        if mode == .timeOfDay { self.clock = clock }
+        self.relative = try number(timeline["relative"], field: "relative", default: relative ? 1 : 0) != 0
+        let fps = try number(options["fps"], field: "fps", default: 30)
+        guard fps > 0 && fps <= 1000 else { throw SceneDrawingError.invalid("fps") }
+        self.fps = try number(options["startpaused"], field: "startpaused", default: 0) == 0 ? fps : 0
+        if timeline.present("options") != nil {
+            duration = try number(options["length"], field: "timeline length", default: 0)
+            guard duration > 0, (1...4).contains(width) else { throw SceneDrawingError.invalid("timeline length") }
+            wrap = try number(options["wraploop"], field: "wraploop", default: 0) != 0 && mode == .loop
+            var remaining = 4096
+            for index in 0..<4 {
+                let name = "c\(index)"
+                guard timeline.present(name) != nil else { continue }
+                guard index < width else { throw SceneDrawingError.invalid("timeline channel") }
+                let entries = try timeline.objects(name, limit: remaining)
+                remaining -= entries.count
+                if !entries.isEmpty { channels.append(try TimelineChannel(index: index, entries: entries)) }
+            }
+            // A linked or preview-only timeline can carry timing metadata
+            // without keys. Its authored property value is already in base.
+            return
+        }
+        for entry in try timeline.objects("keyframes", limit: 4096) {
+            let frame = try number(entry["frame"], field: "keyframe", default: -1)
+            guard frame >= 0, frame > (keys.last?.frame ?? -1), let raw = entry.present("value") else {
+                throw SceneDrawingError.invalid("keyframe order or value")
+            }
+            guard let curve = try Curve(rawValue: entry.text("interpolation", default: "smooth").lowercased()) else {
+                throw SceneDrawingError.unsupported("this keyframe interpolation")
+            }
+            let sample = try components(raw, field: "keyframe", default: self.relative ? .zero : value, count: width)
+            keys.append(Key(frame: frame, value: sample, curve: curve))
+        }
+        guard let last = keys.last else { throw SceneDrawingError.invalid("empty animation") }
+        duration = try number(timeline["frames"], field: "frames", default: last.frame)
+        guard duration >= last.frame, duration > 0 else { throw SceneDrawingError.invalid("timeline length") }
+    }
+
+    func at(_ seconds: Double) -> Vector {
+        if let script { return script.value }
+        guard !channels.isEmpty || !keys.isEmpty else { return base }
+        let frame = seconds * fps
+        let position: Double
+        switch mode {
+        case .timeOfDay: position = (clock ?? SceneWallClock()).dayFraction * duration
+        case .single: position = min(frame, duration)
+        case .loop: position = frame.truncatingRemainder(dividingBy: duration)
+        case .mirror: position = duration - abs(frame.truncatingRemainder(dividingBy: duration * 2) - duration)
+        }
+        if !channels.isEmpty {
+            var value = base
+            for channel in channels {
+                value[channel.index] = channel.sample(position, wrap: wrap ? duration : nil) +
+                    (relative ? base[channel.index] : 0)
+            }
+            return value
+        }
+        guard let first = keys.first, let last = keys.last else { return base }
+        let offset = relative ? base : .zero
+        if position <= first.frame { return offset + first.value }
+        if position >= last.frame { return offset + last.value }
+
+        var lower = 0
+        var upper = keys.count - 1
+        while upper - lower > 1 {
+            let midpoint = (lower + upper) / 2
+            if keys[midpoint].frame <= position { lower = midpoint } else { upper = midpoint }
+        }
+        let left = keys[lower], right = keys[upper]
+        var t = (position - left.frame) / (right.frame - left.frame)
+        switch left.curve {
+        case .step: t = 0
+        case .smooth: t *= t * (3 - 2 * t)
+        case .linear: break
+        }
+        return offset + left.value + (right.value - left.value) * t
+    }
+}
+
+/// Exported timelines store independent component tracks. Never merge keys
+/// across components: doing so changes the curve of an unaffected component.
+private struct TimelineChannel {
+    private struct Handle {
+        let x, y: Double
+
+        init?(_ raw: Any?, direction: Double) throws {
+            guard let raw, !(raw is NSNull) else { return nil }
+            guard let object = raw as? Object else { throw SceneDrawingError.invalid("timeline handle") }
+            if let enabled = object["enabled"] as? NSNumber,
+               CFGetTypeID(enabled) == CFBooleanGetTypeID(), !enabled.boolValue { return nil }
+            let x = try number(object["x"], field: "handle x", default: 0)
+            guard (0...2).contains(x * direction) else { throw SceneDrawingError.invalid("timeline handle x") }
+            self.x = x
+            y = try number(object["y"], field: "handle y", default: 0)
+        }
+    }
+
+    private struct Key {
+        let frame, value: Double
+        let step: Bool
+        let front, back: Handle?
+    }
+
+    let index: Int
+    private let keys: [Key]
+
+    init(index: Int, entries: [Object]) throws {
+        self.index = index
+        var keys = [Key]()
+        for entry in entries {
+            let frame = try number(entry["frame"], field: "channel keyframe", default: -1)
+            guard frame >= 0, frame > (keys.last?.frame ?? -1), let raw = entry.present("value") else {
+                throw SceneDrawingError.invalid("channel keyframe order or value")
+            }
+            let step = (entry["step"] as? NSNumber).map {
+                CFGetTypeID($0) == CFBooleanGetTypeID() && $0.boolValue
+            } ?? false
+            keys.append(try Key(frame: frame, value: number(raw, field: "channel value", default: 0),
+                                step: step, front: Handle(entry["front"], direction: 1), back: Handle(entry["back"], direction: -1)))
+        }
+        self.keys = keys
+    }
+
+    func sample(_ frame: Double, wrap: Double?) -> Double {
+        guard let first = keys.first, let last = keys.last else { return 0 }
+        if keys.count == 1 { return first.value }
+        if frame < first.frame || frame > last.frame {
+            if let wrap, first.frame + wrap > last.frame {
+                let offset = frame < first.frame ? frame + wrap : frame
+                return interpolate(last, first, frame: offset, end: first.frame + wrap)
+            }
+            return frame < first.frame ? first.value : last.value
+        }
+        var lo = 0, hi = keys.count - 1
+        while hi - lo > 1 {
+            let mid = (lo + hi) / 2
+            if keys[mid].frame <= frame { lo = mid } else { hi = mid }
+        }
+        let a = keys[lo], b = keys[hi]
+        return interpolate(a, b, frame: frame, end: b.frame)
+    }
+
+    private func interpolate(_ a: Key, _ b: Key, frame: Double, end: Double) -> Double {
+        // The exported step flag belongs to the destination. Only the
+        // final authored frame changes value, including across a wrap.
+        let start = b.step ? max(a.frame, end - 1) : a.frame
+        if frame <= start { return a.value }
+        if frame >= end { return b.value }
+        let fraction = (frame - start) / (end - start)
+        let delta = b.value - a.value
+        if b.step || (a.front == nil && b.back == nil) { return a.value + fraction * delta }
+
+        // X is in half-segment units. A missing handle sits on its key.
+        // Handles can cross and still give a monotone time coordinate.
+        let x1 = (a.front?.x ?? 0) / 2
+        let x2 = 1 + (b.back?.x ?? 0) / 2
+        var t = fraction
+        if x1 != 1.0 / 3 || x2 != 2.0 / 3 {
+            var lo = 0.0, hi = 1.0
+            for _ in 0..<18 {
+                let u = 1 - t
+                let x = 3 * u * u * t * x1 + 3 * u * t * t * x2 + t * t * t
+                if x < fraction { lo = t } else { hi = t }
+                t = (lo + hi) / 2
+            }
+        }
+        let p1 = a.value + (a.front?.y ?? 0)
+        let p2 = b.value + (b.back?.y ?? 0)
+        let u = 1 - t
+        return u * u * u * a.value + 3 * u * u * t * p1 + 3 * u * t * t * p2 + t * t * t * b.value
+    }
+}
