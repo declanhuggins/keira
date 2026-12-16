@@ -10,7 +10,7 @@ If a wallpaper renders incorrectly, the [wallpaper report](https://github.com/de
 4. Include a regression test for a bug. For a visual fix, give the before and after behavior, hardware and OS version. Only share media you can redistribute.
 5. Open a draft pull request against `main`. Link the issue and record the checks you ran. Mark it ready when the change is complete. Resolve review conversations and bring your branch up to date with `main`. GitHub requires both checks and uses the PR title for the squash commit. The topic branch is removed after merging.
 
-Be considerate in reviews. Describe what you observed, share enough context to reproduce it and keep feedback about the code.
+Follow the [community code of conduct](docs/CODE_OF_CONDUCT.md) in reports and reviews. Describe what you observed and share enough context to reproduce it.
 
 ## Development setup
 
