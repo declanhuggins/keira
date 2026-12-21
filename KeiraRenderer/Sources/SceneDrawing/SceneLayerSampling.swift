@@ -16,11 +16,18 @@ final class SceneLayerSampling {
     /// Several independent warp passes each interpolate their input. Reserve
     /// a modest amount of the optional scratch budget for a finer working grid.
     /// The graph already charges the display-sized surface for every pass.
-    func reserveWarpDetail(_ source: CGRect, scale: CGFloat, stages: Int) -> CGRect? {
+    func reserveWarpDetail(_ source: CGRect, scale: CGFloat, stages: Int, caustics: Bool = false) -> CGRect? {
         guard source.origin == .zero, source == source.integral,
               (2...16_384).contains(source.width), (2...16_384).contains(source.height),
-              (0.25...0.75).contains(scale), (3...32).contains(stages) else { return nil }
-        let fine = min(1, scale * 1.75)
+              (0.25...0.75).contains(scale), ((caustics ? 2 : 3)...32).contains(stages) else { return nil }
+        let requested = min(1, scale * 1.75)
+        // Caustic lighting often spans a stack of individually animated
+        // cutouts. Leave a quarter of the remaining scratch for the next
+        // layers instead of consuming it all on the first large surface.
+        // Each extra texel is charged once per pass plus the initial upload.
+        let extraArea = 0.75 * CGFloat(available) / CGFloat(stages + 1)
+        let shared = sqrt(scale * scale + extraArea / (source.width * source.height))
+        let fine = caustics ? min(requested, shared) : requested
         let w = ceil(source.width * fine), h = ceil(source.height * fine)
         let base = ceil(source.width * scale) * ceil(source.height * scale)
         // Include the first upload. Large surfaces and additional layers

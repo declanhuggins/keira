@@ -46,6 +46,7 @@ final class SceneOverlayTests: XCTestCase {
             ["angles": ["script": "export function update(v){ v.z = 90; return v; }", "value": "0 0 0"]]
         ])
         XCTAssertTrue(bindings.usesSpectrum)
+        XCTAssertFalse(bindings.usesMedia)
         let meter = try bindings.track(layers[0], "alpha", .white)
         let clock = try bindings.textTrack(layers[1]["text"])
         let angle = try bindings.track(layers[2], "angles", .zero, count: 3)
@@ -112,6 +113,28 @@ final class SceneOverlayTests: XCTestCase {
             XCTAssertEqual(text.value, value)
         }
         XCTAssertThrowsError(try SceneMediaState(playback: .playing, title: "", artist: "", duration: .nan, position: 0))
+    }
+
+    func testMediaRemovalClearsRetainedPlaylistAndRestoresIdleTimeline() throws {
+        let (bindings, layers) = try load("""
+        export function init(v) { shared.list = ''; shared.duration = 1; }
+        export function mediaPropertiesChanged(event) {
+            if (event.title != '') { shared.list += event.title; }
+        }
+        export function mediaTimelineChanged(event) { shared.duration = event.duration; }
+        export function update(v) { return v; }
+        """, consumers: [["text": ["value": "", "script": """
+        export function update(v) { return shared.list + '/' + shared.duration; }
+        """]]])
+        XCTAssertTrue(bindings.usesMedia)
+        let text = try bindings.textTrack(layers[0]["text"])
+        let song = try SceneMediaState(playback: .playing, title: "Test", artist: "", duration: 10, position: 2)
+        let idle = try SceneMediaState(playback: .stopped, title: "", artist: "", duration: 0, position: 0)
+        for (state, expected) in [(idle, "/1"), (song, "Test/10"), (idle, "/1"), (song, "Test/10"), (nil, "/1")] {
+            bindings.overlay?.media = state
+            try bindings.beginFrame(time: 1, canvas: size, size: size, pointer: nil)
+            XCTAssertEqual(text.value, expected)
+        }
     }
 
     func testFaultRollsBackStateAndOptOutKeepsSavedValues() throws {

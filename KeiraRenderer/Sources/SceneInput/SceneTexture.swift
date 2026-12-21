@@ -243,7 +243,9 @@ enum SceneTexture {
         // A single, unpadded TEX with neither edge flag wraps across its
         // border. Never wrap an atlas frame into adjacent sprites.
         let wraps = frames.isEmpty && flags & (2 | 8) == 0 && width == storageWidth && height == storageHeight
-        let padded = frames.isEmpty && level == 0 && (width != originals[0].width || height != originals[0].height)
+        // An authored mip changes the decoded pixels, not the page pivot.
+        // The header envelope may be larger than the physical first mip.
+        let padded = frames.isEmpty && (width != originals[0].width || height != originals[0].height)
         return .texture(SceneTextureFrames(images: images, frames: frames, texFormat: format,
                                             repeatsAtEdges: wraps, nearestSampling: flags & 1 != 0,
                                             logicalSize: frames.first?.displaySize ?? CGSize(width: width, height: height),

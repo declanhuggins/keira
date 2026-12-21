@@ -29,8 +29,9 @@ public final class SceneComposition {
     /// resize or property changes and check this flag again after each update.
     public var isStatic: Bool { graph.isStatic }
     public var usesSpectrum: Bool { graph.bindings.usesSpectrum || graph.reactiveEffects }
+    public var usesMedia: Bool { graph.bindings.usesMedia }
     public var soundtrack: SceneSoundtrack { graph.soundtrack }
-    /// Optional explicit input. The desktop provider defaults to no metadata.
+    /// Optional explicit input. The desktop host must grant access separately.
     public func setMediaState(_ media: SceneMediaState?) { graph.bindings.overlay?.media = media }
     public func consumeSoundCommands() -> [String: Bool] { graph.bindings.overlay?.consumeSounds() ?? [:] }
 
@@ -805,6 +806,7 @@ private struct Graph {
                 layer.tint.isConstant && layer.brightness.isConstant ? input : nil
             let artworkSize = material.readsCanvas ? nil : input.extent.size
             var filtered = false
+            let caustics = layer.effects.first?.usesWaterCaustics == true
             let passCount = layer.effects.reduce(material.programs.count) { $0 + $1.fragmentCount }
             var target: CGRect?
             var pointScroll = false
@@ -853,11 +855,12 @@ private struct Graph {
                            scale >= 0.25, sampling.reserveSource(input.extent) {
                             target = bounds
                         } else if batch != nil, original != nil, sharedLayers[index] == nil, layer.mesh == nil,
-                                  !material.texture.nearestSampling, passCount >= 3, ceiling >= 1,
+                                  !material.texture.nearestSampling, passCount >= 2, ceiling >= 1,
                                   layer.effects.first?.samplesSource(at: 1) == false,
                                   layer.effects.last?.samplesSource(at: 0.5) == true,
-                                  layer.effects.dropLast().contains(where: { $0.samplesSource(at: 0.5) }),
-                                  let fine = sampling.reserveWarpDetail(input.extent, scale: scale, stages: passCount) {
+                                  caustics || layer.effects.dropLast().contains(where: { $0.samplesSource(at: 0.5) }),
+                                  let fine = sampling.reserveWarpDetail(input.extent, scale: scale, stages: passCount,
+                                                                        caustics: caustics) {
                             // A color pass before the first warp prevents the direct source path.
                             // Draw those passes on the finer grid without an initial mip reduction.
                             let fit = CGAffineTransform(scaleX: fine.width / input.extent.width,
@@ -1177,7 +1180,7 @@ private struct Graph {
                footprint <= 2, !point,
                batch.append(texture, transform: transform, alpha: alpha, blend: layer.blend,
                             mode: layer.colorBlend?.mode, footprint: detailedLayer == index ? 1 : footprint,
-                            sampling: sampling, clip: clip) {
+                            sampling: sampling, clip: clip, fittedEffect: !layer.effects.isEmpty) {
                 if layer.colorBlend != nil { try reserve(output) }
                 drawn = true
                 continue
@@ -1496,8 +1499,16 @@ private struct Layer {
             .replacingOccurrences(of: " ", with: "")
         switch alignment {
         case "center", "top", "bottom", "left", "right", "topleft", "topright", "bottomleft", "bottomright":
-            anchor = CGPoint(x: alignment.contains("left") ? 0 : alignment.contains("right") ? 1 : 0.5,
-                             y: alignment.contains("bottom") ? 0 : alignment.contains("top") ? 1 : 0.5)
+            let pivot = CGPoint(x: alignment.contains("left") ? 0 : alignment.contains("right") ? 1 : 0.5,
+                                y: alignment.contains("bottom") ? 0 : alignment.contains("top") ? 1 : 0.5)
+            // Only lit image planes center the intermediate effect page.
+            // The plain image path and articulated meshes use logical bounds.
+            if let material, material.imageLighting, !material.readsCanvas, model == nil,
+               !self.perspective, !effects.isEmpty {
+                anchor = material.texture.effectAnchor(pivot)
+            } else {
+                anchor = pivot
+            }
         default: throw SceneDrawingError.unsupported("layer alignment \(alignment)")
         }
         lit = try bindings.scalar(object, "lighting", material?.lighting == true ? 1 : 0) != 0

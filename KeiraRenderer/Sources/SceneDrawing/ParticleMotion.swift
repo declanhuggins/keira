@@ -151,6 +151,7 @@ struct ParticleGust {
     private let direction: Double
     private let scale: Double
     private let noiseSpeed: Double
+    private let scalarLaunch: Bool
 
     init(_ item: Object, bindings: Bindings) throws {
         // Presets such as embers omit both bounds and rely on a randomized launch speed.
@@ -167,15 +168,18 @@ struct ParticleGust {
             throw SceneDrawingError.unsupported("non-planar or invalid particle gust")
         }
         direction = normal.z > 0 ? 1 : -1
-        heading = try atan2(forward.y, forward.x) + direction * bindings.scalar(item, "offset")
+        let offset = try bindings.scalar(item, "offset")
+        heading = atan2(forward.y, forward.x) + direction * offset
+        scalarLaunch = item.present("forward") == nil && offset == 0
         try item.rejectActive(["audioresponse"])
     }
 
-    func sample(birth: Double, random: inout ParticleRandom) -> Vector {
+    func sample(birth: Double, random: inout ParticleRandom, travelScale: Double = 1) -> Vector {
         let t = (birth + phase.value(random.next())) * noiseSpeed
         let turn = 0.7 * sin(t) + 0.3 * sin(2.31 * t)
         let angle = heading + direction * .pi * scale * turn
-        return Vector(cos(angle), sin(angle), 0, 0) * speed.value(random.next())
+        let magnitude = speed.value(random.next()) * (scalarLaunch ? travelScale : 1)
+        return Vector(cos(angle), sin(angle), 0, 0) * magnitude
     }
 }
 

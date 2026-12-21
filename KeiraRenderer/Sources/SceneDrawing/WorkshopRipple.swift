@@ -54,6 +54,7 @@ final class WorkshopRipple {
         var sample = point
         defer { previous = (f.time, sample, active) }
         guard let old = previous, generation == stream.generation, f.time >= old.time,
+              f.time - old.time <= 0.25,
               strength > 0, brush > 0 else {
             pendingPress = active && pressed
             tick = f.time
@@ -72,7 +73,7 @@ final class WorkshopRipple {
         if active == old.active && steps == 0 { sample = old.point }
         // Even at minimum decay, a saturated byte loses at least one
         // level per tick. Do no work for a fully settled surface.
-        if f.time - lastMotion > 255.0 / 60 || grids?.0.width != width || grids?.0.height != height || elapsed > 0.25 {
+        if f.time - lastMotion > 255.0 / 60 || grids?.0.width != width || grids?.0.height != height {
             grids = nil
         }
         if steps > 0 {
@@ -146,12 +147,15 @@ final class WorkshopRipple {
         let end = SIMD2<Float>(Float(point.x), Float(point.y))
         let start = moving ? SIMD2<Float>(Float(old.point.x), Float(old.point.y)) : end
         let stride = (end - start) / Float(max(1, steps))
-        let force = (100 * hypot(stride.x, stride.y) + (pendingPress ? 5 : 0)) / 1.2
+        // Measure speed in the same units as the circular brush. Equal
+        // travel in pixels should inject equal energy along either axis.
+        let aspect = Float(height) / Float(width)
+        let force = (100 * hypot(stride.x, stride.y * aspect) + (pendingPress ? 5 : 0)) / 1.2
         for j in 0..<steps {
             if injecting {
                 let from = start + stride * Float(j)
                 try dispatch(stroke, a, b, [SIMD4(lowHalf: from, highHalf: stride),
-                    SIMD4(Float(60 / max(0.0001, brush)), force, reset && j == 0 ? 1 : 0, 0)])
+                    SIMD4(Float(60 / max(0.0001, brush)), force, reset && j == 0 ? 1 : 0, flow.w)])
                 swap(&a, &b)
             }
             try dispatch(step, a, b, [flow])
@@ -181,13 +185,23 @@ final class WorkshopRipple {
     // a capsule around each stroke, splitting its outward-facing normal.
     kernel void rippleStroke(texture2d<float, access::read> prior [[texture(0)]],
                              texture2d<float, access::write> next [[texture(1)]],
+                             texture2d<float> mask [[texture(2)]],
                              constant float4 *u [[buffer(0)]], uint2 p [[thread_position_in_grid]]) {
         float2 size(prior.get_width(), prior.get_height());
-        float2 local = (float2(p) + 0.5f) / size - u[0].xy;
-        float2 travel = u[0].zw;
+        float2 uv = (float2(p) + 0.5f) / size;
+        // A painted obstacle must not feed the adjacent water during
+        // the transport step, even on the initial injection frame.
+        if (u[1].w > 0 && mask.sample(edge, uv).r >= 0.5f) {
+            next.write(float4(0), p);
+            return;
+        }
+        // Project onto the segment in layer space. Correcting just the
+        // final radius skews diagonal strokes on wide or tall surfaces.
+        float2 metric(1, size.y / size.x);
+        float2 local = (uv - u[0].xy) * metric;
+        float2 travel = u[0].zw * metric;
         float t = dot(local, travel) / max(dot(travel, travel), 1e-12f);
         float2 radial = (local - saturate(t) * travel) * u[1].x;
-        radial.y *= size.y / size.x;
         float pressure = saturate(1 - length(radial)) * u[1].y;
         if (dot(travel,travel) > 0.01f && t != saturate(t)) pressure = 0;
         float4 base = u[1].z > 0 ? float4(0) : prior.read(p);
@@ -239,7 +253,8 @@ final class WorkshopRipple {
         float2 uv = (float2(p) + 0.5f) / float2(result.get_width(), result.get_height());
         float4 waves = state.sample(edge, uv);
         float2 normal = (waves.xy - waves.zw) * (waves.xy + waves.zw);
-        float4 pixel = art.sample(edge, uv - normal * u[0].x);
+        float2 displacement = normal * float2(1, float(state.get_width()) / state.get_height());
+        float4 pixel = art.sample(edge, uv - displacement * u[0].x);
         if (u[0].y > 0) {
             float light = dot(normal, u[0].zw) / max(1.0f, length(normal));
             float3 tint = mix(u[2].rgb, 1.0f + u[1].rgb, 0.5f * light + 0.5f);

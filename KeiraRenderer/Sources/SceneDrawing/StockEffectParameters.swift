@@ -10,7 +10,7 @@ enum StockEffectParameters {
         "blur": ["scale", "compositealpha", "compositecolor", "compositeoffset"],
         "blurprecise": ["scale"],
         "blurradial": ["center", "scale"],
-        "chromaticaberration": ["center", "centerfalloff", "strength"],
+        "chromaticaberration": ["center", "centerfalloff", "direction", "strength"],
         "cursorripple": ["rippledecay", "ripplescale", "ripplespeed", "ripplestrength"],
         "edgedetection": ["alpha", "outlinecolor", "outlinecolorbg", "detectmultiply", "detectthreshold", "size"],
         "fisheye": ["center", "distortion", "size"],

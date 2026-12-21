@@ -15,11 +15,13 @@ struct SpriteSequence {
             let sample = sequence.sample(progress: progress, seed: seed)
             try batch.appendTile(source, transform, color * tint, alpha * opacity, blend,
                                  page: sequence.page, tile: sample.tile,
-                                 edges: sequence.coverage ? SIMD2(-1, 0) : .zero, transition: sample.transition)
+                                 edges: sequence.coverage ? SIMD2(-1, 0) : .zero,
+                                 transition: SIMD4(sample.transition, sequence.maximumMip))
         }
     }
 
     let page: CIImage
+    private let maximumMip: Float
     private let coverage: Bool
     private let tiles: [(end: Double, uv: SIMD4<Float>)]
     private let multiplier: Double
@@ -39,6 +41,17 @@ struct SpriteSequence {
         page = first.source
         self.coverage = coverage
         let w = first.source.extent.width, h = first.source.extent.height
+        // A mip texel can only be shared safely when its whole footprint
+        // fits in one cell. Stop halving at the first odd page or tile edge,
+        // including the edges of frames used for interpolation.
+        var alignment = (Int(exactly: w) ?? 1) | (Int(exactly: h) ?? 1)
+        for frame in frames {
+            let r = frame.bounds
+            alignment |= (Int(exactly: r.minX) ?? 1) | (Int(exactly: r.minY) ?? 1)
+            alignment |= (Int(exactly: r.maxX) ?? 1) | (Int(exactly: r.maxY) ?? 1)
+            if alignment & 1 != 0 { break }
+        }
+        maximumMip = Float(alignment.trailingZeroBitCount)
         tiles = frames.map { frame in
             let r = frame.bounds
             return (frame.end / last.end,

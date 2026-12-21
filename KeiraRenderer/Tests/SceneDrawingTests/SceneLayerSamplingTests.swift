@@ -101,6 +101,20 @@ final class SceneLayerSamplingTests: XCTestCase {
         XCTAssertEqual(sampling.available, remaining)
     }
 
+    func testCausticWarpReservesDetailForForegroundCutouts() throws {
+        let sampling = SceneLayerSampling()
+        XCTAssertTrue(sampling.reserveSource(CGRect(x: 0, y: 0, width: 3072, height: 3072)))
+        let available = sampling.available
+        let large = CGRect(x: 0, y: 0, width: 2048, height: 1792)
+        let first = try XCTUnwrap(sampling.reserveWarpDetail(large, scale: 0.25, stages: 5, caustics: true))
+        XCTAssertGreaterThan(first.width, large.width * 0.25)
+        XCTAssertGreaterThan(sampling.available, available / 5)
+        let small = CGRect(x: 0, y: 0, width: 512, height: 256)
+        let second = try XCTUnwrap(sampling.reserveWarpDetail(small, scale: 0.25, stages: 2, caustics: true))
+        XCTAssertEqual(second.size, CGSize(width: 224, height: 112))
+        XCTAssertNil(sampling.reserveWarpDetail(small, scale: 0.25, stages: 1, caustics: true))
+    }
+
     func testWarpDetailFallsBackWithoutConsumingTheRestOfTheFrame() {
         let sampling = SceneLayerSampling()
         let source = CGRect(x: 0, y: 0, width: 2048, height: 1536)

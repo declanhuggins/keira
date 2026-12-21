@@ -47,7 +47,7 @@ final class SceneCanvas {
         /// Return false before encoding if a layer needs the regular CI graph.
         func append(_ texture: MTLTexture, transform: CGAffineTransform, alpha: Double = 1,
                     blend: Blend = .normal, mode: Int? = nil, footprint: CGFloat = 1, sampling: SceneLayerSampling? = nil,
-                    clip: CGRect = .zero) -> Bool {
+                    clip: CGRect = .zero, fittedEffect: Bool = false) -> Bool {
             guard let code = Self.blendCode(blend, mode) else { return false }
             let w = CGFloat(texture.width), h = CGFloat(texture.height)
             let sx = 2 / bounds.width, sy = -2 / bounds.height
@@ -56,7 +56,14 @@ final class SceneCanvas {
             var y = SIMD4<Float>(Float(transform.b * w * sy), Float(transform.d * h * sy),
                                  Float(transform.ty * sy + 1), 0)
             guard x.x.isFinite, x.y.isFinite, x.z.isFinite, y.x.isFinite, y.y.isFinite, y.z.isFinite else { return false }
-            if footprint > 2, texture.mipmapLevelCount > 1 {
+            if fittedEffect, transform.b == 0, transform.c == 0,
+               abs(transform.a - 1) < 0.01, abs(transform.d - 1) < 0.01,
+               transform.tx != transform.tx.rounded() || transform.ty != transform.ty.rounded() ||
+                transform.a != 1 || transform.d != 1 {
+                // Outside the mip range of any supported image. An effect
+                // already fitted to the screen needs reconstruction, not a mip.
+                y.w = 32
+            } else if footprint > 2, texture.mipmapLevelCount > 1 {
                 guard sampling?.reservePyramid(for: CGSize(width: w, height: h)) == true else { return false }
                 y.w = -Float(log2(footprint))
             } else if footprint > 1.00001, w >= 2, h >= 2, let sampling,
@@ -168,7 +175,23 @@ final class SceneCanvas {
         constexpr sampler bilinear(coord::normalized, address::clamp_to_edge, filter::linear);
         constexpr sampler trilinear(coord::normalized, address::clamp_to_edge, filter::linear, mip_filter::linear);
         float4 top = v.options.y < 0 ? image.sample(trilinear, v.uv, level(-v.options.y)) : image.sample(bilinear, v.uv);
-        if (v.options.y > 0) {
+        if (v.options.y == 32) {
+            // The effect has already filtered the source. A second linear
+            // interpolation makes thin, moving lines fade between texels.
+            // Apply the cubic correction along each axis, keeping the
+            // original linear coverage at cutouts and translucent borders.
+            float2 size(image.get_width(), image.get_height());
+            float2 phase = fract(v.uv * size - 0.5f);
+            float2 weight = 0.5f * phase * (1 - phase);
+            float2 dx(1.0f / size.x, 0), dy(0, 1.0f / size.y);
+            float4 x = image.sample(bilinear, v.uv - dx) + image.sample(bilinear, v.uv + dx);
+            float4 y = image.sample(bilinear, v.uv - dy) + image.sample(bilinear, v.uv + dy);
+            if (top.a >= 0.999f) {
+                float3 detail = (2 * top.rgb - x.rgb) * (x.a >= 1.999f ? weight.x : 0)
+                              + (2 * top.rgb - y.rgb) * (y.a >= 1.999f ? weight.y : 0);
+                top.rgb = clamp(top.rgb + detail, float3(0), max(top.rgb, 1.0f));
+            }
+        } else if (v.options.y > 0) {
             // Evaluate the four neighboring half-resolution texels on
             // demand, matching the two separate bilinear transforms.
             float2 size = float2(image.get_width()/2, image.get_height()/2);

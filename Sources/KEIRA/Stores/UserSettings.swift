@@ -64,6 +64,7 @@ final class UserSettings {
   var sceneAssetsDirectoryPath: String { didSet { persist() } }
   var enablesExperimentalSceneRuntime: Bool { didSet { persist() } }
   var allowsSceneScripts: Bool { didSet { persist() } }
+  var allowsSceneMediaIntegration: Bool { didSet { persist() } }
   var allowsSceneAudioResponse: Bool { didSet { persist() } }
   var enablesWorkshopDiscovery: Bool { didSet { persist() } }
   private(set) var customLibraryRoots: [URL]
@@ -257,6 +258,7 @@ final class UserSettings {
         forKey: Keys.enablesExperimentalSceneRuntime
       ) as? Bool ?? false
     allowsSceneScripts = defaults.object(forKey: Keys.allowsSceneScripts) as? Bool ?? false
+    allowsSceneMediaIntegration = defaults.object(forKey: Keys.allowsSceneMediaIntegration) as? Bool ?? false
     allowsSceneAudioResponse =
       defaults.object(
         forKey: Keys.allowsSceneAudioResponse
@@ -388,6 +390,7 @@ final class UserSettings {
     defaults.set(sceneAssetsDirectoryPath, forKey: Keys.sceneAssetsDirectoryPath)
     defaults.set(enablesExperimentalSceneRuntime, forKey: Keys.enablesExperimentalSceneRuntime)
     defaults.set(allowsSceneScripts, forKey: Keys.allowsSceneScripts)
+    defaults.set(allowsSceneMediaIntegration, forKey: Keys.allowsSceneMediaIntegration)
     defaults.set(allowsSceneAudioResponse, forKey: Keys.allowsSceneAudioResponse)
     defaults.set(enablesWorkshopDiscovery, forKey: Keys.enablesWorkshopDiscovery)
     defaults.set(customLibraryRoots.map(\.path), forKey: Keys.customLibraryRoots)
@@ -483,6 +486,7 @@ final class UserSettings {
     static let sceneAssetsDirectoryPath = "scene.assetsDirectoryPath"
     static let enablesExperimentalSceneRuntime = "scene.enablesExperimentalRuntime"
     static let allowsSceneScripts = "scene.allowsScripts"
+    static let allowsSceneMediaIntegration = "scene.allowsMediaIntegration"
     static let allowsSceneAudioResponse = "scene.allowsAudioResponse"
     static let enablesWorkshopDiscovery = "steam.workshopDiscoveryEnabled"
     static let customLibraryRoots = "library.customRoots"

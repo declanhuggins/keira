@@ -76,6 +76,13 @@ final class SceneOverlay {
     private var leftDown = false
     private(set) var cursorLayers = Set<Int>()
     private(set) var usesSpectrum = false
+    var usesMedia: Bool {
+        channels.contains { channel in
+            channel.program.functions.keys.contains {
+                ["mediaStatusChanged", "mediaPlaybackChanged", "mediaPropertiesChanged", "mediaTimelineChanged"].contains($0)
+            }
+        }
+    }
     private(set) var sounds = [String: Bool]()
     var active: Bool { !channels.isEmpty }
 
@@ -159,7 +166,11 @@ final class SceneOverlay {
         guard spectrum.isEmpty || (spectrum.count == 128 && spectrum.allSatisfy(\.isFinite)) else {
             throw SceneDrawingError.invalid("SceneScript spectrum")
         }
-        let reset = lastTime == nil || time < (lastTime ?? 0)
+        // Controllers can retain playlists and ignore empty metadata. A
+        // stopped or revoked session must also discard those cached labels.
+        let lostMedia = lastMedia != nil && (media == nil ||
+            (media?.playback == .stopped && lastMedia?.playback != .stopped))
+        let reset = lastTime == nil || time < (lastTime ?? 0) || lostMedia
         let tick = OverlayFrame(time: time, delta: reset ? 0 : time - (lastTime ?? time), date: date,
                                 size: size, cursor: pointer, down: down, spectrum: spectrum,
                                 shared: reset ? [:] : shared, seed: reset ? 1 : seed)

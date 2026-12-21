@@ -31,6 +31,7 @@ final class SceneMediaPropertiesTests: XCTestCase {
         export function update(value) { return album + artist + name; }
         """
         let (bindings, track) = try label(source)
+        XCTAssertTrue(bindings.usesMedia)
         func check(_ media: SceneMediaState?, _ expected: String, at time: Double = 2) throws {
             bindings.overlay?.media = media
             try bindings.beginFrame(time: time, canvas: size, size: size, pointer: nil)
@@ -45,6 +46,7 @@ final class SceneMediaPropertiesTests: XCTestCase {
         try check(nil, "")
         try check(first, "ABC", at: 1)
         let (disabled, saved) = try label(source, enabled: false, skipped: 1)
+        XCTAssertFalse(disabled.usesMedia)
         try disabled.beginFrame(time: 1, canvas: size, size: size, pointer: nil)
         XCTAssertEqual(saved.value, "Editor label")
     }
@@ -62,5 +64,56 @@ final class SceneMediaPropertiesTests: XCTestCase {
         XCTAssertEqual(saved.value, "Editor label")
         XCTAssertThrowsError(try SceneMediaState(playback: .paused, title: "", artist: "",
                                                  albumTitle: String(repeating: "x", count: 1025), duration: 1, position: 1))
+    }
+
+    func testDirectTransportAndStatusEventsDriveLabelsAtFrozenSceneTime() throws {
+        let (bindings, track) = try label("""
+        let label = '', seconds = 0, playback = 0, active = false;
+        export function mediaStatusChanged(e) { active = e.enabled; }
+        export function mediaPlaybackChanged(e) { playback = e.state; }
+        export function mediaTimelineChanged(e) { seconds = e.position / e.duration; }
+        export function mediaPropertiesChanged(e) { label = e.title; }
+        export function update(v) {
+            if (!active) return 'off';
+            if (playback == MediaPlaybackEvent.PLAYBACK_STOPPED) return 'idle';
+            return label + (playback == MediaPlaybackEvent.PLAYBACK_PAUSED ? ' paused ' : ' playing ') + seconds;
+        }
+        """)
+        func check(_ media: SceneMediaState?, _ value: String) throws {
+            bindings.overlay?.media = media
+            try bindings.beginFrame(time: 2, canvas: size, size: size, pointer: nil)
+            XCTAssertEqual(track.value, value)
+        }
+        try check(nil, "off")
+        try check(SceneMediaState(playback: .stopped, title: "", artist: "", duration: 0, position: 0), "idle")
+        try check(SceneMediaState(playback: .playing, title: "A", artist: "", duration: 60, position: 30), "A playing 0.5")
+        try check(SceneMediaState(playback: .paused, title: "A", artist: "", duration: 60, position: 30), "A paused 0.5")
+        try check(SceneMediaState(playback: .paused, title: "A", artist: "", duration: 60, position: 15), "A paused 0.25")
+        try check(SceneMediaState(playback: .playing, title: "B", artist: "", duration: 0, position: 0), "B playing 0")
+        try check(nil, "off")
+    }
+
+    func testPlaybackVisibilityAndCrossPropertyFallback() throws {
+        let bindings = try Bindings([:], sceneScriptEnabled: true)
+        let source = """
+        export function mediaPlaybackChanged(e) {
+            if (e.state == MediaPlaybackEvent.PLAYBACK_PLAYING || e.state == MediaPlaybackEvent.PLAYBACK_PAUSED) {
+                thisLayer.visible = true;
+            } else if (e.state === MediaPlaybackEvent.PLAYBACK_STOPPED) {
+                thisLayer.visible = false;
+            }
+        }
+        """
+        let visibility = try bindings.track(["visible": ["value": true, "script": source]], "visible", .white)
+        XCTAssertTrue(bindings.usesMedia)
+        try bindings.beginFrame(time: 1, canvas: size, size: size, pointer: nil)
+        XCTAssertEqual(visibility.at(1).x, 0)
+        for state: SceneMediaState.Playback in [.playing, .paused, .stopped] {
+            bindings.overlay?.media = try SceneMediaState(playback: state, title: "", artist: "", duration: 0, position: 0)
+            try bindings.beginFrame(time: 1, canvas: size, size: size, pointer: nil)
+            XCTAssertEqual(visibility.at(1).x, state == .stopped ? 0 : 1)
+        }
+        XCTAssertThrowsError(try SceneScriptProgram("export function init(v){thisLayer.alpha = 1;}" + source))
+        XCTAssertThrowsError(try SceneScriptProgram("export function mediaTimelineChanged(e){value = e.title;}"))
     }
 }

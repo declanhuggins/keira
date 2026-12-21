@@ -10,11 +10,17 @@ struct SceneScriptProgram {
     enum Event: String {
         case initialize = "init", update, applyUserProperties, resizeScreen
         case cursorEnter, cursorMove, cursorLeave, cursorClick, mediaPropertiesChanged
+        case mediaStatusChanged, mediaPlaybackChanged, mediaTimelineChanged
     }
 
     var usesCursorEvents: Bool {
         handlers[.cursorEnter] != nil || handlers[.cursorMove] != nil ||
             handlers[.cursorLeave] != nil || handlers[.cursorClick] != nil
+    }
+
+    var usesMedia: Bool {
+        handlers[.mediaPropertiesChanged] != nil || handlers[.mediaStatusChanged] != nil ||
+            handlers[.mediaPlaybackChanged] != nil || handlers[.mediaTimelineChanged] != nil
     }
 
     // Collect var declarations once per function, including branches that
@@ -138,6 +144,7 @@ private struct Parser {
     private(set) var referencesLayers = false
     private(set) var controlsTexture = false
     private var currentFunction = ""
+    private var layerWrites = Set<String>()
     private var variables = Set<String>()
     private var timerCallback = false
     private var timerHandles = Set<String>()
@@ -342,6 +349,10 @@ private struct Parser {
                               SceneMediaState.emptyProperties[key] != nil else { throw Self.syntax }
                     }
                 }
+                if event == .mediaStatusChanged || event == .mediaPlaybackChanged || event == .mediaTimelineChanged {
+                    guard let argument = parameters.first, !handler.body.isEmpty,
+                          Self.directMedia(handler.body, event: event, argument: argument) else { throw Self.syntax }
+                }
                 handlers[event] = handler
             } else {
                 // A formatting helper can carry an export marker. Accept
@@ -365,8 +376,46 @@ private struct Parser {
             return (.init(statements: []), [:])
         }
         guard !handlers.isEmpty, exportedHelpers.isSubset(of: argumentCounts.keys) else { throw Self.syntax }
+        if handlers[.mediaPlaybackChanged] != nil || handlers[.mediaStatusChanged] != nil ||
+            handlers[.mediaTimelineChanged] != nil {
+            // One property script cannot also change a sibling layer property.
+            guard layerWrites.count <= 1 else { throw Self.syntax }
+        }
         try validateCalls()
         return (.init(statements: globals, variables: variables), handlers)
+    }
+
+    // Keep unsupported callbacks on the saved-value path. These handlers
+    // can cache a scalar, compare playback flags, or set layer visibility.
+    private static func directMedia(_ body: [Statement], event: Program.Event, argument: String) -> Bool {
+        func accepts(_ expression: Expression) -> Bool {
+            switch expression {
+            case .literal(.boolean), .literal(.number): return true
+            case .member(.variable(argument), let key):
+                switch event {
+                case .mediaStatusChanged: return key == "enabled"
+                case .mediaPlaybackChanged: return key == "state"
+                case .mediaTimelineChanged: return key == "duration" || key == "position"
+                default: return false
+                }
+            case .binary(let op, let lhs, let rhs):
+                if op == "/", event == .mediaTimelineChanged,
+                   case .member(.variable(argument), "duration") = rhs { return accepts(lhs) }
+                return ["==", "===", "!=", "!==", "&&", "||"].contains(op) && accepts(lhs) && accepts(rhs)
+            default: return false
+            }
+        }
+        return body.allSatisfy { statement in
+            switch statement {
+            case .assign(let name, let field, "=", let value):
+                return (field == nil || ((name == "thisLayer" || name == "thisObject") && field == "visible")) &&
+                    accepts(value)
+            case .branch(let test, let yes, let no):
+                return accepts(test) && directMedia(yes, event: event, argument: argument) &&
+                    directMedia(no, event: event, argument: argument)
+            default: return false
+            }
+        }
     }
 
     private var isDeclaration: Bool { token == "let" || token == "var" || token == "const" }
@@ -506,6 +555,7 @@ private struct Parser {
         }
         index += 1
         let operand: Expression = try operation == "++" || operation == "--" ? .literal(.number(1)) : expression()
+        if let field, name == "thisLayer" || name == "thisObject" { layerWrites.insert(field) }
         if operation == "=", field == nil, case .timer = operand { timerHandles.insert(name) }
         take(";")
         return .assign(name, field: field, operation: operation, operand)
@@ -565,6 +615,17 @@ private struct Parser {
                 try node()
                 let field = try identifier()
                 if case .variable("shared") = left { sharedReads.insert(field) }
+                if case .variable("MediaPlaybackEvent") = left {
+                    let playback: SceneMediaState.Playback
+                    switch field {
+                    case "PLAYBACK_STOPPED": playback = .stopped
+                    case "PLAYBACK_PLAYING": playback = .playing
+                    case "PLAYBACK_PAUSED": playback = .paused
+                    default: throw Self.syntax
+                    }
+                    left = .literal(.number(Double(playback.rawValue)))
+                    continue
+                }
                 // The provider supplies pointer coordinates only. Keep
                 // button-dependent hover handlers eligible for saved values.
                 if case .variable("input") = left, field == "cursorLeftDown" {

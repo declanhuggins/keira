@@ -395,6 +395,7 @@ private struct SpriteEmitter {
     private var angularForce: Double?
     private var oscillators = [ParticleOscillator]()
     private var gusts = [ParticleGust]()
+    private let gustTravelScale: Double
     private var fields = [ParticleTurbulence]()
     private var forces = [ParticleAttraction]()
     private var forcePath: ParticleCursorPath?
@@ -563,6 +564,16 @@ private struct SpriteEmitter {
                 angularForce = try bindings.vector(item, "force").z
             default: throw SceneDrawingError.unsupported("particle operator \(name)")
             }
+        }
+        // Isolated scalar gusts cover a reference distance over the mean
+        // authored lifetime. Sprite probes give 1.8 s of travel with a
+        // 0.5 s floor. Layer lifetime changes duration independently.
+        // An impulse added to another velocity stays in scene units/s.
+        if velocity.low == .zero, velocity.high == .zero, radialSpeed.low == .zero,
+           radialSpeed.high == .zero, sequence == nil {
+            gustTravelScale = 1.8 / max(0.5, (lifetime.low.x + lifetime.high.x) * 0.5)
+        } else {
+            gustTravelScale = 1
         }
         let maxAge = max(lifetime.low.x, lifetime.high.x) * lifetimeMultiplier
         maximumLifetime = maxAge
@@ -906,7 +917,9 @@ private struct SpriteEmitter {
                 let planar = hypot(heading.x, heading.y)
                 let unit = heading / max(0.0001, world == nil && lens == nil ? planar : hypot(planar, heading.z))
                 speed = velocity.sample(&random) + unit * radialSpeed.scalar(&random) + sequenceSpeed
-                for gust in gusts { speed += gust.sample(birth: start, random: &motion) }
+                for gust in gusts {
+                    speed += gust.sample(birth: start, random: &motion, travelScale: rope == nil ? gustTravelScale : 1)
+                }
                 speed *= speedMultiplier
             }
             if record {

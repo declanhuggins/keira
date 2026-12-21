@@ -156,7 +156,11 @@ enum SurfaceMotion {
             lookup = 0.5f + float2(c * p.x - s * p.y, -s * p.x - c * p.y);
         }
         float4 reflected = image.sample(edge,lookup);
-        float3 rgb = blendRGB(base.rgb, reflected.rgb, int(clamp(u[4].x, 0.0f, 32.0f)));
+        int blend = int(clamp(u[4].x, 0.0f, 32.0f));
+        float3 rgb = blendRGB(base.rgb, reflected.rgb, blend);
+        // Limit additive light before applying the painted coverage.
+        // A faint reflection should leave detail in bright sand and foam.
+        if (blend == 9) rgb = min(rgb, float3(1));
         return float4(mix(base.rgb, rgb, coverage), saturate(base.a + coverage * reflected.a));
     }
     """

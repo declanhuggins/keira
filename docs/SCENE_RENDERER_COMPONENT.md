@@ -317,6 +317,14 @@ rates retain current opacity. Random lifetimes may need an extra pool of
 earlier births. These births spend
 the same frame allowance. Velocity alignment does not change atlas age.
 
+For a standalone scalar turbulent launch, sprites and sprite trails scale
+initial speed by 1.8 seconds divided by the mean authored lifetime, with
+a 0.5-second minimum divisor. This approximates the travel measured in
+isolated emitter tests. Instance lifetime changes how long particles last.
+Explicit forward vectors, nonzero angle offsets and additional initial
+velocities keep the authored speed. The turbulence field and random
+placement of individual fog sprites can still differ between players.
+
 Particle draws submit up to 4,096 instances at a time. The shared per-frame
 limits are 65,536 simulated births, 2,097,152 simulation operations, 256
 draw runs and 134,217,728 pixels of sprite coverage. Animated emission
@@ -329,8 +337,10 @@ Rope trails sample each particle's trajectory in seconds and map one
 texture across the path. Neighboring sections share their edges. The
 viewport scales trail width independently of the emitter transform.
 The Metal pass prefilters small immutable sprites up to 2,048 pixels on
-each axis. Partial atlas cells sample only the original level to avoid
-bleeding across frames. All retained levels count toward the cache budget.
+each axis. Atlas filtering stops at the coarsest level with all frame
+edges aligned to whole texels. Both samples in an animated transition
+stay inside their own cells. All retained levels count toward the cache
+budget.
 
 World-space 2D emitters rotate the launch with the layer while gravity
 stays in scene coordinates. Exported box emitters with omitted bounds

@@ -417,6 +417,7 @@ struct Bindings {
     let overlay: SceneOverlay?
     private let clock: SceneWallClock
     var usesSpectrum: Bool { scripts?.usesSpectrum == true || overlay?.usesSpectrum == true }
+    var usesMedia: Bool { scripts?.usesMedia == true || overlay?.usesMedia == true }
     var cursorLayers: Set<Int> { overlay?.active == true ? (overlay?.cursorLayers ?? []) : (scripts?.cursorLayers ?? []) }
 
     func setScriptLayers(_ layers: [ScriptLayer]) {
@@ -469,7 +470,7 @@ struct Bindings {
             return
         }
         try scripts?.advance(time: time, canvas: canvas, size: size, pointer: pointer, spectrum: spectrum,
-                             clock: clock, cursorHits: cursorHits, mediaProperties: overlay?.media?.properties,
+                             clock: clock, cursorHits: cursorHits, media: overlay?.media,
                              pointerDown: pointerDown)
     }
 

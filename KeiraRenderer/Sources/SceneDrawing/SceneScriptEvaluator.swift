@@ -130,8 +130,22 @@ final class ScriptEvaluator {
             if !frame.changed.isEmpty { try event(.applyUserProperties, argument: .namespace(.changes)) }
             if frame.resized { try event(.resizeScreen, argument: .size(frame.size)) }
         }
-        if initial ? frame.mediaProperties != nil : frame.mediaChanged {
-            try event(.mediaPropertiesChanged, argument: .namespace(.media))
+        if slot.program.usesMedia {
+            let previous = initial ? nil : frame.previousMedia
+            let current = frame.media
+            if initial || (current == nil) != (previous == nil) {
+                try event(.mediaStatusChanged, argument: .namespace(.media))
+            }
+            if initial || current?.playback != previous?.playback {
+                try event(.mediaPlaybackChanged, argument: .namespace(.media))
+            }
+            if current?.properties != previous?.properties {
+                try event(.mediaPropertiesChanged, argument: .namespace(.media))
+            }
+            if let current, current.playback != .stopped, current.duration > 0,
+               current.position != previous?.position || current.duration != previous?.duration {
+                try event(.mediaTimelineChanged, argument: .namespace(.media))
+            }
         }
         if let layer = slot.cursorLayer {
             let hit = frame.cursorHits[layer]
@@ -488,7 +502,14 @@ final class ScriptEvaluator {
         case .namespace(.controls): return slot.controls[field] ?? .undefined
         case .namespace(.user): return frame.properties[field] ?? .undefined
         case .namespace(.changes): return changes[field] ?? .undefined
-        case .namespace(.media): return .text(frame.mediaProperties?[field] ?? "")
+        case .namespace(.media):
+            switch field {
+            case "enabled": return .boolean(frame.media != nil)
+            case "state": return .number(Double(frame.media?.playback.rawValue ?? 0))
+            case "duration": return .number(frame.media?.duration ?? 0)
+            case "position": return .number(frame.media?.position ?? 0)
+            default: return .text(frame.media?.properties[field] ?? "")
+            }
         case .namespace(.layer):
             if field == slot.field { return current }
         case .layer(let index):

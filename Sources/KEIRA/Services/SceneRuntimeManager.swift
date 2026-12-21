@@ -453,6 +453,12 @@ final class SceneRuntimeManager {
     var batteryRenderLimits: BatteryRenderLimits?
     private var providerCapabilities = Set<String>()
     private let spectrumDelivery = SceneSpectrumDelivery()
+    private let mediaDelivery = SceneMediaDelivery()
+    var allowsMediaIntegration = false {
+        didSet {
+            if oldValue != allowsMediaIntegration { updateMediaDelivery() }
+        }
+    }
     private var pendingLiveUserProperties: [String: JSONValue]?
     private var livePropertyFlushTask: Task<Void, Never>?
     private var userRequestedMute = false
@@ -721,6 +727,7 @@ final class SceneRuntimeManager {
             }
             pendingProjectSwitchRequestToken = requestToken
             spectrumDelivery.stop()
+            mediaDelivery.stop()
             do {
                 resetFallbackSnapshot(at: switchConfiguration.fallbackSnapshotURL)
                 var framing = presentation
@@ -1196,6 +1203,7 @@ final class SceneRuntimeManager {
         recordPlaybackIntent()
         desiredAction = .pause
         spectrumDelivery.stop()
+        mediaDelivery.stop()
         guard let process, process.isRunning else { return }
         // Loading a replacement is forced awake until its first frame is the
         // committed handoff boundary. Preserve the desired policy now and
@@ -1595,8 +1603,21 @@ final class SceneRuntimeManager {
         )
     }
 
+    private func updateMediaDelivery() {
+        guard allowsMediaIntegration, isRunning, desiredAction == .play || desiredAction == .mute,
+              pendingReadinessGeneration == nil, pendingProjectSwitchRequestToken == nil,
+              let handle = controlWriteHandle, let configuration = activeLaunchConfiguration,
+              SceneMediaDelivery.enabled(consent: allowsMediaIntegration, environment: configuration.environment,
+                                         capabilities: providerCapabilities, executable: configuration.executableURL) else {
+            mediaDelivery.stop()
+            return
+        }
+        mediaDelivery.start(pipe: handle)
+    }
+
     private func applyDesiredPlaybackAction() {
         guard let process, process.isRunning else { return }
+        updateMediaDelivery()
         if desiredAction == .play || desiredAction == .mute,
            let handle = controlWriteHandle, let environment = activeLaunchConfiguration?.environment,
            SceneSpectrumDelivery.enabled(environment: environment, capabilities: providerCapabilities) {
@@ -1788,6 +1809,7 @@ final class SceneRuntimeManager {
 
     private func closeControlChannel() {
         spectrumDelivery.stop()
+        mediaDelivery.stop()
         livePropertyFlushTask?.cancel()
         livePropertyFlushTask = nil
         pendingLiveUserProperties = nil

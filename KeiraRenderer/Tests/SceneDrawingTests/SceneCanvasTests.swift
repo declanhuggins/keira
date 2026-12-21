@@ -80,6 +80,34 @@ final class SceneCanvasTests: XCTestCase {
         XCTAssertTrue(filtered === darker)
     }
 
+    func testFittedEffectKeepsThinLinesWithoutChangingCutoutCoverage() throws {
+        let renderer = try makeRenderer()
+        func row(_ background: CIColor, fitted: Bool) throws -> [UInt8] {
+            let stream = renderer.stream
+            let batch = try XCTUnwrap(renderer.canvas?.batch(renderer: renderer, bounds: rect, clear: .zero))
+            let result = try renderer.renderFrame(consumingQueue: stream.queue) {
+                let stripe = CIImage(color: .white).cropped(to: CGRect(x: 8, y: 0, width: 1, height: 16))
+                let art = stripe.composited(over: CIImage(color: background).cropped(to: rect))
+                let image = try renderer.flatten(art, bounds: rect)
+                let texture = try XCTUnwrap(renderer.texture(for: image))
+                let placement = CGAffineTransform(translationX: 0.5, y: 0)
+                XCTAssertTrue(batch.append(texture, transform: placement, fittedEffect: fitted))
+                var canvas = CIImage(color: .clear).cropped(to: rect)
+                try batch.flush(over: &canvas)
+                return canvas
+            }
+            return samples(result, renderer)
+        }
+        let original = try row(.black, fitted: false)
+        let fitted = try row(.black, fitted: true)
+        for x in [8, 9] {
+            let offset = (8 * 16 + x) * 4
+            XCTAssertGreaterThan(fitted[offset], original[offset])
+            XCTAssertEqual(fitted[offset + 3], 255)
+        }
+        XCTAssertEqual(try row(.clear, fitted: true), try row(.clear, fitted: false))
+    }
+
     func testDirectWarpRetainsHighlightRange() throws {
         let renderer = try makeRenderer()
         let source = CIImage(color: .white).cropped(to: rect)

@@ -42,6 +42,7 @@ struct LayerEffect {
         !programs.isEmpty || trail != nil || fluid != nil
     }
     var generatesAudioBars: Bool { audioBars != nil }
+    var usesWaterCaustics: Bool { surface?.isWaterCaustics == true }
     var usesCursorRipple: Bool { filter?.ripple != nil }
     func clearsSilentBars(at time: Double) -> Bool {
         audioBars?.hasBaseline(at: time) == false && visible.at(time).x != 0
@@ -180,7 +181,8 @@ struct LayerEffect {
             trail = try TemporalBlur(authored, bindings: bindings, resources: resources)
         } else if parts.count == 3, let kind = SurfaceEffect.Kind.names[name],
            !(kind == .spin && parameters0["size"] == nil && parameters0["ratio"] == nil && parameters0["center"] == nil),
-           !(kind == .fringe && parameters0["centerfalloff"] == nil && parameters0["ui_editor_properties_center_falloff"] == nil),
+           !(kind == .fringe && (parameters0["amount"] != nil || parameters0["angle"] != nil)
+             && parameters0["centerfalloff"] == nil && authored.first?["combos"] == nil),
            !(kind == .scroll && parameters0["speed"] != nil),
            !(authored.isEmpty && (kind == .pulse || kind == .shake || kind == .scroll)) {
             if kind == .filmgrain, let pass = try SampledEffectLayout.grain.resolve(

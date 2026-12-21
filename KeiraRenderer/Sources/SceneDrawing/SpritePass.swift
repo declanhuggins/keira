@@ -36,8 +36,8 @@ final class SpriteBatch {
         let placement: SIMD4<Float>
         let color: SIMD4<Float>
         let tile: SIMD4<Float>
-        /// Offset to the next equal-sized atlas cell and its blend weight.
-        let transition: SIMD3<Float>
+        /// Offset to the next equal-sized atlas cell, blend weight and safe mip limit.
+        let transition: SIMD4<Float>
     }
     struct Run {
         let source: CIImage
@@ -101,7 +101,7 @@ final class SpriteBatch {
 
     func appendTile(_ image: CIImage, _ matrix: CGAffineTransform, _ tint: Vector,
                     _ opacity: Double, _ blend: Blend, page: CIImage, tile: SIMD4<Float>,
-                    edges: SIMD2<Float> = .zero, transition: SIMD3<Float> = .zero) throws {
+                    edges: SIMD2<Float> = .zero, transition: SIMD4<Float> = .zero) throws {
         let source = try Source(page, extent: image.extent, blend: blend)
         _ = try append(source, matrix, tint, opacity, tile: tile, edges: edges, transition: transition)
     }
@@ -132,7 +132,7 @@ final class SpriteBatch {
 
     func append(_ source: Source, _ matrix: CGAffineTransform, _ tint: Vector,
                 _ opacity: Double, tile: SIMD4<Float> = SIMD4(0, 0, 1, 1), edges: SIMD2<Float> = .zero,
-                endDelta: SIMD2<Double>? = nil, transition: SIMD3<Float> = .zero) throws -> Bool {
+                endDelta: SIMD2<Double>? = nil, transition: SIMD4<Float> = .zero) throws -> Bool {
         let page = source.page
         let add = source.additive
         let width = source.size.x, height = source.size.y
@@ -398,10 +398,10 @@ final class SpritePass {
     private static let shader = """
     #include <metal_stdlib>
     using namespace metal;
-    struct Sprite { float4 axes, pos, color, tile; float3 transition; };
+    struct Sprite { float4 axes, pos, color, tile, transition; };
     struct Vertex {
         float4 pos [[position]]; float2 uv; float4 color;
-        float2 edges [[flat]]; float4 tile [[flat]]; float3 transition [[flat]];
+        float2 edges [[flat]]; float4 tile [[flat]]; float4 transition [[flat]];
     };
     vertex Vertex placeSprite(uint v [[vertex_id]], uint i [[instance_id]], device const Sprite *data [[buffer(0)]],
                               constant float2 &scale [[buffer(1)]]) {
@@ -424,20 +424,25 @@ final class SpritePass {
                                 constant float2 &params [[buffer(0)]]) {
         float strength = params.x;
         constexpr sampler s(address::clamp_to_edge, filter::linear);
-        float2 inset = 0.5 / float2(color.get_width(),color.get_height());
-        // An atlas must never sample an adjacent cell. Only complete
-        // standalone images can use the prefiltered levels.
         constexpr sampler filtered(address::clamp_to_edge, filter::linear, mip_filter::linear);
-        float2 uv = clamp(v.uv,v.tile.xy + inset,v.tile.zw - inset);
         // Thin ribbons and additive highlights lose their bright centers
         // when a mip averages both transparent edges into the same texel.
         // Keep one extra level of detail while retaining trilinear filtering.
         float lodBias = v.edges.y < 0 ? -1.0f : params.y;
-        float4 tex = all(v.tile == float4(0,0,1,1))
-            ? color.sample(filtered,v.uv,bias(lodBias)) : color.sample(s,uv);
-        if (v.transition.z > 0) {
-            // Reuse the inset UV so both samples stay inside their cell.
-            tex = mix(tex, color.sample(s,uv + v.transition.xy), v.transition.z);
+        float4 tex;
+        if (all(v.tile == float4(0,0,1,1))) {
+            tex = color.sample(filtered, v.uv, bias(lodBias));
+        } else {
+            // Respect the original footprint before clamping edges. The
+            // half-texel inset must cover the coarser trilinear sample too.
+            float limit = min(v.transition.w, float(color.get_num_mip_levels() - 1));
+            float lod = clamp(color.calculate_unclamped_lod(filtered, v.uv) + lodBias, 0.0f, limit);
+            float2 inset = exp2(ceil(lod) - 1) / float2(color.get_width(),color.get_height());
+            float2 uv = clamp(v.uv, v.tile.xy + inset, v.tile.zw - inset);
+            tex = color.sample(filtered, uv, level(lod));
+            if (v.transition.z > 0) {
+                tex = mix(tex, color.sample(filtered, uv + v.transition.xy, level(lod)), v.transition.z);
+            }
         }
         // R8 particle sheets encode coverage in their single channel.
         // The grayscale RGB already equals premultiplied white.

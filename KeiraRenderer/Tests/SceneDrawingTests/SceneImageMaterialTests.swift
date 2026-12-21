@@ -211,6 +211,32 @@ final class SceneImageMaterialTests: XCTestCase {
         XCTAssertEqual(Int(rgba[2]), 128, accuracy: 2)
     }
 
+    func testLitEffectPlaneUsesThePhysicalPagePivotWithoutMovingPlainArtwork() throws {
+        try requireMeshOutput()
+        // Red BC1 blocks on a 32 x 32 page, cropped to the top-left 24 x 24.
+        var data = Data("TEXV0005\0TEXI0001\0".utf8)
+        func words(_ values: [UInt32]) {
+            for word in values { withUnsafeBytes(of: word.littleEndian) { data.append(contentsOf: $0) } }
+        }
+        words([7, 2, 32, 32, 24, 24, 0])
+        data.append(contentsOf: "TEXB0003\0".utf8)
+        words([1, .max, 1, 32, 32, 0, 0, 512])
+        for _ in 0..<64 { words([0xf800, 0]) }
+        try data.write(to: directory.appendingPathComponent("page.tex"))
+        let opacity: Object = ["file": "effects/opacity/effect.json",
+                               "passes": [["constantshadervalues": ["alpha": 1]]]]
+        func make(_ lit: Int, _ effects: [Object]) throws -> SceneComposition {
+            try scene("genericimage4", maps: ["page.tex"], flags: ["LIGHTING": lit],
+                      parameters: [:], effects: effects, ambient: "1 1 1")
+        }
+        let lit = try make(1, [opacity])
+        XCTAssertGreaterThan(try pixel(lit, x: 18, y: 5)[0], 220)
+        XCTAssertGreaterThan(try pixel(lit, x: 22, y: 5)[1], 220)
+        XCTAssertGreaterThan(try pixel(lit, x: 18, y: 2)[1], 220)
+        XCTAssertGreaterThan(try pixel(make(1, []), x: 22, y: 2)[0], 220)
+        XCTAssertGreaterThan(try pixel(make(0, [opacity]), x: 22, y: 2)[0], 220)
+    }
+
     func testLitImageBatchPreservesDisplaySpaceFade() throws {
         try requireMeshOutput()
         let pass: Object = ["shader": "genericimage4", "textures": ["white.png"], "combos": ["LIGHTING": 1]]

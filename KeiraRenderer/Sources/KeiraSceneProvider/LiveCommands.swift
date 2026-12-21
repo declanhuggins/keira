@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import Foundation
+import SceneDrawing
 
 /// Decode exact types. JSON booleans and numbers must never substitute for
 /// each other in consent, mute, scaling or framing fields.
@@ -65,6 +66,31 @@ struct PreviewPointer {
 
 struct MuteUpdate: Decodable { let muted: Bool }
 struct SpectrumUpdate: Decodable { let bins: Data }
+
+struct MediaUpdate: Decodable {
+    private struct Track: Decodable {
+        let state: Int
+        let title, artist, albumTitle, albumArtist: String
+        let duration, position: Double
+    }
+    private let track: Track?
+
+    static func read(_ data: Data) throws -> SceneMediaState? {
+        guard data.count < 512 else { throw ProviderError.configuration("media") }
+        guard let track = try JSONDecoder().decode(Self.self, from: data).track else { return nil }
+        let labels = [track.title, track.artist, track.albumTitle, track.albumArtist]
+        guard let playback = SceneMediaState.Playback(rawValue: track.state),
+              labels.allSatisfy({ $0.utf8.count <= 160 && $0.rangeOfCharacter(from: .controlCharacters) == nil }),
+              (0...2_592_000).contains(track.duration), (0...2_592_000).contains(track.position),
+              track.duration.rounded(.down) == track.duration, track.position.rounded(.down) == track.position,
+              track.duration == 0 || track.position <= track.duration,
+              playback != .stopped || (labels.allSatisfy(\.isEmpty) && track.duration == 0 && track.position == 0)
+        else { throw ProviderError.configuration("media") }
+        return try SceneMediaState(playback: playback, title: track.title, artist: track.artist,
+                                   albumTitle: track.albumTitle, albumArtist: track.albumArtist,
+                                   duration: track.duration, position: track.position)
+    }
+}
 
 struct LivePresentation: Decodable {
     let outputScalingMode: Int

@@ -115,13 +115,14 @@ final class SceneCommandTests: XCTestCase {
         let gray = CIImage(color: CIColor(red: 0.5, green: 0.5, blue: 0.5)).cropped(to: box)
         let signal = CIImage(color: CIColor(red: 0.75, green: 0.75, blue: 0.75)).cropped(to: box)
         let black = CIImage(color: .black).cropped(to: box)
-        func sample(_ power: Float, fused: Bool, masked: Bool = false) throws -> UInt8 {
+        func sample(_ power: Float, fused: Bool, masked: Bool = false, blend: Float = 12) throws -> UInt8 {
             var uniforms = [SIMD4<Float>](repeating: .zero, count: fused ? 24 : 12)
             uniforms[0] = SIMD4(Float(SurfaceEffect.Kind.filmgrain.rawValue), 0, 1, masked ? 3 : 2)
             uniforms[2].x = 1
             uniforms[3].x = 10
             uniforms[4].x = power
             uniforms[5].x = 1
+            uniforms[6].x = blend
             var inputs: [CIImage?] = [gray, masked ? black : nil, signal, nil]
             if fused {
                 uniforms[12].x = Float(SurfaceEffect.Kind.iris.rawValue)
@@ -132,9 +133,10 @@ final class SceneCommandTests: XCTestCase {
         let original = pixel(gray)[0]
         let bright = try sample(0.5, fused: false)
         XCTAssertGreaterThan(bright, try sample(5, fused: false))
-        // Two 0.75 samples shaped at exponent 0.5 give 0.75 before
-        // centering. The same bright input darkens at high exponents.
-        XCTAssertEqual(Int(bright), 159, accuracy: 2)
+        // Two 0.75 fields at exponent 0.5 produce 0.75. Soft light
+        // brings mid-gray halfway toward sqrt(0.5). Multiply takes it to 0.375.
+        XCTAssertEqual(Int(bright), 154, accuracy: 2)
+        XCTAssertEqual(Int(try sample(0.5, fused: true, blend: 2)), 96, accuracy: 2)
         XCTAssertEqual(Int(try sample(5, fused: true)), 71, accuracy: 2)
         XCTAssertEqual(try sample(0.5, fused: true), bright)
         XCTAssertEqual(try sample(0.5, fused: false, masked: true), original)

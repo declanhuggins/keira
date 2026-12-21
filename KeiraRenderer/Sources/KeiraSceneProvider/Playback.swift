@@ -59,6 +59,7 @@ final class Playback {
     private var desktopFrames = DesktopFrameQueue()
     private var switchTask: Task<Void, Never>?
     private var spectrum: [Float] = []
+    private var mediaExpiry: Task<Void, Never>?
     private var parentMonitor: DispatchSourceProcess?
     private static let encoders = DispatchSemaphore(value: 2)
     // Match the authored SDR framebuffer's encoded interpolation and alpha
@@ -183,6 +184,24 @@ final class Playback {
         canPlay && config.audioResponse && frames.composition.usesSpectrum
     }
 
+    private var wantsMedia: Bool { canPlay && config.scripts && frames.composition.usesMedia }
+
+    private func updateMedia(_ media: SceneMediaState?) {
+        mediaExpiry?.cancel()
+        mediaExpiry = nil
+        frames.composition.setMediaState(media)
+        if media != nil {
+            // Dropped clear packets or a stalled reader must not leave a
+            // private song title displayed indefinitely.
+            mediaExpiry = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(5)) } catch { return }
+                self?.updateMedia(nil)
+            }
+        }
+        needsFrame = true
+        if timer == nil && displayLink == nil { tick() }
+    }
+
     private func syncSound() {
         guard canPlay else { return }
         frames.composition.soundtrack.setPlayback(paused: paused, muted: config.muted,
@@ -209,7 +228,7 @@ final class Playback {
 
     private func ready(request: String? = nil) throws {
         let id = config.preview ? surface.map { IOSurfaceGetID($0) } : nil
-        try channel.respond(surface: id, request: request, wantsSpectrum: wantsSpectrum)
+        try channel.respond(surface: id, request: request, wantsSpectrum: wantsSpectrum, wantsMedia: wantsMedia)
     }
 
     private static func enqueue(_ frame: FrozenFrame, to url: URL) {
@@ -366,6 +385,7 @@ final class Playback {
                 self.paused = paused
                 self.syncSound()
                 self.updateClock()
+                if paused, self.mediaExpiry != nil { self.updateMedia(nil) }
             }
             source.resume()
             observers.append(source)
@@ -418,6 +438,12 @@ final class Playback {
                 let bins = try decoder.decode(SpectrumUpdate.self, from: data).bins
                 guard bins.count == 128 else { return }
                 spectrum = bins.map { Float($0) / 255 }
+                return
+            case "set-media-v1":
+                guard wantsMedia else { return }
+                let media = try MediaUpdate.read(data)
+                guard !paused || media == nil else { return }
+                updateMedia(media)
                 return
             case "load-project-v1":
                 guard switchTask == nil else { throw ProviderError.configuration("switch already pending") }
@@ -479,6 +505,8 @@ final class Playback {
                 desktopFrames = DesktopFrameQueue()
                 clock = SceneFrameClock()
                 spectrum = []
+                mediaExpiry?.cancel()
+                mediaExpiry = nil
                 budget = RenderBudget(config: next)
                 syncSound()
                 updateClock()
@@ -496,6 +524,7 @@ final class Playback {
         timer?.invalidate()
         desktopFrames.waitUntilIdle()
         switchTask?.cancel()
+        mediaExpiry?.cancel()
         parentMonitor?.cancel()
         frames.composition.soundtrack.setPlayback(paused: true, muted: true, volume: 0, rate: 1)
         pipe?.cancel()

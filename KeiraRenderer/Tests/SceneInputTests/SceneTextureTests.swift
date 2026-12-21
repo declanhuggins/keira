@@ -29,6 +29,21 @@ final class SceneTextureTests: XCTestCase {
         XCTAssertEqual(frame.pageSize, CGSize(width: 2, height: 1))
     }
 
+    func testReducedMipKeepsItsOriginalPhysicalPageForLayerPlacement() throws {
+        let dir = try FixtureDirectory()
+        let first = texture(Data(repeating: 0, count: 32), format: 7, width: 8,
+                            height: 8, visibleWidth: 6, levels: 2)
+        let small = words(4, 4, 0, 0, 8) + Data(repeating: 0, count: 8)
+        _ = try dir.write("materials/padded.tex", first + small)
+        let archive = try SceneArchive(manifestURL: dir.write("scene.json", Data("{}".utf8)))
+        guard case let .texture(page) = try archive.visual(at: "padded", decodedByteLimit: 128) else {
+            return XCTFail("Expected a static image")
+        }
+        XCTAssertEqual(page.images.first?.width, 3)
+        XCTAssertEqual(page.logicalSize, CGSize(width: 6, height: 8))
+        XCTAssertEqual(page.pageSize, CGSize(width: 8, height: 8))
+    }
+
     func testNearestSamplingAndAddressModeAreIndependent() throws {
         let dir = try FixtureDirectory()
         let archive = try SceneArchive(manifestURL: dir.write("scene.json", "{}"))

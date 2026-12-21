@@ -172,6 +172,27 @@ final class ParticleMotionTests: XCTestCase {
         XCTAssertEqual(red(frame, 50, 40), 0)
     }
 
+    func testScalarGustUsesAuthoredLifetimeBeforeInstanceOverrides() throws {
+        let gust: Object = ["name": "turbulentvelocityrandom", "scale": 0, "speedmin": 20, "speedmax": 20]
+        let life: Object = ["name": "lifetimerandom", "min": 3, "max": 5]
+        let movement: [Object] = [["name": "movement"]]
+        // 20 * 1.8 / 4 = 9 units per second, regardless of the sampled
+        // lifetime. Layer speed still multiplies this velocity.
+        let plume = try scene(initializers: [life, gust], operators: movement, overrides: ["lifetime": 2, "speed": 2])
+        let frame = try render(plume, at: 1)
+        XCTAssertEqual(red(frame, 50, 22), 255)
+        XCTAssertEqual(red(frame, 50, 31), 0)
+        let brief = try scene(initializers: [["name": "lifetimerandom", "min": 0.25], gust], operators: movement)
+        XCTAssertEqual(red(try render(brief, at: 0.125), 50, 31), 255)
+
+        // A chosen heading or a second velocity initializer requests a
+        // direct impulse rather than the scalar travel convention.
+        let directed = try scene(initializers: [gust.merging(["forward": "0 1 0"]) { $1 }], operators: movement)
+        XCTAssertEqual(red(try render(directed, at: 1), 50, 20), 255)
+        let mixed = try scene(initializers: [gust, ["name": "velocityrandom", "min": "10 0 0"]], operators: movement)
+        XCTAssertEqual(red(try render(mixed, at: 1), 60, 20), 255)
+    }
+
     func testZeroRadiusConeKeepsHeadingAndSign() throws {
         let beam: Object = ["name": "sphererandom", "rate": 0, "instantaneous": 1, "cone": 1, "speedmin": 15]
         let positive = try scene(operators: [["name": "movement"]], emitter: beam)

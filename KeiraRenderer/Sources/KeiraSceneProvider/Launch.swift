@@ -48,7 +48,7 @@ struct HostChannel {
     }
 
     func respond(error: Error? = nil, surface: UInt32? = nil, request: String? = nil,
-                 starting: Bool = false, wantsSpectrum: Bool = false) throws {
+                 starting: Bool = false, wantsSpectrum: Bool = false, wantsMedia: Bool = false) throws {
         var record: [String: Any] = [
             "pid": ProcessInfo.processInfo.processIdentifier, "token": token, "protocolVersion": 1,
             "status": starting ? "starting" : (error == nil ? "ready" : "error")
@@ -60,6 +60,7 @@ struct HostChannel {
             var features = ["live-user-properties-v1", "live-project-switch-v1", "live-presentation-v1",
                             "switch-presentation-v1", "live-muted-v1", "async-snapshot-v1"]
             if wantsSpectrum { features.append("host-spectrum-v1") }
+            if wantsMedia { features.append("host-media-v1") }
             if !starting { record["capabilities"] = features }
             if let surface { record["previewSurfaceID"] = surface }
         }

@@ -44,6 +44,43 @@ final class IrisAndCoverageTests: XCTestCase {
         XCTAssertEqual(try edge(0), [128, 128, 128])
     }
 
+    func testAdditiveReflectionLimitsHighlightsBeforeApplyingOpacity() throws {
+        let assets = try resources()
+        let source = CIImage(color: CIColor(red: 0.8, green: 0.25, blue: 0)).cropped(to: rect)
+        func reflected(_ alpha: Double, mode: Int) throws -> [UInt8] {
+            let pass: Object = ["constantshadervalues": ["alpha": alpha], "combos": ["BLENDMODE": mode]]
+            let effect = try SurfaceEffect(kind: .reflection, passes: [pass],
+                                           bindings: Bindings([:]), resources: assets)
+            return try pixel(effect.apply(to: source, time: 0, spectrum: [], pointer: .zero, previousLayers: [:]))
+        }
+        let base = try reflected(0, mode: 9)
+        let full = try reflected(1, mode: 9)
+        let faint = try reflected(0.25, mode: 9)
+        XCTAssertEqual(full[0], 255)
+        XCTAssertGreaterThan(faint[1], base[1])
+        for channel in 0..<3 {
+            XCTAssertEqual(Int(faint[channel]), (3 * Int(base[channel]) + Int(full[channel])) / 4, accuracy: 2)
+        }
+        XCTAssertEqual(try reflected(0.25, mode: 0), base)
+    }
+
+    func testWaveSamplesReflectionOnceWhenSubpixelOffsetsCancel() throws {
+        let assets = try resources()
+        let source = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 32, width: 256, height: 32))
+            .composited(over: CIImage(color: .black).cropped(to: rect))
+        let halfPixel = 0.5 / rect.height
+        let pass: Object = ["constantshadervalues": ["offset": halfPixel], "combos": ["BLENDMODE": 0]]
+        let reflection = try SurfaceEffect(kind: .reflection, passes: [pass],
+                                            bindings: Bindings([:]), resources: assets)
+        let values: Object = ["speed": 1, "direction": -Double.pi / 2, "scale": 0, "strength": sqrt(halfPixel)]
+        let wave = try SurfaceEffect(kind: .waterwaves, passes: [["constantshadervalues": values]],
+                                     bindings: Bindings([:]), resources: assets)
+        let image = try reflection.apply(to: source, time: .pi / 2, spectrum: [], pointer: .zero,
+                                          previousLayers: [:], following: [wave])
+        XCTAssertEqual(pixel(image, y: 31)[0], 255)
+        XCTAssertEqual(pixel(image, y: 32)[0], 0)
+    }
+
     func testCausticsLightOnlyTheProjectedSurfaceAndPreserveItsMatte() throws {
         let assets = try resources()
         let source = CIImage(color: CIColor(red: 0, green: 0, blue: 0, alpha: 0.25))

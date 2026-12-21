@@ -456,6 +456,19 @@ struct Texture {
     private(set) var repeatsAtEdges = false
     private(set) var nearestSampling = false
     private(set) var pageSize: CGSize?
+
+    /// Compressed effect targets use the page pivot. The decoded artwork
+    /// occupies its top left, so the cropped image's pivot moves right and
+    /// down. Keep this local to the quad, independent of parallax and scale.
+    func effectAnchor(_ pivot: CGPoint) -> CGPoint {
+        let size = first.extent.size
+        guard let pageSize, texFormat == 4 || texFormat == 6 || texFormat == 7,
+              size.width > 0, size.height > 0,
+              (0..<64).contains(pageSize.width - size.width),
+              (0..<64).contains(pageSize.height - size.height) else { return pivot }
+        return CGPoint(x: pivot.x * pageSize.width / size.width,
+                       y: 1 - (1 - pivot.y) * pageSize.height / size.height)
+    }
     struct Frame {
         let end: Double
         let source: CIImage

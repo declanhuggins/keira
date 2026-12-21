@@ -41,6 +41,35 @@ final class SpriteSequenceTests: XCTestCase {
         }
     }
 
+    func testMinifiedAnimatedTilesKeepSmallHighlightsWithoutNeighbourBleed() throws {
+        let pass = try SpritePass()
+        let canvas = CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: 3, height: 1))
+        let cell = CGRect(x: 0, y: 0, width: 16, height: 16)
+        let first = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 4, height: 16))
+        let page = first.composited(over: CIImage(color: .white).cropped(to: cell.offsetBy(dx: 32, dy: 0)))
+            .composited(over: CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: 64, height: 16)))
+        let frames = [cell, cell.offsetBy(dx: 16, dy: 0)].enumerated().map { i, bounds in
+            Texture.Frame(end: Double(i + 1), source: page, bounds: bounds, orientation: .up, displaySize: cell.size)
+        }
+        let sequence = try XCTUnwrap(SpriteSequence(frames, spec: [:], bindings: Bindings([:])))
+        let batch = pass.batch(canvas.extent, over: canvas, normalMap: nil, refraction: 0, budget: ParticleFrameBudget())
+        batch.immutableSource = page
+        let sheet = SpriteSequence.Draw(sequence: sequence, batch: batch, tint: .white, opacity: 1)
+        for (i, progress) in [0.0, 0.25, 0.5].enumerated() {
+            let transform = CGAffineTransform(translationX: CGFloat(i), y: 0).scaledBy(x: 1.0 / 16, y: 1.0 / 16)
+            try sheet.append(frames[0].image, transform, .white, 1, .normal, progress: progress, seed: 0)
+        }
+        let image = try pass.draw(batch, over: canvas, normalMap: nil, refraction: 0)
+        var pixels = [UInt8](repeating: 0, count: 12)
+        CIContext().render(image, toBitmap: &pixels, rowBytes: 12, bounds: canvas.extent, format: .RGBA8,
+                           colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+        // A direct center sample misses the narrow stripe. Going past the
+        // last aligned mip would also mix the black tile with white art.
+        XCTAssertEqual(Int(pixels[0]), 64, accuracy: 1)
+        XCTAssertEqual(Int(pixels[4]), 32, accuracy: 1)
+        XCTAssertEqual(pixels[8], 0)
+    }
+
     func testMinifiedAdditiveSpriteRetainsItsBrightCenter() throws {
         let pass = try SpritePass()
         let view = CGRect(x: 0, y: 0, width: 10, height: 5)

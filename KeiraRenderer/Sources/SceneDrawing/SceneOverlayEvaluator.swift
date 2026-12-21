@@ -43,7 +43,9 @@ final class OverlayEvaluator {
             let fields = media?.properties ?? SceneMediaState.emptyProperties
             _ = try invoke("mediaPropertiesChanged", [.event(fields.mapValues(Value.text))])
         }
-        guard let media else { return }
+        // A stopped player has no timeline. Keep the controller's idle
+        // defaults intact, including non-zero denominators in progress bars.
+        guard let media, media.playback != .stopped, media.duration > 0 else { return }
         if previous?.duration != media.duration || previous?.position != media.position {
             _ = try invoke("mediaTimelineChanged", [.event(["duration": .number(media.duration),
                                                            "position": .number(media.position)])])

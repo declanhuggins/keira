@@ -51,6 +51,21 @@ It validates each warm load before replacing the current surface. It advertises
 64 per channel. A pause, release or control-pipe close ends the capture lease.
 No raw audio, script source or arbitrary paths travel in spectrum messages.
 
+**Share media metadata with Scene wallpapers** is a separate opt-in, off by
+default. It also requires SceneScript. The app uses its existing media reader
+for subscribed desktop scenes. A player may publish private browser media.
+The bundled provider advertises `host-media-v1` for recognized handlers at
+readiness. Once per second the host can send a `set-media-v1` JSON line
+containing a `track` with playback state, title, artist, album title, album
+artist, duration and position in whole seconds. Each line fits 512 bytes including
+the newline. The host shortens long labels at UTF-8 scalar boundaries.
+It omits artwork, source identifiers and player controls. A message without
+`track` clears the session. A stopped track clears labels while retaining
+enabled status. Pausing the scene, locking the screen, switching projects or
+revoking access stops delivery. Stale data expires after five seconds.
+Previews, warmup providers, mobile renditions and external helpers receive
+no media updates.
+
 Desktop rendering uses an AppKit display link. Offscreen sessions use an
 independent clock. Both suspend periodic work on a static graph. Frame times
 can reduce automatic resolution in eighth-size steps to 50%, with a longer
@@ -522,8 +537,11 @@ when it extends past the viewport. Half- and quarter-resolution composition
 buffers for a copied background follow its local canvas. Feedback buffers with a positive
 `fit` use an aspect-preserving grid with that long edge, capped at 8192.
 This keeps pointer forces and masks in the same simulation coordinates.
-The cursor ripple force pass normalizes travel to its 1/30 s integration
-interval at higher refresh rates. Other shaders see the original pointer history.
+Cursor Ripple integrates motion at 60 Hz with at most eight steps per frame.
+Speed, stroke width and refraction follow the layer's pixel aspect ratio.
+Painted obstacles block both injection and propagation. A gap longer than
+250 ms starts a new stroke so resuming playback cannot draw a wake across
+the surface. Other shaders see the original pointer history.
 
 The scene clock starts its first elapsed interval at command submission.
 Puppet tracks and script clocks follow elapsed scene time, including zero
@@ -706,6 +724,20 @@ The loose single-pass version uses the source matte. God Rays supports
 30 or 50 samples along the casting direction. Noise animation and the
 brightness of overlapping rays still need comparison across more scenes.
 
+Lit image planes with effects use the physical texture page to locate the
+pivot when a block-compressed image has small alignment margins. The
+logical artwork stays cropped to the top left. Selecting a smaller mip
+keeps the same placement. Ordinary images, meshes and puppets keep their
+own pivots. For fractional placement near native size, the Metal compositor
+uses cubic interpolation on opaque effect detail and linear coverage at
+transparent boundaries.
+
+Chromatic Aberration supports expansion, directional, radial and barrel
+offsets and all three channel pairs. The effect preserves the source matte.
+Film Grain combines two moving noise fields, applies the exponent, then
+uses the selected blend mode (soft light by default). Fused and standalone
+passes use the same mask and blending calculation.
+
 [Local Contrast](https://docs.wallpaperengine.io/en/scene/effects/effect/localcontrast.html)
 uses a quarter-size image and two Gaussian passes. Its final pass adds
 per-channel or luminance detail through the authored mask. The older
@@ -714,6 +746,12 @@ A four-corner projection takes precedence. When a displaced pixel spans
 more than two source texels, the renderer filters four neighboring samples
 to reduce shimmer in fine lines. A single masked wave or foliage warp fades
 the extra filtering at the boundary with stationary artwork.
+
+An additive reflection limits highlights before applying its opacity mask.
+When a wave follows a reflection in a combined pass, it displaces the
+source and its mask together to preserve fine reflected lines. Layers
+with caustic lighting followed by motion share the optional texture
+budget so small foreground details can keep a finer working grid.
 
 [Cloud Motion](https://docs.wallpaperengine.io/en/scene/effects/effect/cloudmotion.html),
 caustics and parallel light shafts preserve the data channels of packed noise

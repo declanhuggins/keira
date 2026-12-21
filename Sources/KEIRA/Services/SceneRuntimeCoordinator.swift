@@ -10,6 +10,7 @@ final class SceneRuntimeCoordinator {
     private var primaryTargetIdentifier: String?
     private var primarySpansDisplays = false
     private var screenLocked = false
+    private var sharesMedia = false
     private var batteryRenderLimits: BatteryRenderLimits?
 
     var onRuntimeFailure: ((Error) -> Void)? {
@@ -152,6 +153,10 @@ final class SceneRuntimeCoordinator {
     func play() { forEach { $0.play() } }
     func mute() { forEach { $0.mute() } }
     func pause() { forEach { $0.pause() } }
+    func setMediaSharing(_ enabled: Bool) {
+        sharesMedia = enabled
+        forEach { $0.allowsMediaIntegration = enabled && !screenLocked }
+    }
     func applyPlaybackPolicy(
         summaryAction: PlaybackPolicyAction,
         defaultAction: PlaybackPolicyAction,
@@ -159,7 +164,10 @@ final class SceneRuntimeCoordinator {
         batteryRenderLimits: BatteryRenderLimits? = nil,
         isScreenLocked: Bool = false
     ) {
-        screenLocked = isScreenLocked
+        if screenLocked != isScreenLocked {
+            screenLocked = isScreenLocked
+            setMediaSharing(sharesMedia)
+        }
         self.batteryRenderLimits = batteryRenderLimits
         primary.batteryRenderLimits = batteryRenderLimits
         let connectedDisplays = ConnectedDisplayDescriptor.current
@@ -226,6 +234,7 @@ final class SceneRuntimeCoordinator {
     private func manager(for identifier: String) -> SceneRuntimeManager {
         if let existing = displays[identifier] { return existing }
         let manager = SceneRuntimeManager()
+        manager.allowsMediaIntegration = sharesMedia && !screenLocked
         manager.onRuntimeFailure = onRuntimeFailure
         manager.batteryRenderLimits = batteryRenderLimits
         displays[identifier] = manager

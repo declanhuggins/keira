@@ -546,6 +546,7 @@ final class WallpaperStore {
         desktopController.onScreenParametersChanged = { [weak self] in
             self?.displayTopologyDidChange()
         }
+        sceneMediaSettingDidChange()
         sceneRuntime.onRuntimeFailure = { [weak self] error in
             guard let self else { return }
             let failedProjectID = self.appliedProjectID ?? self.applyLifecycle.projectID
@@ -1869,7 +1870,13 @@ final class WallpaperStore {
     }
 
     func sceneRendererSettingDidChange() {
+        sceneMediaSettingDidChange()
         reapplyActiveWallpaper { $0 == .scene }
+    }
+
+    func sceneMediaSettingDidChange() {
+        sceneRuntime.setMediaSharing(settings.enablesExperimentalSceneRuntime && settings.allowsSceneScripts
+            && settings.allowsSceneMediaIntegration)
     }
 
     private func reapplyActiveWallpaper(when settingApplies: (WallpaperKind) -> Bool) {
@@ -1974,6 +1981,7 @@ final class WallpaperStore {
     }
 
     func sceneRuntimeEnabledDidChange() {
+        sceneMediaSettingDidChange()
         if !settings.enablesExperimentalSceneRuntime {
             preparation.invalidate()
             preparationWorker?.cancel()

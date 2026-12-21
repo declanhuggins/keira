@@ -13,6 +13,13 @@ struct SceneRuntimeSettingsView: View {
                     .disabled(!availability.isReady)
                 Toggle("Allow SceneScript", isOn: $settings.allowsSceneScripts)
                     .disabled(!settings.enablesExperimentalSceneRuntime)
+                Toggle(isOn: $settings.allowsSceneMediaIntegration) {
+                    Text("Share media metadata with Scene wallpapers")
+                    Text("Scripts can display the current title, artist, album and playback time on your desktop. Playing media may include private browser sessions.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .disabled(!settings.enablesExperimentalSceneRuntime || !settings.allowsSceneScripts)
                 Toggle("Allow audio-responsive visuals", isOn: $settings.allowsSceneAudioResponse)
                     .disabled(!settings.enablesExperimentalSceneRuntime)
             }
@@ -51,6 +58,7 @@ struct SceneRuntimeSettingsView: View {
         .keiraSettingsFormStyle()
         .onChange(of: settings.enablesExperimentalSceneRuntime) { store.sceneRuntimeEnabledDidChange() }
         .onChange(of: settings.allowsSceneScripts) { store.sceneRendererSettingDidChange() }
+        .onChange(of: settings.allowsSceneMediaIntegration) { store.sceneMediaSettingDidChange() }
         .onChange(of: settings.allowsSceneAudioResponse) { store.sceneRendererSettingDidChange() }
     }
 }

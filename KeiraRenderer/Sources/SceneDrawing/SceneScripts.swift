@@ -97,6 +97,7 @@ final class SceneScripts {
     private var textures = ScriptTextureAnimations()
     private(set) var cursorLayers = Set<Int>()
     var usesSpectrum: Bool { bindings.contains { $0.program.usesSpectrum } }
+    var usesMedia: Bool { bindings.contains { $0.program.usesMedia } }
     private var previousBindings: [SceneScriptBinding]
     private let properties: [String: ScriptValue]
     private var changed: [String: ScriptValue]
@@ -106,7 +107,7 @@ final class SceneScripts {
     private var lastPointer: CGPoint?
     private var lastPointerDown = false
     private var lastSpectrum = [Float]()
-    private var lastMediaProperties: [String: String]?
+    private var lastMedia: SceneMediaState?
     private var shared: ScriptShared
     private var canHoldFrame = false
 
@@ -148,7 +149,7 @@ final class SceneScripts {
         lastTime = previous?.lastTime
         lastSize = previous?.lastSize
         lastPointerDown = previous?.lastPointerDown ?? false
-        lastMediaProperties = previous?.lastMediaProperties
+        lastMedia = previous?.lastMedia
         applied = previous?.applied ?? [:]
         self.properties = properties.mapValues(ScriptValue.property)
         let before = applied
@@ -206,12 +207,12 @@ final class SceneScripts {
 
     func advance(time: Double, canvas: CGSize, size: CGSize, pointer: CGPoint?, spectrum: [Float],
                  clock: SceneWallClock, budget: ScriptBudget? = nil, cursorHits: [Int: ScriptCursor] = [:],
-                 mediaProperties: [String: String]? = nil, pointerDown: Bool = false) throws {
+                 media: SceneMediaState? = nil, pointerDown: Bool = false) throws {
         guard !bindings.isEmpty else { return }
         guard spectrum.isEmpty || (spectrum.count == 128 && spectrum.allSatisfy(\.isFinite)) else {
             throw SceneDrawingError.invalid("SceneScript spectrum")
         }
-        let mediaChanged = mediaProperties != lastMediaProperties
+        let mediaChanged = media != lastMedia
         let down = pointerDown && pointer != nil && !cursorLayers.isEmpty
         if time == lastTime, size == lastSize, pointer == lastPointer, down == lastPointerDown,
            spectrum == lastSpectrum, !mediaChanged, changed.isEmpty {
@@ -223,7 +224,7 @@ final class SceneScripts {
                                 size: size, pointer: pointer, spectrum: spectrum, properties: properties,
                                 changed: rewind ? properties : changed, resized: lastSize != nil && lastSize != size,
                                 clock: clock, shared: ScriptShared(rewind ? nil : shared), budget: budget,
-                                mediaProperties: mediaProperties, mediaChanged: mediaChanged,
+                                media: media, previousMedia: rewind ? nil : lastMedia,
                                 pointerDown: down, wasPointerDown: !rewind && lastPointerDown,
                                 cursorHits: cursorHits, layers: layers, rewind: rewind,
                                 textures: ScriptTextureAnimations(rewind ? nil : textures))
@@ -232,8 +233,12 @@ final class SceneScripts {
         let states: [ScriptState]
         do {
             states = try bindings.map { slot in
+                // A missing timeline has no position to publish. Restore
+                // the authored idle state instead of holding the last seek.
+                let lostTimeline = mediaChanged && (lastMedia?.duration ?? 0) > 0 &&
+                    (media?.duration ?? 0) == 0 && slot.program.handlers[.mediaTimelineChanged] != nil
                 let evaluator = ScriptEvaluator(slot: slot, frame: frame,
-                                                state: rewind ? slot.initialState : slot.state)
+                                                state: rewind || lostTimeline ? slot.initialState : slot.state)
                 return try evaluator.run()
             }
         } catch SceneDrawingError.budget("SceneScript execution") where budget.missedDeadline &&
@@ -261,7 +266,7 @@ final class SceneScripts {
         lastPointer = pointer
         lastPointerDown = down
         lastSpectrum = spectrum
-        lastMediaProperties = mediaProperties
+        lastMedia = media
         changed = [:]
         applied = properties
     }
@@ -307,8 +312,8 @@ struct ScriptFrame {
     let clock: SceneWallClock
     let shared: ScriptShared
     let budget: ScriptBudget
-    var mediaProperties: [String: String]?
-    var mediaChanged = false
+    var media: SceneMediaState?
+    var previousMedia: SceneMediaState?
     var pointerDown = false
     var wasPointerDown = false
     var cursorHits: [Int: ScriptCursor] = [:]

@@ -71,8 +71,12 @@ and sound requests commit together at the end of a successful tick.
   audio bands cannot enable capture.
 - A caller can supply a bounded `SceneMediaState` to `SceneComposition`
   for [media events](https://docs.wallpaperengine.io/en/scene/scenescript/reference/event/media.html).
-  The desktop scene provider supplies no track metadata. Panels start
-  with media status disabled. There is no access to players or cover art.
+  Panels start with media status disabled. The bundled desktop provider
+  receives track labels, playback state and timing only when SceneScript
+  and **Share media metadata with Scene wallpapers** are enabled. The host
+  stops delivery during pause and screen lock. Panels discard cached
+  playlists when playback stops or sharing ends. Scripts cannot control
+  players or fetch cover art.
   One literal non-ASCII metadata filter runs as a scalar comparison.
   Wallpaper patterns never enter a regular expression engine.
 
@@ -261,11 +265,14 @@ fail the frame before publishing any of that frame’s script values.
   on rewind.
 
 - Ordinary text bindings can use `mediaPropertiesChanged` for direct
-  assignments of `title`, `artist`, `albumTitle` and `albumArtist`. The
-  evaluator starts with empty labels and clears them when metadata is
-  removed. A renderer client can supply a validated media snapshot. The
-  desktop scene provider does not read the system player or grant access
-  to media controls.
+  assignments of `title`, `artist`, `albumTitle` and `albumArtist`.
+  `mediaStatusChanged`, `mediaPlaybackChanged` and `mediaTimelineChanged`
+  can cache scalar fields or drive visibility with playback comparisons.
+  This includes `MediaPlaybackEvent` constants and progress as position
+  divided by duration. A track without a known duration has no timeline.
+  The evaluator clears labels when metadata is removed. The same desktop
+  opt-in applies. The host reads the player and sends validated data without
+  granting scripts access to media controls.
 
 ## Resource limits
 

@@ -348,7 +348,8 @@ final class SurfaceEffect {
         case .fisheye:
             inputs = try [track("center", 0.5, 0.5), track("distortion", 0), track("size", 1)]
         case .fringe:
-            inputs = try [track("centerfalloff", 1), track("strength", 0.1), track("center", 0.5, 0.5)]
+            inputs = try [track("centerfalloff", 1), track("strength", 1), track("center", 0.5, 0.5),
+                          track("direction", .pi / 2), flag("MODE", 0), flag("VARIATION", 0)]
         case .shafts:
             guard let mode = Int(exactly: try bindings.scalar(combos, "RAYMODE")), (0...2).contains(mode),
                   let corner = Int(exactly: try bindings.scalar(combos, "RAYCORNER")), (0...3).contains(corner)
@@ -400,8 +401,8 @@ final class SurfaceEffect {
             inputs = try [track("speed", 1), track("strength", 2), track("scale", 10), track("power", 0.5),
                           track("noisefx", 1), flag("BLENDMODE", 12), flag("GREYSCALE", 1)]
         case .filmgrain:
-            inputs = try [track("speed", 1), track("strength", 0.05), track("scale", 1),
-                          track("exponent", 0.5), flag("GREYSCALE", 1)]
+            inputs = try [track("speed", 1), track("strength", 2), track("scale", 10),
+                          track("exponent", 0.5), flag("GREYSCALE", 1), flag("BLENDMODE", 12)]
         case .gradientBlend:
             guard map != nil || referenceID != nil else { throw SceneDrawingError.invalid("gradient overlay") }
             if try bindings.scalar(combos, "EDGEGLOW") != 0 { gradientEdge = try track("edgebrightness", 1) }
@@ -491,9 +492,11 @@ final class SurfaceEffect {
     // Multi-sample operations must still start their own chain. A later
     // warp can move the lookup coordinates of all their input samples.
     var startsChain: Bool {
-        canFuse || operation == .vhs || operation == .waterflow || operation == .perspective || operation == .shake
+        canFuse || operation == .vhs || operation == .waterflow || operation == .perspective ||
+            operation == .reflection || operation == .shake
     }
 
+    var isWaterCaustics: Bool { operation == .watercaustics }
     var isScroll: Bool { operation == .scroll }
 
     /// Give each repetition its own texels before point-sampling the
@@ -1286,16 +1289,16 @@ final class SurfaceRenderer {
     float3 filmSignal(float2 uv, float2 extent, constant float4 *u, texture2d<float> map) {
         constexpr sampler repeatNoise(coord::normalized, address::repeat, filter::linear);
         float2 density = float2(extent.x / extent.y, 1) * clamp(u[3].x, 0.001f, 1024.0f);
-        float frame = floor(u[0].y * u[1].x * 24);
-        float2 pos = uv * density + fract(float2(0.321f, 0.759f) * frame);
-        // Shape the product of two noise fields before centering. Raising
-        // signed, centered noise to a power loses the exposure change at
-        // high exponents on full-screen film overlays.
-        float2 second = pos * 0.5f + float2(0.25f, 0.75f);
+        // The fields scroll in opposite directions, repeating each second.
+        // Project their phase in editor coordinates before applying the aspect.
+        float2 drift = fract(u[0].y * u[1].x) * float2(1,-1);
+        float2 local = uv - float2(0,1);
+        float2 pos = (local + drift) * density;
+        float2 second = (local - 2.5f * drift) * (0.52f * density);
         float3 signal, detail;
         if (int(u[0].w) & 2) {
             signal = map.sample(repeatNoise, pos).rgb;
-            detail = map.sample(repeatNoise, second).rgb;
+            detail = map.sample(repeatNoise, second).gbr;
         } else {
             float2 cell = floor(pos * 256);
             signal = float3(grain(cell), grain(cell + 137), grain(cell - 231));
@@ -1307,7 +1310,7 @@ final class SurfaceRenderer {
             signal = float3(dot(signal, luma));
             detail = float3(dot(detail, luma));
         }
-        return pow(saturate(signal * detail), float3(clamp(u[4].x, 0.01f, 16.0f))) - 0.5f;
+        return u[4].x <= 0 ? float3(1) : pow(saturate(signal * detail), float3(min(u[4].x, 16.0f)));
     }
 
     float4 pointColor(float2 uv, float2 extent, float4 base, constant float4 *u,
@@ -1324,7 +1327,12 @@ final class SurfaceRenderer {
             float3 tinted = blendRGB(base.rgb / max(base.a,0.000001),u[3].xyz,int(u[4].x));
             return float4(mix(base.rgb,base.a*tinted,coverage),base.a);
         } else if (mode == 13) {
-            result.rgb += filmSignal(uv, extent, u, map) * (strength * 0.5f * result.a);
+            if (base.a > 0 && weight > 0) {
+                float3 field = filmSignal(uv, extent, u, map);
+                float3 color = blendRGB(base.rgb / base.a, field, int(clamp(u[6].x,0.0f,32.0f)));
+                result.rgb = max(float3(0),mix(base.rgb,base.a * color,clamp(strength,0.0f,5.0f) * weight));
+                weight = 1;
+            }
         } else if (mode == 6) {
             if (u[9].z != 0) {
                 // Legacy opacity controls use the bounds as endpoint values.
@@ -1437,6 +1445,10 @@ final class SurfaceRenderer {
         float4 matte = (flags & 1) ? mask.sample(edge, uv) : float4(1);
         float weight = saturate(matte.r);
         float4 result = base;
+        // A reflected image can be displaced immediately by a wave.
+        // Sample the mask and both sources at the displaced coordinate
+        // to avoid interpolating the reflected detail twice.
+        if (mode == 19) return reflectedSurface(uv, base, source, u, weight * saturate(strength));
         if (mode == 5) {
             // Like shake, the painted vector uses an upper-left origin.
             float2 flow = (flags & 1) ? (surfaceVector(matte, flags) - 0.498f) * float2(2,-2) : float2(0);
@@ -1490,7 +1502,7 @@ final class SurfaceRenderer {
                 float2 position = warpUV(positions[0],extent,u,maps[0],maps[1],maps[2]);
                 float coverage = saturate(maps[2].sample(edge,position).r);
                 color = mix(warpSample(source,positions[0],extent), warpSample(source,position,extent), coverage);
-            } else if (i == 0 && (int(u[0].x) == 5 || int(u[0].x) == 14)) {
+            } else if (i == 0 && (int(u[0].x) == 5 || int(u[0].x) == 14 || int(u[0].x) == 19)) {
                 float4 mixed = spatial(uv,source,maps[0],maps[1],u,color);
                 if (all(isfinite(mixed))) color = clamp(mixed,0.0f,64.0f);
             } else if (i == 0 && int(u[0].x) == 12) {
@@ -1717,7 +1729,7 @@ final class SurfaceRenderer {
             result = combineBlur(base, map, uv, extent, u);
         } else if (mode == 30) {
             result = blurred(map, uv, float2(0, 1/extent.y), u);
-        } else if (mode == 5 || mode == 14) {
+        } else if (mode == 5 || mode == 14 || mode == 19) {
             result = spatial(uv,source,mask,map,u,base);
             weight = 1;
         } else if (mode == 7) {
@@ -1766,7 +1778,8 @@ final class SurfaceRenderer {
         } else if (mode == 12) {
             result = tapeSample(source,map,uv,extent,u);
         } else if (mode == 13) {
-            result.rgb += filmSignal(uv, extent, u, map) * (strength * 0.5f * result.a);
+            result = pointColor(uv, extent, base, u, mask, map);
+            weight = 1;
         } else if (mode == 28) {
             result.rgb = sampledTint(map, u, uv, aspect.x, base.rgb);
             weight = 1;
@@ -1911,9 +1924,6 @@ final class SurfaceRenderer {
         } else if (mode == 39 && base.a > 0) {
             float3 light = shimmer(uv, extent, u, map, direction) * strength;
             result.rgb = base.a * blendRGB(base.rgb / base.a, light, int(clamp(u[11].x, 0.0f, 32.0f)));
-        } else if (mode == 19) {
-            result = reflectedSurface(uv, base, source, u, weight * saturate(strength));
-            weight = 1;
         }
         if (mode == 23) {
             float2 offset = (uv - u[5].xy) / aspect;
@@ -1954,12 +1964,40 @@ final class SurfaceRenderer {
         if (mode == 38 && base.a > 0 && weight > 0) {
             result.rgb = base.a * glitterLight(uv, extent, base.rgb / base.a, map, u);
         }
-        if (mode == 24) {
-            float2 p = uv-u[3].xy;
-            float amount = pow(saturate(length(p)*2),clamp(u[1].x,0.001,16.0));
-            float2 offset = p * amount * strength * 0.025;
-            result.r = source.sample(edge,uv+offset).r;
-            result.b = source.sample(edge,uv-offset).b;
+        if (mode == 24 && strength != 0 && weight > 0 && base.a > 0) {
+            // Split two channels about the neutral sample. Distances are in
+            // texture space, so resizing the effect surface preserves the split.
+            float2 center = uv, split;
+            float scale = 0.01f * strength;
+            float fade = saturate(u[1].x);
+            float2 radius = uv - u[3].xy;
+            if (u[5].x == 3) {
+                // The two lens curvatures have different magnitudes. Apply
+                // their mean to the midpoint and their difference to the split.
+                float2 lens = (uv - 0.5f) * (1 - 1.25f * scale);
+                float2 bend = lens * (scale * dot(lens,lens));
+                center = 0.5f + lens + 6 * bend;
+                split = 14 * bend;
+            } else if (u[5].x == 1) {
+                float2 axis(-v.y, v.x);
+                split = axis * scale * mix(1.0f, 2 * abs(dot(radius,axis)), fade);
+            } else {
+                float distance = scale * (fade + (1 - fade) / (2 * length(radius) + 0.0002f));
+                if (u[5].x == 2) {
+                    center = u[3].xy + radius * cos(distance);
+                    split = float2(-radius.y, radius.x) * sin(distance);
+                } else {
+                    split = radius * distance;
+                }
+            }
+            float4 plus = source.sample(edge,center + split);
+            float4 minus = source.sample(edge,center - split);
+            // Reapply the unshifted coverage after separating straight RGB.
+            float3 a = plus.a > 0 ? plus.rgb * (base.a / plus.a) : float3(0);
+            float3 b = minus.a > 0 ? minus.rgb * (base.a / minus.a) : float3(0);
+            if (u[6].x == 1) result.gb = float2(b.g, a.b);
+            else if (u[6].x == 2) result.rg = float2(b.r, a.g);
+            else result.rb = float2(a.r, b.b);
         }
         if (isWarp(mode)) {
             float2 position = warpUV(uv, extent, u, mask, map, direction);

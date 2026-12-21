@@ -15,6 +15,34 @@ final class StockEffectParameterTests: XCTestCase {
         return try SceneResources(SceneArchive(manifestURL: manifest))
     }
 
+    func testDirectionalChromaticAberrationKeepsTheSelectedChannelAndCoverage() throws {
+        let source = try resources()
+        let context = CIContext(options: [.workingColorSpace: NSNull()])
+        let bounds = CGRect(x: 0, y: 0, width: 200, height: 200)
+        let base = CIImage(color: CIColor(red: 0, green: 0, blue: 0, alpha: 0.5)).cropped(to: bounds)
+        let dot = CIImage(color: .white).cropped(to: CGRect(x: 100, y: 100, width: 1, height: 1))
+        let image = dot.composited(over: base)
+        func sample(_ variant: Int, _ x: Int, _ y: Int, angle: Double = .pi / 2, fade: Double? = 0) throws -> [UInt8] {
+            var values: Object = ["ui_editor_properties_direction": angle, "strength": 1]
+            if let fade { values["ui_editor_properties_center_falloff"] = fade }
+            let pass: Object = ["constantshadervalues": values, "combos": ["MODE": 1, "VARIATION": variant]]
+            let spec: Object = ["file": "effects/chromaticaberration/effect.json", "passes": [pass]]
+            let effect = try XCTUnwrap(LayerEffect(spec, bindings: Bindings([:]), resources: source))
+            let output = try effect.apply(to: image, time: 0, canvas: image)
+            var bytes = [UInt8](repeating: 0, count: 4)
+            context.render(output, toBitmap: &bytes, rowBytes: 4,
+                           bounds: CGRect(x: x, y: y, width: 1, height: 1), format: .RGBA8, colorSpace: nil)
+            return bytes
+        }
+        XCTAssertEqual(try sample(0, 102, 100), [128, 0, 0, 128])
+        XCTAssertEqual(try sample(1, 102, 100), [0, 0, 128, 128])
+        XCTAssertEqual(try sample(2, 102, 100), [0, 128, 0, 128])
+        XCTAssertEqual(try sample(2, 98, 100), [128, 0, 0, 128])
+        XCTAssertEqual(try sample(2, 100, 100), [0, 0, 255, 255])
+        XCTAssertEqual(try sample(2, 102, 100, angle: 0), [0, 0, 0, 128])
+        XCTAssertEqual(try sample(2, 102, 100, fade: nil), [0, 0, 0, 128])
+    }
+
     func testColorKeyPreservesAuthoredCoverageAndInvertsTheSelection() throws {
         let source = try resources()
         let context = CIContext(options: [.workingColorSpace: NSNull()])

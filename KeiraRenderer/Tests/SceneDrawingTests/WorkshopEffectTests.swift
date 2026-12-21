@@ -961,6 +961,33 @@ extension WorkshopEffectTests {
         _ = try frame(0, 0.2)
         _ = try frame(0.02, 0, active: false)
         XCTAssertTrue(try frame(0.04, 0.8) == base)
+        // A large discontinuity discards the simulation and the stale
+        // stroke origin. The next short movement can start a new wake.
+        XCTAssertTrue(try frame(2, 0.2) == base)
+        XCTAssertFalse(try frame(2.02, 0.35) == base)
+    }
+
+    func testCursorRippleUsesLayerDistancesForDiagonalStrokes() throws {
+        let input = rippleProbe.cropped(to: CGRect(x: 0, y: 0, width: 64, height: 32))
+        let passes: [Object] = [[:], ["constantshadervalues": ["ripplespeed": 0]],
+                                ["constantshadervalues": ["ripplestrength": 0.04]]]
+        let effect = try WorkshopFilter(name: "cursorripple", passes: passes,
+                                        bindings: Bindings([:]), resources: fixture([:]))
+        func frame(_ time: Double, _ x: Double, _ y: Double) throws -> [UInt8] {
+            try pixels(effect.apply(to: input, time: time, pointer: CGPoint(x: x / 64, y: y / 32),
+                                    spectrum: [], canvas: input))
+        }
+        let original = try frame(0, 22, 6)
+        let wake = try frame(1.0 / 60, 42, 26)
+        // A 45-degree stroke has equal normal components. The test
+        // texture alternates red and green every pixel in X and Y.
+        func peak(_ channel: Int) -> Int {
+            stride(from: 32 * 4 + channel, to: wake.count, by: 64 * 4)
+                .map { abs(Int(wake[$0]) - Int(original[$0])) }.max() ?? 0
+        }
+        let dx = peak(0), dy = peak(1)
+        XCTAssertGreaterThan(dx, 3)
+        XCTAssertEqual(dx, dy, accuracy: 2)
     }
 
     func testCursorRippleSweepsTheSegmentAndCombinesLinearStrength() throws {
@@ -1051,6 +1078,9 @@ extension WorkshopEffectTests {
         // A ring centered just above the water would otherwise leak into it.
         let dry = try frame(0.1, 0.34, 0.55)
         XCTAssertLessThanOrEqual(zip(dry, original).map { abs(Int($0) - Int($1)) }.max() ?? 0, 1)
+        _ = try frame(0, 0.1, 0.517)
+        let shoreline = try frame(1.0 / 60, 0.34, 0.517)
+        XCTAssertTrue(shoreline == original)
         _ = try frame(0, 0.1, 0.25)
         XCTAssertFalse(try frame(0.1, 0.34, 0.25) == original)
         // Sub-threshold steps must still accumulate into a visible ripple.
