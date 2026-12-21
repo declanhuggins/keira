@@ -123,14 +123,15 @@ final class SceneRuntimeManagerTests: XCTestCase {
         )
     }
 
-    func testProviderQualityTiersDoNotRequestUnsupportedSceneMSAA() {
+    func testProviderQualityTiersLeaveMSAAToExplicitSceneOptions() {
         for quality in PlaybackQuality.allCases {
             let environment = SceneRuntimeManager.providerQualityEnvironment(for: quality)
             XCTAssertEqual(environment["KEIRA_SCENE_MSAA"], "1",
-                "\(quality.rawValue) must remain single-sample until the provider supports a resolve-aware effect graph"
+                "\(quality.rawValue) should not override the independent anti-aliasing setting"
             )
+            XCTAssertEqual(environment["KEIRA_SCENE_QUALITY"], quality.rawValue)
             let expectedKeys = Set([
-                "METALFX", "METALFX_SCALE", "AGGRESSIVE_OPTIMIZATION",
+                "QUALITY", "METALFX", "METALFX_SCALE", "AGGRESSIVE_OPTIMIZATION",
                 "DISTORTION_QUALITY", "MASK_QUALITY", "DYNAMIC_RESOLUTION", "MSAA",
             ].map { "KEIRA_SCENE_\($0)" })
             XCTAssertEqual(Set(environment.keys), expectedKeys)
@@ -992,7 +993,8 @@ final class SceneRuntimeManagerTests: XCTestCase {
                 project,
                 to: manager,
                 runtimePath: applicationURL.path,
-                assetsPath: assetsURL.path
+                assetsPath: assetsURL.path,
+                frameRate: .fps120
             )
             let originalLaunch = try XCTUnwrap(launchRecords(at: launchLogURL).first)
             manager.pause()
@@ -1014,7 +1016,7 @@ final class SceneRuntimeManagerTests: XCTestCase {
             try await waitUntil("the provider restores AC settings") {
                 signalRecords(at: limitsLogURL).count == 3
             }
-            XCTAssertEqual(signalRecords(at: limitsLogURL), ["30|1.0|1", "15|0.5|0", "30|1.0|1"])
+            XCTAssertEqual(signalRecords(at: limitsLogURL), ["120|1.0|1", "15|0.5|0", "120|1.0|1"])
             XCTAssertEqual(
                 Set(launchRecords(at: launchLogURL).map(\.manifestPath)),
                 [originalLaunch.manifestPath]
@@ -1948,6 +1950,7 @@ final class SceneRuntimeManagerTests: XCTestCase {
         to manager: SceneRuntimeManager,
         runtimePath: String,
         assetsPath: String,
+        frameRate: PlaybackFrameRate = .fps30,
         quality: PlaybackQuality = .high,
         scaling: WallpaperScaling = .fill,
         presentation: WallpaperPresentation = .default,
@@ -1958,7 +1961,7 @@ final class SceneRuntimeManagerTests: XCTestCase {
             runtimePath: runtimePath,
             assetsPath: assetsPath,
             customLibraryRoots: [],
-            frameRate: 30,
+            frameRate: frameRate.framesPerSecond,
             quality: quality,
             scaling: scaling,
             muted: true,

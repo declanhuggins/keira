@@ -34,6 +34,8 @@
   <array>
     <string>_keira._tcp</string>
   </array>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>Keira reads playback information from the players you select so web wallpapers can show the current track, timing, and optional artwork.</string>
   <key>NSAudioCaptureUsageDescription</key>
   <string>Keira uses system audio levels to animate audio-responsive wallpapers. Audio is processed locally and is never recorded or saved.</string>
   <key>NSAppTransportSecurity</key>

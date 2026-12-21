@@ -13,6 +13,7 @@ enum PlaybackFrameRate: Int, Codable, CaseIterable, Sendable {
     case fps15 = 15
     case fps30 = 30
     case fps60 = 60
+    case fps120 = 120
 
     var framesPerSecond: Int { rawValue }
 }

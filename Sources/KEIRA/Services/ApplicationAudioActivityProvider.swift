@@ -14,8 +14,12 @@ enum ApplicationAudioActivityProvider {
     ]
 
     static func isAnotherApplicationPlayingAudio() -> Bool {
+        !activeProcessIDs().isEmpty
+    }
+
+    static func activeProcessIDs() -> Set<pid_t> {
         let currentProcessIdentifier = ProcessInfo.processInfo.processIdentifier
-        return audioProcessObjectIDs().contains { objectID in
+        return Set(audioProcessObjectIDs().compactMap { objectID -> pid_t? in
             guard
                 scalarProperty(
                     kAudioProcessPropertyIsRunningOutput,
@@ -30,13 +34,13 @@ enum ApplicationAudioActivityProvider {
                 rawProcessIdentifier != currentProcessIdentifier,
                 !SceneRuntimeManager.activeProviderPIDs.contains(rawProcessIdentifier)
             else {
-                return false
+                return nil
             }
 
             let process = NSRunningApplication(processIdentifier: rawProcessIdentifier)
             return !isWallpaperOutput(bundleIdentifier: process?.bundleIdentifier,
-                                      localizedName: process?.localizedName)
-        }
+                                      localizedName: process?.localizedName) ? rawProcessIdentifier : nil
+        })
     }
 
     static func isWallpaperOutput(bundleIdentifier: String?, localizedName: String?) -> Bool {

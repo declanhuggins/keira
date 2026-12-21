@@ -7,7 +7,7 @@
 - **File → Wallpaper Editor…** opens an independent [visual editor](WALLPAPER_EDITOR.md). Save editable drafts or export a local Web wallpaper. Right-click a downloaded 2D Scene and choose **Edit a Copy…** to preview changes live, add layers, edit effects and keyframes, and save a local version independent of Steam.
 - **Wallpaper → Preview in New Window** and **Start Interactive Saver** play a selection without replacing the desktop. Control-click a Scene to export a Live Photo pair or Android MP4. See [Mac controls, automation and exports](MAC_WORKFLOWS.md).
 - **Settings → Automation** manages solar, appearance and session-only Space assignments. The Mac bundle includes Shortcuts and a Focus Filter.
-- **Settings → Performance** shows individual Scene process readings and thermal controls. See the [matched benchmark jobs](BENCHMARK_WEEKEND.md).
+- **Settings → Performance** lets you cap Scene and Web wallpapers at 15, 30 (default), 60, or 120 FPS. Actual playback depends on display refresh rate, rendering load, and power and thermal limits. This page also shows individual Scene process readings and thermal controls. See the [matched benchmark jobs](BENCHMARK_WEEKEND.md).
 - [Steam downloads](STEAM_DOWNLOADS.md) covers one-click access to shared asset setup, supported single-base Workshop presets and optional update checks. [Importing local movies](LOCAL_VIDEO.md) explains the WebM and MKV fallback.
 - [Release preparation](MAC_RELEASES.md) covers signing, notarization, draft releases and optional signed updates. See [licensing](../LICENSING.md) for the scope of the MIT distribution.
 
@@ -402,9 +402,22 @@ steamapps/workshop/content/431960/<workshop-item-id>/project.json
 
 You can also add a copied Workshop content folder or import an individual project directory. A Windows Workshop folder can be copied without changing its contents.
 
+## Web wallpaper services
+
+For music wallpapers, enable **Settings → Playback → Share media metadata**.
+Under **Media players**, choose which players to include. Apple Music and
+Spotify are selected initially. A playing app takes priority over paused apps.
+Choose **Browsers and other Now Playing apps** for system media, including
+browser sessions. Private windows can publish titles and covers. No browser
+installation is needed. Select the wallpaper and enable **Synced lyrics**
+and **Album artwork** independently under **Wallpaper Access**. Enable
+**Include browsers and other players** to send music metadata from this
+source to LRCLIB. In Kinetic Lyrics choose **Auto** or **LRCLIB**.
+See [system playback and privacy](WEB_WALLPAPER_NETWORK.md#system-now-playing).
+
 ## Safety defaults
 
-- Web projects receive read access only to their own directory.
+- Web projects receive a local read root that can include user-selected assets.
 - Remote HTTP(S), WebSocket, and FTP subresources, top-level network navigation, and popup windows are blocked.
 - Web Workers and Shared Workers are disabled in this MVP because worker-global WebTransport can bypass WebKit content-blocking rules; worker-dependent wallpapers are therefore not yet compatible.
 - Experimental Scene playback runs in the bundled, separately executable renderer helper and must be enabled explicitly. SceneScript and audio response have independent opt-ins and default to off.

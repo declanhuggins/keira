@@ -50,12 +50,13 @@ static curl_socket_t openPublic(void *unused, curlsocktype type, struct curl_soc
 typedef struct {
     uint8_t *bytes;
     size_t capacity, count;
-    bool (*cancelled)(void);
+    void *token;
+    bool (*cancelled)(void *);
 } Transfer;
 
 static size_t receiveBytes(char *data, size_t size, size_t count, void *context) {
     Transfer *t = context;
-    if (!size || count > (t->capacity - t->count) / size || t->cancelled()) return 0;
+    if (!size || count > (t->capacity - t->count) / size || t->cancelled(t->token)) return 0;
     size_t length = size * count;
     memcpy(t->bytes + t->count, data, length);
     t->count += length;
@@ -63,7 +64,7 @@ static size_t receiveBytes(char *data, size_t size, size_t count, void *context)
 }
 
 static int progress(void *context, curl_off_t a, curl_off_t b, curl_off_t c, curl_off_t d) {
-    return ((Transfer *)context)->cancelled();
+    return ((Transfer *)context)->cancelled(((Transfer *)context)->token);
 }
 
 static pthread_once_t once = PTHREAD_ONCE_INIT;
@@ -71,13 +72,13 @@ static bool ready;
 static void initialize(void) { ready = curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK; }
 
 KeiraWebResponse KeiraWebGet(const char *url, const char *agent, uint8_t *buffer,
-                             size_t capacity, bool (*cancelled)(void)) {
+                             size_t capacity, void *token, bool (*cancelled)(void *)) {
     KeiraWebResponse response = {0};
     pthread_once(&once, initialize);
-    if (!ready || cancelled() || strncmp(url, "https://", 8)) return response;
+    if (!ready || cancelled(token) || strncmp(url, "https://", 8)) return response;
     CURL *handle = curl_easy_init();
     if (!handle) return response;
-    Transfer t = {buffer, capacity, 0, cancelled};
+    Transfer t = {buffer, capacity, 0, token, cancelled};
     curl_off_t delay = 0;
     char *mime = NULL;
 #define SET(option, value) if (curl_easy_setopt(handle, option, value) != CURLE_OK) goto done
@@ -97,7 +98,7 @@ KeiraWebResponse KeiraWebGet(const char *url, const char *agent, uint8_t *buffer
     SET(CURLOPT_XFERINFODATA, &t);
     SET(CURLOPT_NOPROGRESS, 0L);
 #undef SET
-    if (curl_easy_perform(handle) == CURLE_OK && !cancelled()) {
+    if (curl_easy_perform(handle) == CURLE_OK && !cancelled(token)) {
         curl_easy_getinfo(handle, CURLINFO_RESPONSE_CODE, &response.status);
         curl_easy_getinfo(handle, CURLINFO_RETRY_AFTER, &delay);
         curl_easy_getinfo(handle, CURLINFO_CONTENT_TYPE, &mime);

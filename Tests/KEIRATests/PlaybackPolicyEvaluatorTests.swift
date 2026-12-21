@@ -49,7 +49,7 @@ final class PlaybackPolicyEvaluatorTests: XCTestCase {
     }
 
     func testFrameRateAndQualityPresetsAreDeliberatelyBounded() {
-        XCTAssertEqual(PlaybackFrameRate.allCases.map(\.framesPerSecond), [15, 30, 60])
+        XCTAssertEqual(PlaybackFrameRate.allCases.map(\.framesPerSecond), [15, 30, 60, 120])
         XCTAssertEqual(PlaybackQuality.allCases, [.low, .medium, .high, .ultra])
     }
 

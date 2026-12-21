@@ -27,6 +27,13 @@ assert_identifier() {
 }
 
 assert_identifier "$app_bundle/Contents/Info.plist" "$identity_root"
+adapter="$app_bundle/Contents/Frameworks/MediaRemoteAdapter.framework"
+assert_identifier "$adapter/Resources/Info.plist" "com.vandenbe.MediaRemoteAdapter"
+[[ -f "$adapter/MediaRemoteAdapter" && -f "$app_bundle/Contents/Resources/mediaremote-adapter.pl" ]] ||
+  fail "incomplete Now Playing installation"
+[[ -s "$app_bundle/Contents/Resources/Licenses/MediaRemoteAdapter-BSD-3-Clause.txt" ]] ||
+  fail "missing Now Playing license"
+codesign --verify --strict "$adapter" || fail "invalid Now Playing signature"
 for key in CFBundleDisplayName CFBundleName CFBundleExecutable; do
   [[ "$(plutil -extract "$key" raw "$app_bundle/Contents/Info.plist")" == Keira ]] ||
     fail "Expected Keira for $key"

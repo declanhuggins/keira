@@ -15,6 +15,21 @@ along with Keira’s. Both notices are included in the app and extension builds.
 - The default release omits the automatic updater. The optional [Sparkle build](https://github.com/sparkle-project/Sparkle/blob/2.11.0/LICENSE) includes additional third-party components and ships their notices in `Contents/Resources/Sparkle-LICENSE`. Its binary has additional terms.
 - Optional [DepotDownloader](https://github.com/SteamRE/DepotDownloader/tree/DepotDownloader_3.4.0) and FFmpeg executables run separately. Keira does not package or link them. User-initiated DepotDownloader installations retain the upstream license.
 
+The desktop Web service transport links the system libcurl supplied by macOS.
+Keira does not redistribute libcurl, song lyrics, cover artwork, weather data
+or downloaded Web wallpaper assets in its bundle.
+
+## System Now Playing
+
+The Mac application includes [MediaRemoteAdapter 0.9.1](https://github.com/ungive/mediaremote-adapter/tree/v0.9.1),
+copyright Jonas van den Berg and contributors, under BSD-3-Clause. The
+[preparation script](script/prepare_now_playing.sh) verifies the source archive
+before building the upstream framework with CMake. The app includes its
+unmodified companion script and the original terms in
+`Contents/Resources/Licenses/MediaRemoteAdapter-BSD-3-Clause.txt`.
+The upstream source stays outside the native MIT source archive. This
+private macOS integration is designed for direct distribution.
+
 ## Font rendering
 
 Portions of this software are copyright © 2026 The FreeType Project
@@ -29,6 +44,20 @@ using FreeType include the distribution's license in
 `Contents/Resources/Licenses/FreeType-LICENSE.txt`. The C drawing code
 in `KeiraRenderer/Sources/SceneFontRaster/` is Keira's MIT-licensed code.
 No Wallpaper Engine font files are distributed.
+
+For a native build without the optional FreeType or Sparkle components,
+leave `KEIRA_SPARKLE_PUBLIC_KEY` unset and run
+`KEIRA_RENDERER=mit KEIRA_SCENE_FONTS=coretext ./script/build_and_run.sh --build-only`.
+This selects the system font renderer, which can change glyph metrics and
+hinting. Keep both MIT notices. Run `python3 script/source_archive.py`
+to check the native source inventory before packaging.
+
+The color filters in `Sources/KEIRA/Filters/` and the Keira glyph bridge
+are shared MIT sources. Compare outputs of the separately installed
+compatibility helper using locally generated fixtures. Keep its implementation,
+patches, shaders and test sources outside the native source tree. Record
+authorship and permission before importing any additional source. Workshop
+content and private comparison recordings stay outside the native archive.
 
 ## Media and other assets
 

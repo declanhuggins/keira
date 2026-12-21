@@ -2064,10 +2064,9 @@ final class SceneRuntimeManager {
         }
     }
 
-    /// The current provider's scene framebuffer and effect graph are single-sample.
-    /// Requesting a multisample renderer rebuild can discard authored layers in scenes
-    /// that use effect ping-pong (for example, Meteors at Dawn), so every quality tier
-    /// keeps MSAA disabled until the provider exposes a resolve-aware render path.
+    /// Presets control source sampling separately from display resolution.
+    /// Only an explicit anti-aliasing setting enables multisampled mesh passes.
+    /// The provider resolves these before subsequent single-sample effects.
     static func providerQualityEnvironment(for quality: PlaybackQuality) -> [String: String] {
         let values: [String: String]
         switch quality {
@@ -2113,6 +2112,7 @@ final class SceneRuntimeManager {
             ]
         }
         var environment: [String: String] = [:]
+        setProviderEnvironmentValue(suffix: "QUALITY", value: quality.rawValue, in: &environment)
         for (suffix, value) in values {
             setProviderEnvironmentValue(suffix: suffix, value: value, in: &environment)
         }

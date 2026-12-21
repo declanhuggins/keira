@@ -46,6 +46,7 @@ final class KEIRAAppDelegate: NSObject, NSApplicationDelegate {
     weak var wallpaperStore: WallpaperStore?
 
     func applicationWillTerminate(_ notification: Notification) {
+        WebMediaIntegrationProvider.reset()
         wallpaperStore?.flushPropertyPersistence()
     }
 
@@ -282,7 +283,7 @@ private struct KEIRAWorkspaceCommands: Commands {
             }
         }
         CommandGroup(before: .toolbar) {
-            if let editor, editor.packed == nil {
+            if let editor, editor.packed == nil, editor.web == nil {
                 Toggle("Show Inspector", isOn: Bindable(editor).showsInspector)
                 Toggle("Show Timeline", isOn: Bindable(editor).showsTimeline)
             } else if let library {
@@ -410,22 +411,19 @@ private struct EditorFileCommands: View {
 
     var body: some View {
         Group {
-            Button("New Blank Wallpaper…") { session.newDocument() }
+            EditorProjectActions(session: session)
             if let packed = session.packed {
                 Button("Save Copy to Library") { packed.publish() }
                     .keyboardShortcut("s")
                     .disabled(packed.saved != nil && !packed.dirty)
+            } else if let web = session.web {
+                Button("Export Web Project…") { web.export() }.keyboardShortcut("s")
+                Button("Run Preview") { web.run() }.keyboardShortcut("r")
             } else {
-                Button("Open Draft…") { session.openDraft() }.keyboardShortcut("o")
-                Button("Import Wallpaper Project…") { session.importWallpaper() }
-                Divider()
                 Button("Save Draft") { _ = session.save() }.keyboardShortcut("s")
-                Button("Save Draft As…") { _ = session.save(as: true) }
-                    .keyboardShortcut("s", modifiers: [.command, .shift])
-                Button("Save Selected Layer As…") { session.saveLayer() }.disabled(session.selected == nil)
                 Button(session.onExport == nil ? "Export…" : "Export & Add…") { session.export() }
                     .disabled(!session.canExport)
             }
-        }.disabled(session.busy || session.showCode)
+        }.disabled(session.busy || session.showCode || session.showNewScene)
     }
 }

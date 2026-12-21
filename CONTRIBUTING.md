@@ -14,7 +14,7 @@ Follow the [community code of conduct](docs/CODE_OF_CONDUCT.md) in reports and r
 
 ## Development setup
 
-The Mac app needs macOS 14 or later and full Xcode. Use Xcode 27 with the iOS 27 SDK for the full suite, and Node.js 20 or later for the desktop bridge. Run `./script/codex_setup.sh` once. The [development guide](docs/DEVELOPMENT.md) covers builds and live debugging.
+The Mac app needs macOS 14 or later, full Xcode and CMake 3.15 or later. The first bundle build downloads and verifies the pinned Now Playing adapter. Use Xcode 27 with the iOS 27 SDK for the full suite, and Node.js 20 or later for the desktop bridge. Run `./script/codex_setup.sh` once. The [development guide](docs/DEVELOPMENT.md) covers builds and live debugging.
 
 | Change | How to check it |
 | --- | --- |

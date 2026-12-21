@@ -32,6 +32,7 @@ final class UserSettings {
   var allowsInteraction: Bool { didSet { persist() } }
   var allowsWebAudioResponse: Bool { didSet { persist() } }
   var allowsWebMediaIntegration: Bool { didSet { persist() } }
+  var webMediaPlayers: Set<WebMediaPlayer> { didSet { persist() } }
   var automaticallyRefresh: Bool { didSet { persist() } }
   var appliesWallpaperOnSelection: Bool { didSet { persist() } }
   var includesMacOSWallpapers: Bool { didSet { persist() } }
@@ -153,6 +154,7 @@ final class UserSettings {
     muteAudio = defaults.object(forKey: Keys.muteAudio) as? Bool ?? true
     allowsInteraction = defaults.object(forKey: Keys.allowsInteraction) as? Bool ?? false
     allowsWebAudioResponse = defaults.object(forKey: Keys.allowsWebAudioResponse) as? Bool ?? false
+    webMediaPlayers = WebMediaPlayer.allowed(in: defaults)
     allowsWebMediaIntegration =
       defaults.object(forKey: Keys.allowsWebMediaIntegration) as? Bool ?? false
     automaticallyRefresh = defaults.object(forKey: Keys.automaticallyRefresh) as? Bool ?? true
@@ -357,6 +359,7 @@ final class UserSettings {
     defaults.set(allowsInteraction, forKey: Keys.allowsInteraction)
     defaults.set(allowsWebAudioResponse, forKey: Keys.allowsWebAudioResponse)
     defaults.set(allowsWebMediaIntegration, forKey: Keys.allowsWebMediaIntegration)
+    defaults.set(webMediaPlayers.map(\.rawValue).sorted(), forKey: WebMediaPlayer.preference)
     defaults.set(automaticallyRefresh, forKey: Keys.automaticallyRefresh)
     defaults.set(appliesWallpaperOnSelection, forKey: Keys.appliesWallpaperOnSelection)
     defaults.set(includesMacOSWallpapers, forKey: Keys.includesMacOSWallpapers)

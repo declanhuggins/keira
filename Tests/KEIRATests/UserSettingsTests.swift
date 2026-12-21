@@ -164,6 +164,7 @@ final class UserSettingsTests: XCTestCase {
     settings?.fullscreenApplicationBehavior = .stopAndRelease
     settings?.audioPlayingBehavior = .pause
     settings?.batteryPowerBehavior = .keepRunning
+    settings?.frameRate = .fps120
     settings?.reducesRenderingOnBattery = true
     settings?.batteryRenderLimits = BatteryRenderLimits(frameRate: .fps30, resolutionScale: .threeQuarters)
     settings?.lowPowerModeBehavior = .mute
@@ -193,6 +194,7 @@ final class UserSettingsTests: XCTestCase {
     XCTAssertEqual(reloaded.fullscreenApplicationBehavior, .stopAndRelease)
     XCTAssertEqual(reloaded.audioPlayingBehavior, .pause)
     XCTAssertEqual(reloaded.batteryPowerBehavior, .keepRunning)
+    XCTAssertEqual(reloaded.playbackPreferences.frameRate, .fps120)
     XCTAssertTrue(reloaded.reducesRenderingOnBattery)
     XCTAssertEqual(
       reloaded.playbackPreferences.batteryRenderLimits,

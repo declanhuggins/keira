@@ -44,6 +44,7 @@ extension WallpaperRenderer {
 @MainActor
 final class RendererHostView: NSView {
     private var renderer: WallpaperRenderer?
+
     private weak var rendererView: NSView?
     private let presentationView = NSView(frame: .zero)
     private let tintView = NSView(frame: .zero)
@@ -131,6 +132,10 @@ final class RendererHostView: NSView {
         renderer = nil
         rendererView = nil
         presentationView.subviews.forEach { $0.removeFromSuperview() }
+    }
+
+    func setWebMediaIntegration(_ enabled: Bool) {
+        (renderer as? WebWallpaperRenderer)?.setMediaIntegration(enabled)
     }
 
     func setMuted(_ muted: Bool) {

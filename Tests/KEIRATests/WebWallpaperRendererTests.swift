@@ -713,7 +713,7 @@ final class WebWallpaperRendererTests: XCTestCase {
     }
 
     func testFrameRateLimiterEnforcesEverySupportedRateWithoutDisplayRefreshPolling() throws {
-        for framesPerSecond in [15, 30, 60] {
+        for framesPerSecond in PlaybackFrameRate.allCases.map(\.framesPerSecond) {
             let context = try makeAnimationFrameContext(frameRate: framesPerSecond)
             XCTAssertEqual(
                 try number("__keiraAnimationFrameController.framesPerSecond", in: context),
@@ -730,7 +730,7 @@ final class WebWallpaperRendererTests: XCTestCase {
             XCTAssertEqual(try number("__timers.size", in: context), 1)
             XCTAssertEqual(
                 try number("__nextTimerDelay()", in: context),
-                frameInterval - 4,
+                frameInterval - min(4, frameInterval / 4),
                 accuracy: 0.001
             )
 

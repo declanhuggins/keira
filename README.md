@@ -53,7 +53,7 @@ Please share a public Workshop link instead of uploading wallpaper files. Remove
 
 ## Contributing
 
-Start with the [contributor guide](CONTRIBUTING.md). For a development build on a Mac with full Xcode and Node.js 20 or later, run these commands from the repository root.
+Start with the [contributor guide](CONTRIBUTING.md). For a development build on a Mac with full Xcode, CMake 3.15 or later and Node.js 20 or later, run these commands from the repository root.
 
 ```sh
 ./script/codex_setup.sh

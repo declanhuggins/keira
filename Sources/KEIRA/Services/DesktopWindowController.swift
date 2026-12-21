@@ -399,6 +399,12 @@ final class DesktopWindowController {
         updateInteractionMonitor()
     }
 
+    func setWebMediaIntegration(_ enabled: Bool) {
+        activeWallpaper?.allowsMediaIntegration = enabled
+        for id in displayWallpapers.keys { displayWallpapers[id]?.allowsMediaIntegration = enabled }
+        for window in windows.values { window.rendererHost.setWebMediaIntegration(enabled) }
+    }
+
     private func rebuildWindows() {
         do {
             try rebuildWindowsThrowing()
@@ -787,6 +793,7 @@ final class DesktopWindowController {
                 supportsAudioResponse: wallpaper.project.supportsAudioResponse,
                 systemAudioCaptureEnabled: wallpaper.allowsAudioResponse,
                 mediaIntegrationEnabled: wallpaper.allowsMediaIntegration,
+                webAccess: .shared,
                 rendererFailureHandler: { [weak self] error in
                     self?.handleRendererFailure(error)
                 }

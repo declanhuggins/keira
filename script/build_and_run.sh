@@ -163,8 +163,13 @@ fi
 
 rm -rf "$APP_BUNDLE" "$PROVIDER_HOST_BUNDLE"
 mkdir -p "$APP_MACOS" "$APP_RESOURCES" "$APP_HELPERS"
+NOW_PLAYING_ROOT="$("$ROOT_DIR/script/prepare_now_playing.sh")"
+mkdir -p "$APP_CONTENTS/Frameworks" "$APP_RESOURCES/Licenses"
+ditto "$NOW_PLAYING_ROOT/MediaRemoteAdapter.framework" "$APP_CONTENTS/Frameworks/MediaRemoteAdapter.framework"
+cp "$NOW_PLAYING_ROOT/mediaremote-adapter.pl" "$APP_RESOURCES/"
+cp "$NOW_PLAYING_ROOT/LICENSE" "$APP_RESOURCES/Licenses/MediaRemoteAdapter-BSD-3-Clause.txt"
 cp "$BUILD_BINARY" "$APP_BINARY"
-mkdir -p "$APP_RESOURCES/Licenses"
+chmod 644 "$APP_RESOURCES/mediaremote-adapter.pl" "$APP_CONTENTS/Frameworks/MediaRemoteAdapter.framework/Resources/Info.plist"
 cp "$ROOT_DIR/LICENSE" "$APP_RESOURCES/Licenses/Keira-MIT.txt"
 cp "$ROOT_DIR/NativeWallpaperExtension/PHOSPHENE-LICENSE" "$APP_RESOURCES/Licenses/WallpaperExtension-MIT.txt"
 "$ROOT_DIR/script/build_intent_metadata.sh" "$APP_RESOURCES" "$CONFIGURATION"
@@ -307,6 +312,8 @@ if [[ -n "${KEIRA_SPARKLE_PUBLIC_KEY:-}" ]]; then
   done
   /usr/bin/codesign "${CODESIGN_ARGUMENTS[@]}" "$framework"
 fi
+/usr/bin/codesign "${CODESIGN_ARGUMENTS[@]}" "$APP_CONTENTS/Frameworks/MediaRemoteAdapter.framework"
+/usr/bin/codesign --verify --strict "$APP_CONTENTS/Frameworks/MediaRemoteAdapter.framework"
 /usr/bin/codesign "${CODESIGN_ARGUMENTS[@]}" "$APP_RESOURCES/KEIRA.saver"
 RENDERER_SIGNING=("${CODESIGN_ARGUMENTS[@]}")
 if [[ "$RENDERER_MODE" == compatibility ]]; then

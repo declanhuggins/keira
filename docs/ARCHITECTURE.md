@@ -362,7 +362,21 @@ provider for that display.
 
 ## Cache and network policy
 
-Arbitrary wallpaper networking remains blocked. The user-facing network mode
+Arbitrary wallpaper networking remains blocked. Desktop Web renderers can use
+[per-project native services](WEB_WALLPAPER_NETWORK.md). A main-frame bridge
+requests operations by name. Keira builds the requests using native media
+state, user-entered coordinates or bounded asset identifiers from verified
+project source. WebKit's direct network restrictions stay in force.
+
+The [native media selector](WEB_WALLPAPER_NETWORK.md#system-now-playing)
+prefers active Now Playing sessions. The signed, pinned MediaRemoteAdapter
+framework and upstream script run out of process. Only read operations are
+used. A shared stream is scoped to active Web media listeners and system
+sharing. Per-player snapshots and scripting handle missing or paused
+sessions. Core Audio can identify other active apps by name. External lyric
+searches for additional players require a distinct per-wallpaper permission.
+
+The user-facing Apple media network mode
 controls only signed-catalog Apple media on Keira's exact HTTPS allowlist:
 offline, desktop streaming only, or streaming plus validated on-demand downloads
 for Lock Screen and Screen Saver integration. Keira reports its owned cache by

@@ -63,7 +63,14 @@ final class WebWallpaperRenderer: NSObject, WallpaperRenderer {
     private let frameRate: Int
     private let supportsAudioResponse: Bool
     private let systemAudioCaptureEnabled: Bool
-    private let mediaIntegrationEnabled: Bool
+    private var mediaIntegrationEnabled: Bool
+    private let mediaSnapshot: (@Sendable () async -> WebMediaIntegrationSnapshot)?
+    private let providerDefault: String?
+    private var session: WebWallpaperSession?
+    private var allowsInitialLoad = false
+    private var recheckTask: Task<Void, Never>?
+    private let sourceEntry: URL
+    private let sourceRoot: URL
     private let rendererFailureHandler: RendererFailureHandler?
     private let fileLoadHandler: FileLoadHandler
     private let stagedReadRootURL: URL?
@@ -115,6 +122,9 @@ final class WebWallpaperRenderer: NSObject, WallpaperRenderer {
         supportsAudioResponse: Bool = false,
         systemAudioCaptureEnabled: Bool = false,
         mediaIntegrationEnabled: Bool = false,
+        webAccess: WebWallpaperAccess? = nil,
+        serviceClient: WebServiceClient = .shared,
+        mediaSnapshot: (@Sendable () async -> WebMediaIntegrationSnapshot)? = nil,
         initialNavigationTimeout: Duration = .seconds(15),
         rendererFailureHandler: RendererFailureHandler? = nil,
         fileLoadHandler: FileLoadHandler? = nil
@@ -132,6 +142,8 @@ final class WebWallpaperRenderer: NSObject, WallpaperRenderer {
             filePropertyIDs: filePropertyIDs,
             directoryPropertyIDs: directoryPropertyIDs
         )
+        self.sourceEntry = entryURL
+        self.sourceRoot = projectDirectoryURL
         self.entryURL = preparedContent.entryURL
         self.projectDirectoryURL = preparedContent.projectDirectoryURL
         self.stagedReadRootURL = preparedContent.stagedReadRootURL
@@ -146,6 +158,8 @@ final class WebWallpaperRenderer: NSObject, WallpaperRenderer {
         self.supportsAudioResponse = supportsAudioResponse
         self.systemAudioCaptureEnabled = systemAudioCaptureEnabled
         self.mediaIntegrationEnabled = mediaIntegrationEnabled
+        self.mediaSnapshot = mediaSnapshot
+        self.providerDefault = propertyDefinitions.first { $0.id == "provider" }?.value?.stringValue
         self.rendererFailureHandler = rendererFailureHandler
         self.fileLoadHandler = fileLoadHandler ?? { webView, entryURL, projectDirectoryURL in
             webView.loadFileURL(entryURL, allowingReadAccessTo: projectDirectoryURL)
@@ -243,12 +257,13 @@ final class WebWallpaperRenderer: NSObject, WallpaperRenderer {
         webView.navigationDelegate = self
         webView.uiDelegate = self
         armInitialNavigationDeadline(initialNavigationTimeout)
-        installNetworkPolicyAndLoad()
+        installNetworkPolicyAndLoad(access: webAccess, client: serviceClient, entry: entryURL, root: projectDirectoryURL)
     }
 
     func play() {
         guard isPaused, !isReleased else { return }
         isPaused = false
+        if isLoaded { session?.start() }
         frozenImageView.image = nil
         frozenImageView.isHidden = isReadyForDisplay
         webView.isHidden = false
@@ -260,6 +275,7 @@ final class WebWallpaperRenderer: NSObject, WallpaperRenderer {
     func pause() {
         guard !isPaused else { return }
         isPaused = true
+        session?.stop()
         notifyPaused(true)
         updateSystemAudioDelivery()
         updateMediaIntegrationDelivery()
@@ -269,6 +285,11 @@ final class WebWallpaperRenderer: NSObject, WallpaperRenderer {
     func stopAndRelease() {
         guard !isReleased else { return }
         isReleased = true
+        recheckTask?.cancel()
+        session?.stop()
+        session = nil
+        webView.configuration.userContentController.removeScriptMessageHandler(
+            forName: WebWallpaperSession.name, contentWorld: .page)
         initialNavigationDeadlineTask?.cancel()
         initialNavigationDeadlineTask = nil
         isPaused = true
@@ -406,6 +427,7 @@ final class WebWallpaperRenderer: NSObject, WallpaperRenderer {
     }
 
     private func deliverUserProperties() {
+        session?.setProvider(userProperties["provider"]?.stringValue ?? providerDefault)
         synchronizeDirectoryProperties()
         let values = userProperties.merging(presetImages) { selection, image in
             selection == .string("") ? image : selection
@@ -481,7 +503,7 @@ final class WebWallpaperRenderer: NSObject, WallpaperRenderer {
         )
     }
 
-    private func installNetworkPolicyAndLoad() {
+    private func installNetworkPolicyAndLoad(access: WebWallpaperAccess?, client: WebServiceClient, entry: URL, root: URL) {
         let rules = #"""
         [
           {"trigger":{"url-filter":"^https?://.*"},"action":{"type":"block"}},
@@ -508,9 +530,64 @@ final class WebWallpaperRenderer: NSObject, WallpaperRenderer {
                       !self.isReleased,
                       !self.hasReportedTerminalFailure else { return }
                 self.webView.configuration.userContentController.add(transferableRuleList.value)
-                self.fileLoadHandler(self.webView, self.entryURL, self.projectDirectoryURL)
+                if let access, let manifest = await Task.detached(priority: .userInitiated, operation: {
+                    WebServiceManifest.inspect(entry: entry, root: root)
+                }).value {
+                    guard !self.isReleased, !self.hasReportedTerminalFailure else { return }
+                    self.session = WebWallpaperSession(manifest: manifest, entry: self.entryURL,
+                        view: self.webView, access: access, client: client) { [weak self] in
+                        self?.refreshAccess()
+                    }
+                }
+                self.reloadLocalPage()
             }
         }
+    }
+
+    // A Workshop update may have replaced the HTML since the original apply.
+    // Suspend all capabilities synchronously, then re-check before reloading.
+    private func refreshAccess() {
+        guard !isReleased, !hasReportedTerminalFailure else { return }
+        isLoaded = false
+        session?.stop()
+        stopMediaIntegrationDelivery()
+        stopSystemAudioDelivery()
+        recheckTask?.cancel()
+        let entry = sourceEntry, root = sourceRoot
+        recheckTask = Task { [weak self] in
+            let current = await Task.detached(priority: .userInitiated) {
+                WebServiceManifest.inspect(entry: entry, root: root)
+            }.value
+            guard let self, !Task.isCancelled, !isReleased, !hasReportedTerminalFailure else { return }
+            if session?.manifest != current {
+                // A staged read root still contains the previous version. Only
+                // a fresh Apply may attach services to a changed project.
+                session = nil
+                webView.configuration.userContentController.removeScriptMessageHandler(
+                    forName: WebWallpaperSession.name, contentWorld: .page)
+            }
+            recheckTask = nil
+            reloadLocalPage()
+        }
+    }
+
+    private func reloadLocalPage() {
+        guard !isReleased, !hasReportedTerminalFailure else { return }
+        guard WebServiceManifest.validEntry(entryURL, root: projectDirectoryURL) else {
+            reportTerminalFailure(reason: "Invalid local Web entry")
+            return
+        }
+        isLoaded = false
+        session?.stop()
+        stopMediaIntegrationDelivery()
+        allowsInitialLoad = true
+        fileLoadHandler(webView, entryURL, projectDirectoryURL)
+    }
+
+    func setMediaIntegration(_ enabled: Bool) {
+        // Changing the allowed players also invalidates the current page and any pending replies.
+        mediaIntegrationEnabled = enabled
+        if isLoaded { refreshAccess() }
     }
 
     private func armInitialNavigationDeadline(_ timeout: Duration) {
@@ -541,6 +618,7 @@ final class WebWallpaperRenderer: NSObject, WallpaperRenderer {
     private func reportTerminalFailure(reason: String) {
         guard !isReleased, !hasReportedTerminalFailure else { return }
         hasReportedTerminalFailure = true
+        session?.stop()
         initialNavigationDeadlineTask?.cancel()
         initialNavigationDeadlineTask = nil
         coverWebContent()
@@ -617,6 +695,7 @@ final class WebWallpaperRenderer: NSObject, WallpaperRenderer {
     }
 
     private func updateMediaRegistration(kind: String, registered: Bool) {
+        if kind == "thumbnail" { session?.newThumbnailListener() }
         if registered {
             mediaListenerRegistrations.insert(kind)
         } else {
@@ -643,9 +722,13 @@ final class WebWallpaperRenderer: NSObject, WallpaperRenderer {
 
     private func startMediaIntegrationDelivery() {
         guard mediaIntegrationTask == nil else { return }
+        let snapshotProvider: @Sendable () async -> WebMediaIntegrationSnapshot
+        if let mediaSnapshot { snapshotProvider = mediaSnapshot }
+        else if session?.prefersMusic == true { snapshotProvider = WebMediaIntegrationProvider.currentMusicSnapshot }
+        else { snapshotProvider = WebMediaIntegrationProvider.currentSnapshot }
         mediaIntegrationTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                let snapshot = await WebMediaIntegrationProvider.currentSnapshot()
+                let snapshot = await snapshotProvider()
                 guard !Task.isCancelled else { return }
                 guard let self else { return }
                 self.deliverMediaIntegrationSnapshot(snapshot)
@@ -657,10 +740,13 @@ final class WebWallpaperRenderer: NSObject, WallpaperRenderer {
     private func stopMediaIntegrationDelivery() {
         mediaIntegrationTask?.cancel()
         mediaIntegrationTask = nil
+        session?.resetMedia()
     }
 
     private func deliverMediaIntegrationSnapshot(_ snapshot: WebMediaIntegrationSnapshot) {
-        guard isLoaded, let payload = snapshot.javascriptPayload else { return }
+        guard isLoaded else { return }
+        let include = session?.update(snapshot, wantsArt: mediaListenerRegistrations.contains("thumbnail")) ?? true
+        guard let payload = snapshot.javascriptPayload(includeThumbnail: include) else { return }
         webView.evaluateJavaScript("globalThis.__keiraDeliverMediaSnapshot?.(\(payload));")
     }
 
@@ -1590,10 +1676,7 @@ final class WebWallpaperRenderer: NSObject, WallpaperRenderer {
     /// Wake near each requested deadline and use a native animation callback for display
     /// alignment rather than polling every refresh, which matters on high-refresh displays.
     static func frameRateLimiterScript(frameRate: Int, contentScale: CGFloat? = nil) -> String {
-        let supportedFrameRate = switch frameRate {
-        case 15, 30, 60: frameRate
-        default: 30
-        }
+        let supportedFrameRate = (PlaybackFrameRate(rawValue: frameRate) ?? .fps30).framesPerSecond
         let pixelRatioLimit = contentScale.flatMap { scale in
             scale.isFinite ? String(Double(min(4, max(0.5, scale)))) : nil
         } ?? "null"
@@ -1798,16 +1881,21 @@ extension WebWallpaperRenderer: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
-        guard isPaused else { return }
+        guard !isReleased, !hasReportedTerminalFailure, recheckTask == nil else { return }
+        guard isPaused else {
+            session?.prepareDocument()
+            return
+        }
         webView.evaluateJavaScript(
             "globalThis.__keiraAnimationFrameController?.setPaused(true);"
         )
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        guard !isReleased, !hasReportedTerminalFailure else { return }
+        guard !isReleased, !hasReportedTerminalFailure, recheckTask == nil else { return }
         markInitialNavigationComplete()
         isLoaded = true
+        if !isPaused { session?.start() }
         applyRuntimeConfiguration()
         let language = WallpaperEngineLanguage.preferredCode()
         webView.evaluateJavaScript(
@@ -1825,6 +1913,7 @@ extension WebWallpaperRenderer: WKNavigationDelegate {
         didFail navigation: WKNavigation!,
         withError error: Error
     ) {
+        if (error as? URLError)?.code == .cancelled, hasCompletedInitialNavigation { return }
         reportTerminalFailure(reason: error.localizedDescription)
     }
 
@@ -1833,6 +1922,7 @@ extension WebWallpaperRenderer: WKNavigationDelegate {
         didFailProvisionalNavigation navigation: WKNavigation!,
         withError error: Error
     ) {
+        if (error as? URLError)?.code == .cancelled, hasCompletedInitialNavigation { return }
         reportTerminalFailure(reason: error.localizedDescription)
     }
 
@@ -1845,20 +1935,32 @@ extension WebWallpaperRenderer: WKNavigationDelegate {
         decidePolicyFor navigationAction: WKNavigationAction,
         decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void
     ) {
-        guard let url = navigationAction.request.url else {
+        guard allowsInitialLoad, !isReleased, !hasReportedTerminalFailure,
+              webView === self.webView, navigationAction.targetFrame?.isMainFrame == true,
+              !navigationAction.shouldPerformDownload, let url = navigationAction.request.url,
+              url.isFileURL, url.standardizedFileURL.path == entryURL.standardizedFileURL.path,
+              WebServiceManifest.validEntry(url, root: projectDirectoryURL) else {
             decisionHandler(.cancel)
             return
         }
-
-        if url.isFileURL || url.scheme == "about" || url.scheme == "data" || url.scheme == "blob" {
-            decisionHandler(.allow)
-        } else {
-            decisionHandler(.cancel)
-        }
+        allowsInitialLoad = false
+        decisionHandler(.allow)
     }
 }
 
 extension WebWallpaperRenderer: WKUIDelegate {
+    func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+                 initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
+                 decisionHandler: @escaping @MainActor (WKPermissionDecision) -> Void) {
+        decisionHandler(.deny)
+    }
+
+    func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
+                 initiatedByFrame frame: WKFrameInfo,
+                 completionHandler: @escaping @MainActor ([URL]?) -> Void) {
+        completionHandler(nil)
+    }
+
     func webView(
         _ webView: WKWebView,
         createWebViewWith configuration: WKWebViewConfiguration,
@@ -1875,6 +1977,8 @@ extension WebWallpaperRenderer: WKScriptMessageHandler {
         didReceive message: WKScriptMessage
     ) {
         guard !isReleased, !hasReportedTerminalFailure,
+              message.webView === webView, message.frameInfo.isMainFrame,
+              message.frameInfo.request.url?.standardizedFileURL.path == entryURL.standardizedFileURL.path,
               let body = message.body as? [String: Any],
               let command = body["command"] as? String else {
             return

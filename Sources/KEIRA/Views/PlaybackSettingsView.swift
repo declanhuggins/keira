@@ -83,7 +83,27 @@ struct PlaybackSettingsView: View {
 
                 Section("Web Wallpapers") {
                     Toggle("Allow audio-responsive visuals", isOn: $settings.allowsWebAudioResponse)
-                    Toggle("Share Music and Spotify metadata", isOn: $settings.allowsWebMediaIntegration)
+                    Toggle("Share media metadata", isOn: $settings.allowsWebMediaIntegration)
+                    if settings.allowsWebMediaIntegration {
+                        LabeledContent("Media players") {
+                            Menu("\(settings.webMediaPlayers.count) selected") {
+                                ForEach(WebMediaPlayer.allCases, id: \.self) { player in
+                                    Toggle(player.name, isOn: Binding(
+                                        get: { settings.webMediaPlayers.contains(player) },
+                                        set: { include in
+                                            if include { settings.webMediaPlayers.insert(player) }
+                                            else { settings.webMediaPlayers.remove(player) }
+                                        }
+                                    ))
+                                }
+                            }
+                            .fixedSize()
+                        }
+                        Text("Keira follows active playback. QuickTime and VLC can share filenames. Other audio apps share only the app name and playing state.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Text("Browsers can share private windows through Now Playing. Each wallpaper needs separate permission to look up lyrics from browsers and other players.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                 }
             }
             .keiraSettingsFormStyle()
@@ -99,7 +119,8 @@ struct PlaybackSettingsView: View {
         .onChange(of: settings.scaling) { store.rendererSettingsDidChange() }
         .onChange(of: settings.allowsInteraction) { store.interactionSettingDidChange() }
         .onChange(of: settings.allowsWebAudioResponse) { store.rendererSettingsDidChange() }
-        .onChange(of: settings.allowsWebMediaIntegration) { store.rendererSettingsDidChange() }
+        .onChange(of: settings.allowsWebMediaIntegration) { mediaSettingsChanged() }
+        .onChange(of: settings.webMediaPlayers) { mediaSettingsChanged() }
         .task(id: adjustingCoverage) {
             guard adjustingCoverage, settings.visibleApplicationBehavior != .keepRunning else { return }
             while !Task.isCancelled {
@@ -107,6 +128,12 @@ struct PlaybackSettingsView: View {
                 try? await Task.sleep(for: .milliseconds(750))
             }
         }
+    }
+
+    private func mediaSettingsChanged() {
+        let settings = store.settings
+        WebMediaIntegrationProvider.reset()
+        store.desktopController.setWebMediaIntegration(settings.allowsWebMediaIntegration)
     }
 
     private func playbackPolicyChanged() {

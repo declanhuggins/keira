@@ -14,6 +14,7 @@ struct PerformanceSettingsView: View {
                             Text(quality.title).tag(quality)
                         }
                     }
+                    .help("Controls how much texture detail moving and distorted layers preserve.")
 
                     Picker("Render resolution", selection: $settings.renderResolutionScale) {
                         ForEach(RenderResolutionScale.allCases, id: \.self) { scale in
@@ -35,12 +36,14 @@ struct PerformanceSettingsView: View {
                             Text(mode.title).tag(mode)
                         }
                     }
+                    .help("Smooths 3D mesh edges on supported GPUs. Flat 2D artwork is unaffected.")
 
                     SettingsSegments(title: "Texture resolution", selection: $settings.sceneQualityOptions.textureQuality) {
                         ForEach(SceneTextureQuality.allCases, id: \.self) { quality in
                             Text(quality.title).tag(quality)
                         }
                     }
+                    .help("Limits texture size to 2,048, 4,096, 8,192 or 16,384 pixels on the longest side.")
                     Toggle("Post-processing", isOn: $settings.sceneQualityOptions.postProcessing)
                     Toggle("Shadows", isOn: $settings.sceneQualityOptions.shadows)
                     Toggle("Volumetric lighting", isOn: $settings.sceneQualityOptions.volumetricLighting)
