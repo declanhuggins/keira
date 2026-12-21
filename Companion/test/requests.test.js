@@ -27,14 +27,16 @@ test("validates bounded unsigned Workshop IDs and builds canonical URLs", () => 
   }
 });
 
-test("uses the companion state directory for the default request file", () => {
+test("uses the companion state directory for the default request file", async (t) => {
+  const { temporaryRoot } = await makeFixture(t);
+  const state = path.join(temporaryRoot, "state");
   assert.equal(
-    defaultRequestFilePath({ LOCALAPPDATA: "/state" }, "/home/test"),
-    path.join("/state", "KEIRA Companion", "requests.json"),
+    defaultRequestFilePath({ LOCALAPPDATA: state }, temporaryRoot),
+    path.join(state, "Keira Companion", "requests.json"),
   );
   assert.equal(
-    defaultRequestFilePath({}, "/home/test"),
-    path.join("/home/test", ".keira-companion", "KEIRA Companion", "requests.json"),
+    defaultRequestFilePath({}, temporaryRoot),
+    path.join(temporaryRoot, ".keira-companion", "Keira Companion", "requests.json"),
   );
 });
 

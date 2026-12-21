@@ -205,7 +205,7 @@ struct WallpaperPlayerView: View {
             playerControlButton(
                 title: model.isFavorite(project) ? "Favorited" : "Favorite",
                 systemImage: model.isFavorite(project) ? "heart.fill" : "heart",
-                tint: model.isFavorite(project) ? KEIRATheme.hearthCopper.opacity(0.28) : nil
+                tint: model.isFavorite(project) ? KeiraTheme.hearthCopper.opacity(0.28) : nil
             ) {
                 model.toggleFavorite(project)
             }

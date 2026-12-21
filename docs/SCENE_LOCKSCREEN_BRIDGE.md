@@ -1,6 +1,6 @@
 # Keira native Lock Screen bridge
 
-Keira has two secure-screen paths. The public `KEIRA.saver` path works on
+Keira has two secure-screen paths. The public `Keira.saver` path works on
 macOS 14 and later. On macOS 26 and later, a bundled `com.apple.wallpaper`
 ExtensionKit extension can also supply content directly to WallpaperAgent,
 including the Lock Screen presentation mode.
@@ -158,7 +158,7 @@ Every app launch performs a read-only PluginKit path check first. A healthy
 provider is not re-registered, because doing so makes WallpaperAgent publish a
 remove/add transition and can disconnect an active desktop context. The app
 also refreshes an
-already-installed `KEIRA.saver` only when its bundled bytes changed, preserving
+already-installed `Keira.saver` only when its bundled bytes changed, preserving
 both integration paths across ordinary updates and restarts.
 
 Playback policy treats desktop occlusion and secure-screen presentation as
@@ -171,7 +171,7 @@ authoritative.
 
 ## Live Scene path
 
-Before `KEIRASceneRenderer` launches, Keira writes a request containing a random
+Before `KeiraSceneRenderer` launches, Keira writes a request containing a random
 session token into the selected extension entry. The bundled renderer renders
 each completed Metal frame into a shared IOSurface and atomically publishes a
 descriptor containing the matching token, provider PID, context ID, and surface
@@ -226,13 +226,13 @@ unverified.
 - macOS 26 or later for the private extension path;
 - Xcode 17 or later to build the `.appex`;
 - a consistently signed containing app and extension for distribution;
-- the bundled `KEIRASceneRenderer.app` for live Scene handoff; and
+- the bundled `KeiraSceneRenderer.app` for live Scene handoff; and
 - runtime verification on every macOS release Keira claims to support.
 
 `./script/build_and_run.sh` builds, validates, signs, and embeds the extension
 when the required SDK is available. `NativeWallpaperExtension/script/build.sh`
 builds it directly. Removing the extension or encountering a private API/store
-failure does not disable `KEIRA.saver` or public system-image synchronization.
+failure does not disable `Keira.saver` or public system-image synchronization.
 
 ## Attribution
 

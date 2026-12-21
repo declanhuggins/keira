@@ -6,8 +6,18 @@ enum AppPaths {
             for: .applicationSupportDirectory,
             in: .userDomainMask
         ).first ?? FileManager.default.temporaryDirectory
-        return base.appendingPathComponent("KEIRA", isDirectory: true)
+        return supportDirectory(in: base)
     }()
+
+    static func supportDirectory(in base: URL, fileManager: FileManager = .default) -> URL {
+        let current = base.appendingPathComponent("Keira", isDirectory: true)
+        // Keep existing imports and pending exports together on case-sensitive volumes.
+        guard !fileManager.fileExists(atPath: current.path) else { return current }
+        let legacy = base.appendingPathComponent("KEIRA", isDirectory: true)
+        guard let values = try? legacy.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+              values.isDirectory == true, values.isSymbolicLink == false else { return current }
+        return legacy
+    }
 
     static let workshopRoot = applicationSupportRoot
         .appendingPathComponent("Workshop", isDirectory: true)

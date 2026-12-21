@@ -63,8 +63,6 @@ struct WallpaperExportView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
-    @AppStorage(WallpaperShortcutConfiguration.configuredDefaultsKey)
-    private var isWallpaperShortcutConfigured = false
     let project: WallpaperProject
 
     @State private var selectedFormat: WallpaperExportFormat
@@ -133,7 +131,7 @@ struct WallpaperExportView: View {
                     resourceURLs: receipt?.shareURLs ?? shareURLs
                 )
             case .shortcutSetup:
-                WallpaperShortcutSetupView()
+                WallpaperShortcutSetupView(hasPreparedExport: true)
             }
         }
         .onChange(of: selectedFormat) { _, _ in
@@ -207,7 +205,7 @@ struct WallpaperExportView: View {
                     }
                 case .available:
                     Image(systemName: "display.and.arrow.down")
-                        .foregroundStyle(KEIRATheme.auroraCyan)
+                        .foregroundStyle(KeiraTheme.auroraCyan)
                     VStack(alignment: .leading, spacing: 3) {
                         Text("Full desktop scene")
                             .font(.subheadline.weight(.semibold))
@@ -217,7 +215,7 @@ struct WallpaperExportView: View {
                     }
                 case .unavailable(let message):
                     Image(systemName: "exclamationmark.triangle")
-                        .foregroundStyle(KEIRATheme.pathGold)
+                        .foregroundStyle(KeiraTheme.pathGold)
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Using the limited phone frame")
                             .font(.subheadline.weight(.semibold))
@@ -297,7 +295,7 @@ struct WallpaperExportView: View {
                         }
                         .buttonStyle(.bordered)
                         .buttonBorderShape(.capsule)
-                        .tint(crop.mode == mode ? KEIRATheme.motionViolet : .secondary)
+                        .tint(crop.mode == mode ? KeiraTheme.motionViolet : .secondary)
                         .accessibilityAddTraits(crop.mode == mode ? .isSelected : [])
                     }
                 }
@@ -356,7 +354,7 @@ struct WallpaperExportView: View {
                         Image(systemName: format.systemImage)
                             .font(.title3)
                             .frame(width: 36, height: 36)
-                            .foregroundStyle(format == selectedFormat ? KEIRATheme.auroraCyan : .secondary)
+                            .foregroundStyle(format == selectedFormat ? KeiraTheme.auroraCyan : .secondary)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(format.title).font(.headline)
                             Text(format.subtitle)
@@ -366,7 +364,7 @@ struct WallpaperExportView: View {
                         }
                         Spacer()
                         Image(systemName: format == selectedFormat ? "checkmark.circle.fill" : "circle")
-                            .foregroundStyle(format == selectedFormat ? KEIRATheme.motionViolet : .secondary)
+                            .foregroundStyle(format == selectedFormat ? KeiraTheme.motionViolet : .secondary)
                     }
                     .padding(15)
                     .contentShape(Rectangle())
@@ -374,7 +372,7 @@ struct WallpaperExportView: View {
                 .buttonStyle(.plain)
                 .keiraGlass(
                     cornerRadius: 21,
-                    tint: format == selectedFormat ? KEIRATheme.motionViolet.opacity(0.15) : nil,
+                    tint: format == selectedFormat ? KeiraTheme.motionViolet.opacity(0.15) : nil,
                     interactive: true
                 )
             }
@@ -389,7 +387,7 @@ struct WallpaperExportView: View {
         }
         .font(.subheadline)
         .padding(16)
-        .keiraGlass(cornerRadius: 20, tint: KEIRATheme.pathGold.opacity(0.12))
+        .keiraGlass(cornerRadius: 20, tint: KeiraTheme.pathGold.opacity(0.12))
     }
 
     private var exportButton: some View {
@@ -440,8 +438,8 @@ struct WallpaperExportView: View {
                 : photoAuthorization == .blocked ? "exclamationmark.triangle.fill" : "photo.badge.plus")
                 .font(.title3)
                 .foregroundStyle(photoAuthorization == .allowed
-                    ? KEIRATheme.auroraCyan
-                    : photoAuthorization == .blocked ? KEIRATheme.hearthCopper : KEIRATheme.pathGold)
+                    ? KeiraTheme.auroraCyan
+                    : photoAuthorization == .blocked ? KeiraTheme.hearthCopper : KeiraTheme.pathGold)
             VStack(alignment: .leading, spacing: 6) {
                 Text(photoAccessTitle).font(.headline)
                 Text(photoAccessMessage)
@@ -472,8 +470,8 @@ struct WallpaperExportView: View {
         }
         .padding(16)
         .keiraContentSurface(tint: photoAuthorization == .blocked
-            ? KEIRATheme.hearthCopper.opacity(0.08)
-            : KEIRATheme.auroraCyan.opacity(0.06))
+            ? KeiraTheme.hearthCopper.opacity(0.08)
+            : KeiraTheme.auroraCyan.opacity(0.06))
     }
 
     private var photoAccessTitle: String {
@@ -513,7 +511,7 @@ struct WallpaperExportView: View {
         VStack(alignment: .leading, spacing: 14) {
             Label("Saved to Photos", systemImage: "checkmark.circle.fill")
                 .font(.headline)
-                .foregroundStyle(KEIRATheme.auroraCyan)
+                .foregroundStyle(KeiraTheme.auroraCyan)
             Text("Choose this \(receipt.format.title.lowercased()) in Apple’s wallpaper editor, or use Keira’s Shortcuts action to pass a rendered image to Apple’s wallpaper action.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
@@ -521,7 +519,7 @@ struct WallpaperExportView: View {
             completedActions(receipt)
         }
         .padding(17)
-        .keiraGlass(cornerRadius: 24, tint: KEIRATheme.auroraCyan.opacity(0.12))
+        .keiraGlass(cornerRadius: 24, tint: KeiraTheme.auroraCyan.opacity(0.12))
     }
 
     private func completedActions(_ receipt: WallpaperExportReceipt) -> some View {
@@ -697,8 +695,8 @@ struct WallpaperExportView: View {
                 cropSourceData: desktopCropSourceData
             )
             try await WallpaperShortcutHandoff.shared.store(data)
-            if isWallpaperShortcutConfigured {
-                openURL(WallpaperShortcutConfiguration.runURL)
+            if let shortcut = WallpaperShortcutConfiguration.configuredRunURL() {
+                openURL(shortcut)
             } else {
                 presentedSheet = .shortcutSetup
             }

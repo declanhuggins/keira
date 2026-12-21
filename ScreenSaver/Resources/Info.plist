@@ -5,7 +5,7 @@
   <key>CFBundleDevelopmentRegion</key>
   <string>en</string>
   <key>CFBundleExecutable</key>
-  <string>KEIRAScreenSaver</string>
+  <string>KeiraScreenSaver</string>
   <key>CFBundleIdentifier</key>
   <string>com.keiraengine.keira.screensaver</string>
   <key>CFBundleInfoDictionaryVersion</key>
@@ -23,6 +23,6 @@
   <key>NSHumanReadableCopyright</key>
   <string>Keira contributors</string>
   <key>NSPrincipalClass</key>
-  <string>KEIRAScreenSaverView</string>
+  <string>KeiraScreenSaverView</string>
 </dict>
 </plist>

@@ -54,7 +54,7 @@ mode, screen recording, Accessibility access or audio capture is required.
    and an album before treating the item as music. Sites supply these fields,
    so classification is approximate. Disabling lyrics resets this extra grant.
 
-The [reader](../Sources/KEIRA/Services/WebMediaIntegrationProvider.swift)
+The [reader](../Sources/Keira/Services/WebMediaIntegrationProvider.swift)
 follows the playing system session. With synced lyrics enabled, an active
 music player can supply a song while a video or unclassified browser session
 owns the system controls. If the system session is unavailable, excluded or
@@ -73,7 +73,7 @@ match, the frontmost app and stable order break ties.
 
 Native scripting fallbacks can request macOS Automation access for the player.
 No wallpaper can send a playback command or specify an application to query.
-The [monitor](../Sources/KEIRA/Services/SystemNowPlaying.swift) shares one
+The [monitor](../Sources/Keira/Services/SystemNowPlaying.swift) shares one
 event stream across active Web displays with system-wide sharing enabled.
 It uses full JSON snapshots, estimates playback position from the media clock
 and rate, and bounds each message to 6 MiB and artwork to 4 MiB. Only the
@@ -98,20 +98,20 @@ providers and general Internet access are outside this compatibility layer.
 
 ## Boundaries
 
-- The [desktop renderer](../Sources/KEIRA/Services/WebWallpaperRenderer.swift)
+- The [desktop renderer](../Sources/Keira/Services/WebWallpaperRenderer.swift)
   blocks direct requests even with permissions enabled. Navigation is limited
   to host loads of the local entry document. Subframe navigation, popup
   windows, media capture requests and file panels are denied.
-- The [permission store](../Sources/KEIRA/Services/WebWallpaperAccess.swift)
+- The [permission store](../Sources/Keira/Services/WebWallpaperAccess.swift)
   uses a local fingerprint of the installation path, entry point and selected
   source files. HTML, JS, MJS, CSS, JSON, SVG and WASM are included. Scanning
   stops at 8,192 entries, 512 source files or 16 MiB of source. A failed scan
   or symbolic link disables services. A changed fingerprint requires approval
   for that version. Permissions are kept outside presets and page storage.
-- The [session](../Sources/KEIRA/Services/WebWallpaperSession.swift) checks
+- The [session](../Sources/Keira/Services/WebWallpaperSession.swift) checks
   the web view, main frame, document, operation and active permission. It
   accepts no URL or request parameters from the page. Playback changes,
-  pause and teardown cancel obsolete requests. The [client](../Sources/KEIRA/Services/WebServiceClient.swift)
+  pause and teardown cancel obsolete requests. The [client](../Sources/Keira/Services/WebServiceClient.swift)
   coalesces matching lookups across displays and caches responses in memory
   for up to 30 minutes, with 24 entries and 16 MiB total. It honors provider
   retry delays.
@@ -137,7 +137,7 @@ release notes. No Windows runtime traffic was measured.
 | Files | Project files and explicitly selected files or permitted directory contents are readable. Symbolic links are rejected. [File rules](https://docs.wallpaperengine.io/en/web/first/environment.html#loading-local-files) | Keira grants a local read root, staging external selections in a temporary tree. Preserve containment and link checks independently of network policy. |
 | Navigation and input | Workshop pages cannot redirect, load frames, open windows, use camera or microphone, or receive keyboard input. Manually opened URLs have different rules. [Environment](https://docs.wallpaperengine.io/en/web/first/environment.html) and [2.9 release notes](https://store.steampowered.com/news/app/431960/view/686398872497422522) | Only the initial host-authorized main document loads. Popup, remote and subframe navigations are blocked. |
 | Storage | Local storage persists per display and is shared between wallpapers on that display. [Storage model](https://docs.wallpaperengine.io/en/web/first/environment.html#saving-data) | A fresh [nonpersistent store](https://developer.apple.com/documentation/webkit/wkwebsitedatastore/nonpersistent%28%29) per renderer avoids sharing website data. Keep permission decisions outside JavaScript storage. |
-| Music | Media integration is on by default and offers a player blocklist. The documented callbacks supply metadata, art and timing. [Media API](https://docs.wallpaperengine.io/en/web/audio/media.html) | [Playback settings](../Sources/KEIRA/Views/PlaybackSettingsView.swift) enable specific media players independently of audio response. [Media integration](../Sources/KEIRA/Services/WebMediaIntegrationProvider.swift) supports artwork with an additional per-project switch. |
+| Music | Media integration is on by default and offers a player blocklist. The documented callbacks supply metadata, art and timing. [Media API](https://docs.wallpaperengine.io/en/web/audio/media.html) | [Playback settings](../Sources/Keira/Views/PlaybackSettingsView.swift) enable specific media players independently of audio response. [Media integration](../Sources/Keira/Services/WebMediaIntegrationProvider.swift) supports artwork with an additional per-project switch. |
 
 The 2.9 announcement also describes Workshop review for new and updated
 items. Treat every import and update as untrusted. A [2020 developer
@@ -156,7 +156,7 @@ KuGou's cleartext fallback should stay blocked. The LRCLIB path accepts both
 line timing and a word-timed `lyricsfile` field.
 
 A standalone macOS WKWebView experiment used an unchanged copy of the HTML,
-the [renderer’s](../Sources/KEIRA/Services/WebWallpaperRenderer.swift)
+the [renderer’s](../Sources/Keira/Services/WebWallpaperRenderer.swift)
 bootstrap, isolation script and content rules, and synthetic Music-style
 events for a 134-second track. No player was controlled. The test window
 was separate from the desktop app.

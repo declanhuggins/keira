@@ -21,17 +21,35 @@ import {
   MAX_PAIRING_TOKEN_BYTES,
 } from "../src/server.js";
 import { addWorkshopItem, makeFixture } from "./fixture.js";
+import { defaultRequestFilePath } from "../src/requests.js";
+import { defaultPairingTokenPath } from "../src/steam.js";
 
 const TOKEN = "test-pairing-token-at-least-twenty-characters";
 
-test("reuses an existing Keira pairing token", async (t) => {
+test("reuses the existing token and queue after the state directory rename", async (t) => {
   const { temporaryRoot } = await makeFixture(t);
-  const keiraTokenFile = path.join(temporaryRoot, "KEIRA Companion", "pairing-token");
+  const environment = { LOCALAPPDATA: temporaryRoot };
+  const current = path.join(temporaryRoot, "Keira Companion");
+  assert.equal(defaultPairingTokenPath(environment), path.join(current, "pairing-token"));
+  const legacy = path.join(temporaryRoot, "KEIRA Companion");
+  const keiraTokenFile = path.join(legacy, "pairing-token");
   await mkdir(path.dirname(keiraTokenFile), { recursive: true });
   await writeFile(keiraTokenFile, `${TOKEN}\n`, { mode: 0o600 });
+  await writeFile(path.join(legacy, "requests.json"), "[]");
 
-  assert.equal(await loadOrCreatePairingToken(keiraTokenFile), TOKEN);
+  assert.equal(await loadOrCreatePairingToken(defaultPairingTokenPath(environment)), TOKEN);
+  assert.equal(await readFile(defaultRequestFilePath(environment), "utf8"), "[]");
   assert.equal((await readFile(keiraTokenFile, "utf8")).trim(), TOKEN);
+});
+
+test("rejects a linked state directory", async (t) => {
+  const { temporaryRoot } = await makeFixture(t);
+  const target = path.join(temporaryRoot, "target");
+  await mkdir(target);
+  await symlink(target, path.join(temporaryRoot, "Keira Companion"), "junction");
+  const environment = { LOCALAPPDATA: temporaryRoot };
+  assert.throws(() => defaultPairingTokenPath(environment), /state directory/);
+  assert.throws(() => defaultRequestFilePath(environment), /state directory/);
 });
 
 test("rejects oversized, malformed, or non-private persisted pairing tokens", async (t) => {

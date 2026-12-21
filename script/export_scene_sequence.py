@@ -73,9 +73,9 @@ def build_driver(build: Path, driver: Path) -> None:
     build = build.expanduser().resolve()
     product = build / "swift/out/Products/Release"
     module = build / "swift/out/Intermediates.noindex/GeneratedModuleMaps/SceneFontRaster.modulemap"
-    helper = build / "Release/output/KEIRASceneRenderer.app/Contents/Resources"
+    helper = build / "Release/output/KeiraSceneRenderer.app/Contents/Resources"
     provider = ROOT / "KeiraRenderer/Sources/KeiraSceneProvider"
-    metadata = helper / "KEIRASceneRenderer.json"
+    metadata = helper / "KeiraSceneRenderer.json"
     if not module.is_file() or not metadata.is_file() or json.loads(metadata.read_bytes()).get("implementation") != "KeiraRenderer":
         raise ValueError(f"build the MIT renderer in Release mode under {build} first")
     objects = [product / f"{name}.o" for name in ("KeiraFilters", "SceneInput", "SceneDrawing", "SceneFontRaster")]

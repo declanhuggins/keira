@@ -56,7 +56,7 @@ def test(app, root):
              "objects": [{"id": 1, "image": "white.png", "size": "640 360",
                           "color": {"user": "tint", "value": "1 0 0"}}]}
     (root / "scene.pkg").write_bytes(package({"scene.json": json.dumps(scene).encode(), "white.png": png()}))
-    binary = Path(app) / "Contents/MacOS/KEIRASceneRenderer"
+    binary = Path(app) / "Contents/MacOS/KeiraSceneRenderer"
     status = root / ("status-%s.json" % uuid.uuid4())
     poster = root / (".scene-first-frame-%s.png" % uuid.uuid4())
     token = str(uuid.uuid4())

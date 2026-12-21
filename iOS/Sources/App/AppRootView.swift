@@ -158,7 +158,7 @@ private struct DesktopImportActivityBar: View {
                 if progress.phase == .downloading, progress.totalBytes > 0 {
                     ProgressView(value: fraction(progress))
                         .progressViewStyle(.linear)
-                        .tint(KEIRATheme.auroraCyan)
+                        .tint(KeiraTheme.auroraCyan)
                 }
             }
             .accessibilityElement(children: .combine)
@@ -183,10 +183,10 @@ private struct DesktopImportActivityBar: View {
     private func progressIndicator(_ progress: CompanionSyncProgress) -> some View {
         if progress.phase == .failed {
             Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(KEIRATheme.hearthCopper)
+                .foregroundStyle(KeiraTheme.hearthCopper)
         } else if progress.phase == .complete {
             Image(systemName: "checkmark.circle.fill")
-                .foregroundStyle(KEIRATheme.auroraCyan)
+                .foregroundStyle(KeiraTheme.auroraCyan)
         } else {
             ProgressView().controlSize(.small)
         }

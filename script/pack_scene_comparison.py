@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Make single-clock KEIRA/Wallpaper Engine videos from matching native captures."""
+"""Make single-clock Keira/Wallpaper Engine videos from matching native captures."""
 
 from __future__ import annotations
 

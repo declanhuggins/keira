@@ -14,7 +14,7 @@ without changing the desktop or publishing to the wallpaper extension.
 ```sh
 KEIRA_RENDERER=mit ./script/build_scene_renderer.sh test --configuration Debug
 python3 script/export_scene_render.py --candidate --project "$PROJECT" \
-  --runtime .build/keira-renderer/Debug/output/KEIRASceneRenderer.app \
+  --runtime .build/keira-renderer/Debug/output/KeiraSceneRenderer.app \
   --width 1920 --height 1080 --output "$OUTPUT"
 ```
 

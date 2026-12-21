@@ -31,7 +31,7 @@ using System.Drawing.Imaging;
 using System.IO;
 using System.Threading;
 using System.Globalization;
-public static class KEIRAReferenceWindow {
+public static class KeiraReferenceWindow {
     [StructLayout(LayoutKind.Sequential)]
     public struct Point { public int X, Y; }
     [StructLayout(LayoutKind.Sequential)]
@@ -84,7 +84,7 @@ public static class KEIRAReferenceWindow {
 
 }
 '@
-    [void][KEIRAReferenceWindow]::SetProcessDPIAware()
+    [void][KeiraReferenceWindow]::SetProcessDPIAware()
     $engine = (Get-Process wallpaper64, wallpaper32 -ErrorAction SilentlyContinue | Where-Object {
         $_.SessionId -eq (Get-Process -Id $PID).SessionId
     } | Select-Object -First 1).Path
@@ -153,23 +153,23 @@ public static class KEIRAReferenceWindow {
             $clock = [Diagnostics.Stopwatch]::StartNew()
             while (!$window.ToInt64() -and $clock.Elapsed.TotalSeconds -lt 35) {
                 Start-Sleep -Milliseconds 150
-                $window = [KEIRAReferenceWindow]::FindNamed($title)
+                $window = [KeiraReferenceWindow]::FindNamed($title)
             }
             if (!$window.ToInt64()) { throw 'Wallpaper Engine did not open the capture pop-out.' }
             $windowReadySeconds = $clock.Elapsed.TotalSeconds
             [uint32]$owner = 0
-            [void][KEIRAReferenceWindow]::GetWindowThreadProcessId($window,[ref]$owner)
+            [void][KeiraReferenceWindow]::GetWindowThreadProcessId($window,[ref]$owner)
             if ((Get-Process -Id $owner).ProcessName -notin @('wallpaper64','wallpaper32')) { throw 'Unexpected capture window owner.' }
-            [void][KEIRAReferenceWindow]::SetWindowPos($window, [IntPtr](-1), 30, 30, 1280, 720, 0x50)
+            [void][KeiraReferenceWindow]::SetWindowPos($window, [IntPtr](-1), 30, 30, 1280, 720, 0x50)
             if ($stock) { Start-Sleep -Milliseconds 380 } else { Start-Sleep -Milliseconds 250 }
-            $rect = New-Object KEIRAReferenceWindow+Rect
-            $origin = New-Object KEIRAReferenceWindow+Point
-            if (![KEIRAReferenceWindow]::GetClientRect($window,[ref]$rect) -or ![KEIRAReferenceWindow]::ClientToScreen($window,[ref]$origin)) { throw 'Could not get the preview client bounds.' }
+            $rect = New-Object KeiraReferenceWindow+Rect
+            $origin = New-Object KeiraReferenceWindow+Point
+            if (![KeiraReferenceWindow]::GetClientRect($window,[ref]$rect) -or ![KeiraReferenceWindow]::ClientToScreen($window,[ref]$origin)) { throw 'Could not get the preview client bounds.' }
             $width = $rect.Right - $rect.Left
             $height = $rect.Bottom - $rect.Top
             if ($width -ne 1280 -or $height -ne 720) { throw "Unexpected viewport $width x $height." }
             $readyDelaySeconds = $clock.Elapsed.TotalSeconds - $windowReadySeconds
-            $frames = [KEIRAReferenceWindow]::Capture($window,$folder,$origin.X,$origin.Y,$width,$height,$fps,$frameSlots)
+            $frames = [KeiraReferenceWindow]::Capture($window,$folder,$origin.X,$origin.Y,$width,$height,$fps,$frameSlots)
             if ($frames -lt $minFrames) { throw "Capture cadence was too low: $frames of $frameSlots slots." }
             if ((Get-FileHash -Algorithm SHA256 -LiteralPath $project).Hash.ToLowerInvariant() -ne $projectHash -or (Get-FileHash -Algorithm SHA256 -LiteralPath $package).Hash.ToLowerInvariant() -ne $packageHash) {
                 throw 'Steam changed the project package during capture.'

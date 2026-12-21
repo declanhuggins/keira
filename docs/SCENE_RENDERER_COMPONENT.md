@@ -409,7 +409,7 @@ An unequal digest flags the case but cannot give a pixel error magnitude.
 KEIRA_RENDERER=mit ./script/build_scene_renderer.sh build --configuration Release
 python3 script/Tests/compare_renderer_frames.py \
   --recorded-reference /path/to/previous-comparison.json \
-  --candidate .build/keira-renderer/Release/output/KEIRASceneRenderer.app \
+  --candidate .build/keira-renderer/Release/output/KeiraSceneRenderer.app \
   --report "dist/renderer-comparison-$(date +%s).json"
 ```
 
@@ -431,7 +431,7 @@ reference="$(git config --local --get keira.compatibilityRoot)"
 mkdir -p dist
 python3 script/Tests/compare_renderer_frames.py \
   --reference "$reference/.build/scene-renderer-standalone/Release/output/KEIRASceneRenderer.app" \
-  --candidate .build/keira-renderer/Release/output/KEIRASceneRenderer.app \
+  --candidate .build/keira-renderer/Release/output/KeiraSceneRenderer.app \
   --report "dist/renderer-comparison-$(date +%s).json"
 ```
 

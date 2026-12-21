@@ -402,7 +402,7 @@ public actor CompanionClient {
         )
         do {
             var transferRequest = request(url: remoteURL)
-            transferRequest.setValue("import", forHTTPHeaderField: "X-KEIRA-Transfer")
+            transferRequest.setValue("import", forHTTPHeaderField: "X-Keira-Transfer")
             let (temporaryURL, rawResponse) = try await session.download(
                 for: transferRequest,
                 delegate: downloadDelegate

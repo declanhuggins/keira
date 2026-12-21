@@ -3,22 +3,22 @@
 import PackageDescription
 
 let package = Package(
-    name: "KEIRAiOSCore",
+    name: "KeiraiOSCore",
     platforms: [
         .iOS(.v26),
         .macOS(.v14),
     ],
     products: [
-        .library(name: "KEIRACore", targets: ["KEIRACore"]),
+        .library(name: "KeiraCore", targets: ["KeiraCore"]),
     ],
     targets: [
         .target(
-            name: "KEIRACore",
+            name: "KeiraCore",
             path: "Sources/Core"
         ),
         .testTarget(
-            name: "KEIRACoreTests",
-            dependencies: ["KEIRACore"],
+            name: "KeiraCoreTests",
+            dependencies: ["KeiraCore"],
             path: "Tests/CoreTests"
         ),
     ]

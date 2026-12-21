@@ -560,7 +560,7 @@ export function createCompanionServer({
     const method = request.method || "GET";
     if (!tokenMatches(request.headers.authorization, token)) {
       sendJSON(response, 401, { error: "unauthorized" }, {
-        "WWW-Authenticate": 'Bearer realm="KEIRA Companion"',
+        "WWW-Authenticate": 'Bearer realm="Keira Companion"',
       }, method === "HEAD");
       return;
     }

@@ -1,8 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import { constants } from "node:fs";
 import { chmod, lstat, mkdir, open, rename, rm } from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
+import { companionStateDirectory } from "./state.js";
 
 export const MAX_QUEUED_REQUESTS = 256;
 export const MAX_REQUEST_FILE_BYTES = 64 * 1024;
@@ -39,12 +39,8 @@ export function canonicalWorkshopURL(itemId) {
   return `https://steamcommunity.com/sharedfiles/filedetails/?id=${validateWorkshopItemId(itemId)}`;
 }
 
-export function defaultRequestFilePath(
-  environment = process.env,
-  homeDirectory = os.homedir(),
-) {
-  const stateRoot = environment.LOCALAPPDATA || path.join(homeDirectory, ".keira-companion");
-  return path.join(stateRoot, "KEIRA Companion", "requests.json");
+export function defaultRequestFilePath(environment, homeDirectory) {
+  return path.join(companionStateDirectory(environment, homeDirectory), "requests.json");
 }
 
 function resolveRequestFilePath(requestFile) {

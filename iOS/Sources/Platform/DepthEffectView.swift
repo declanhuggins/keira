@@ -155,7 +155,7 @@ final class MotionParallaxModel: ObservableObject, @unchecked Sendable {
 struct DepthEffectView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let imageURL: URL
-    /// KEIRA cannot reproduce Apple's private PosterBoard clock typography or
+    /// Keira cannot reproduce Apple's private PosterBoard clock typography or
     /// layout. Callers may opt into a clearly illustrative clock, but the
     /// wallpaper player defaults to an honest artwork-only preview.
     var showsClock = false
@@ -266,7 +266,7 @@ struct DepthEffectView: View {
 }
 
 /// A truthful, live Lock Screen composition aid. Apple owns the final
-/// PosterBoard typography and may reposition it after export, so KEIRA labels
+/// PosterBoard typography and may reposition it after export, so Keira labels
 /// the containing screen as a preview and uses the current device time rather
 /// than presenting a hard-coded marketing clock.
 struct MobileLockScreenClockOverlay: View {

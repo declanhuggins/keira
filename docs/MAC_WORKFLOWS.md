@@ -13,7 +13,7 @@ Choose **Wallpaper → Preview in New Window** (⇧⌘P), or Control-click a lib
 
 **Wallpaper → Start Interactive Saver** opens the selected wallpaper on the active display in an unlocked app window. Press Escape or switch apps to leave. Enable interaction in playback settings for pointer-responsive Scenes. Only events in the preview window are forwarded to that Scene. Web content stays inside the local WebKit host. Audio capture and media integration stay off in previews.
 
-This mode does not lock the Mac, intercept system unlock input or start on an idle timer. [KEIRA.saver](../ScreenSaver/README.md) still loops muted video and shows image fallbacks for Web and Scene content. The experimental macOS 26 provider can mirror a live Scene separately. Keep the macOS lock timeout configured normally.
+This mode does not lock the Mac, intercept system unlock input or start on an idle timer. [Keira.saver](../ScreenSaver/README.md) still loops muted video and shows image fallbacks for Web and Scene content. The experimental macOS 26 provider can mirror a live Scene separately. Keep the macOS lock timeout configured normally.
 
 ## Phone exports from Mac
 

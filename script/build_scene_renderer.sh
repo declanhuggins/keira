@@ -53,12 +53,12 @@ swift build "${options[@]}" --product KeiraSceneProvider
 binary="$(swift build "${options[@]}" --show-bin-path)/KeiraSceneProvider"
 mkdir -p "$target/output"
 stage=$(mktemp -d "$target/output/.stage.XXXXXXXX")
-app="$stage/KEIRASceneRenderer.app"
+app="$stage/KeiraSceneRenderer.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/Licenses"
-cp "$binary" "$app/Contents/MacOS/KEIRASceneRenderer"
+cp "$binary" "$app/Contents/MacOS/KeiraSceneRenderer"
 cp KeiraRenderer/Info.plist "$app/Contents/"
-cp KeiraRenderer/KeiraRenderer.json "$app/Contents/Resources/KEIRASceneRenderer.json"
-printf '1\n' > "$app/Contents/Resources/KEIRASceneProviderProtocolVersion"
+cp KeiraRenderer/KeiraRenderer.json "$app/Contents/Resources/KeiraSceneRenderer.json"
+cp script/KeiraSceneProviderProtocolVersion "$app/Contents/Resources/KEIRASceneProviderProtocolVersion"
 cp LICENSE "$app/Contents/Resources/Licenses/Keira-MIT.txt"
 if [[ -n "$font_root" ]]; then
   cp "$font_root/FreeType-LICENSE.txt" "$app/Contents/Resources/Licenses/"
@@ -69,8 +69,8 @@ if [[ "$mode" == test ]]; then
   python3 script/Tests/check_render_provider.py "$app"
 fi
 # Install the artifact only in our build directory, never into the live app.
-if [[ -e "$target/output/KEIRASceneRenderer.app" ]]; then
-  mv "$target/output/KEIRASceneRenderer.app" "$stage/previous.app"
+if [[ -e "$target/output/KeiraSceneRenderer.app" ]]; then
+  mv "$target/output/KeiraSceneRenderer.app" "$stage/previous.app"
 fi
 mv "$app" "$target/output/"
 if [[ -d "$stage/previous.app" ]]; then

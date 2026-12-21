@@ -15,7 +15,7 @@ cat > "$bundle/Contents/Info.plist" <<'PLIST'
 </dict></plist>
 PLIST
 xcrun swiftc -swift-version 6 -strict-concurrency=complete \
-  -import-objc-header "$root/Sources/KEIRAWallpaperExtension-Bridging-Header.h" \
+  -import-objc-header "$root/Sources/KeiraWallpaperExtension-Bridging-Header.h" \
   "$root/Sources/WallpaperSurfaceGeometry.swift" \
   "$root/Sources/WallpaperPresentation.swift" \
   "$root/Sources/PlaybackPolicy.swift" \

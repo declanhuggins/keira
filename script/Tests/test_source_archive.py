@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+import re
 import tarfile
 import tempfile
 import unittest
@@ -7,6 +8,17 @@ from script import source_archive as archive
 
 
 class PackagingTests(unittest.TestCase):
+    def test_product_names_in_public_sources(self):
+        # Preserve machine contracts such as build variables, saved Shortcuts
+        # identifiers and the v1 protocol marker. Declarations use title case.
+        declaration = re.compile(r"\b(?:class|struct|enum|protocol|func|import|interface|implementation|typealias)\s+\w*KEIRA")
+        for name in archive.source_paths(archive.ROOT):
+            self.assertNotIn("KEIRA", name)
+            if name in {"README.md", "LICENSE", "SECURITY.md", "CONTRIBUTING.md", "LICENSING.md"}:
+                self.assertNotRegex((archive.ROOT / name).read_text(), r"\bKEIRA\b", name)
+            if Path(name).suffix in {".swift", ".h", ".m", ".mm"}:
+                self.assertNotRegex((archive.ROOT / name).read_text(), declaration, name)
+
     def test_deterministic_source_and_mode(self):
         with tempfile.TemporaryDirectory() as folder:
             a, b = (Path(folder) / name for name in ("a", "b"))

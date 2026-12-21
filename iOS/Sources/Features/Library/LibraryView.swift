@@ -47,7 +47,7 @@ struct LibraryView: View {
     private var columns: [GridItem] {
         [GridItem(
             .adaptive(minimum: minimumTileLength, maximum: 1_024),
-            spacing: KEIRATheme.gridSpacing
+            spacing: KeiraTheme.gridSpacing
         )]
     }
 
@@ -60,7 +60,7 @@ struct LibraryView: View {
 
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, KEIRATheme.pageInset)
+            .padding(.horizontal, KeiraTheme.pageInset)
             .padding(.bottom, 130)
         }
         .background(AuroraBackdrop(intensity: 0.42))
@@ -102,17 +102,17 @@ struct LibraryView: View {
 
     private var localLibrary: some View {
         VStack(alignment: .leading, spacing: 14) {
-            KEIRASectionHeader(
+            KeiraSectionHeader(
                 title: "On This iPhone",
                 subtitle: "Imported and ready to preview or export"
             )
             if model.isLoadingLibrary {
-                LazyVGrid(columns: columns, spacing: KEIRATheme.gridSpacing) {
+                LazyVGrid(columns: columns, spacing: KeiraTheme.gridSpacing) {
                     ForEach(0 ..< 4, id: \.self) { _ in
                         ArtworkPlaceholder(kind: .unknown)
                             .aspectRatio(1, contentMode: .fit)
                             .clipShape(RoundedRectangle(
-                                cornerRadius: KEIRATheme.cardCornerRadius,
+                                cornerRadius: KeiraTheme.cardCornerRadius,
                                 style: .continuous
                             ))
                             .redacted(reason: .placeholder)
@@ -156,14 +156,14 @@ struct LibraryView: View {
                 .foregroundStyle(.secondary)
                 .contentTransition(.numericText())
             ViewThatFits(in: .horizontal) {
-                KEIRAGlassControlGroup {
+                KeiraGlassControlGroup {
                     HStack(spacing: 10) {
                         filterButton
                         sortMenu
                         sortDirectionButton
                     }
                 }
-                KEIRAGlassControlGroup {
+                KeiraGlassControlGroup {
                     VStack(spacing: 10) {
                         filterButton
                         sortMenu
@@ -176,7 +176,7 @@ struct LibraryView: View {
 
     private var desktopLibrary: some View {
         VStack(alignment: .leading, spacing: 14) {
-            KEIRASectionHeader(
+            KeiraSectionHeader(
                 title: "Available from Desktop",
                 subtitle: desktopLibrarySubtitle,
                 actionTitle: remoteOnly.count > 12
@@ -218,7 +218,7 @@ struct LibraryView: View {
             }
         }
         .padding(16)
-        .keiraContentSurface(cornerRadius: KEIRATheme.panelCornerRadius)
+        .keiraContentSurface(cornerRadius: KeiraTheme.panelCornerRadius)
     }
 
     private var desktopLibrarySubtitle: String {
@@ -231,7 +231,7 @@ struct LibraryView: View {
         Button {
             presentedFilterSheet = .filters
         } label: {
-            KEIRAFilterControlLabel(
+            KeiraFilterControlLabel(
                 eyebrow: "Refine",
                 title: filters.activeCount == 0 ? "All filters" : "\(filters.activeCount) active",
                 systemImage: "line.3.horizontal.decrease"
@@ -247,7 +247,7 @@ struct LibraryView: View {
             sortDirection = sortDirection == .ascending ? .descending : .ascending
             Haptics.selection(enabled: model.settings.hapticsEnabled)
         } label: {
-            KEIRAFilterControlLabel(
+            KeiraFilterControlLabel(
                 eyebrow: "Order",
                 title: sortDirection.title,
                 systemImage: sortDirection.systemImage
@@ -273,7 +273,7 @@ struct LibraryView: View {
                 }
             }
         } label: {
-            KEIRAFilterControlLabel(
+            KeiraFilterControlLabel(
                 eyebrow: "Sort",
                 title: sortOrder.title,
                 systemImage: sortOrder.systemImage

@@ -8,5 +8,5 @@ let package = Package(
     name: "KeiraShared",
     platforms: [.macOS(.v14)],
     products: [.library(name: "KeiraFilters", targets: ["KeiraFilters"])],
-    targets: [.target(name: "KeiraFilters", path: "KEIRA/Filters")]
+    targets: [.target(name: "KeiraFilters", path: "Keira/Filters")]
 )

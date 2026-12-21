@@ -25,6 +25,13 @@ test("an older production site still provides help, privacy and support", async 
   }
 });
 
+test("fallback privacy explains optional wallpaper services", async () => {
+  const body = await (await request("/privacy", missing)).text();
+  for (const term of ["off by default", "private windows", "LRCLIB", "Open-Meteo", "jsDelivr", "Unsplash"]) {
+    assert.ok(body.includes(term), term);
+  }
+});
+
 test("no public download is inferred from a legacy guide or a network failure", async () => {
   for (const [get, message] of [
     [() => html("<h1>Mac guide</h1>"), /first public download/],

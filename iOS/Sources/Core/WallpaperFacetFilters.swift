@@ -95,7 +95,7 @@ public struct WallpaperFacetFilters: Equatable, Codable, Sendable {
     /// source of metadata.
     public var requiredWorkshopTags: [String] {
         var tags = includedFeatures
-        // These groups use OR semantics in KEIRA. Steam's required-tag query
+        // These groups use OR semantics in Keira. Steam's required-tag query
         // is only equivalent when a group has one selected value; broader
         // selections are enforced after the bounded metadata response arrives.
         if includedGenres.count == 1 { tags.formUnion(includedGenres) }

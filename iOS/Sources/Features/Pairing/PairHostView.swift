@@ -64,13 +64,13 @@ struct PairHostView: View {
         HStack(spacing: 16) {
             ZStack {
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(KEIRATheme.motionViolet.opacity(0.22))
+                    .fill(KeiraTheme.motionViolet.opacity(0.22))
                 Image(systemName: "macbook.and.iphone")
                     .font(.system(size: 31, weight: .semibold))
-                    .foregroundStyle(KEIRATheme.auroraCyan, KEIRATheme.motionViolet)
+                    .foregroundStyle(KeiraTheme.auroraCyan, KeiraTheme.motionViolet)
             }
             .frame(width: 68, height: 68)
-            .keiraGlass(cornerRadius: 18, tint: KEIRATheme.motionViolet.opacity(0.2))
+            .keiraGlass(cornerRadius: 18, tint: KeiraTheme.motionViolet.opacity(0.2))
 
             VStack(alignment: .leading, spacing: 4) {
                 Text("Bring your desktop library with you")
@@ -117,7 +117,7 @@ struct PairHostView: View {
                     .keiraGlass(
                         cornerRadius: 20,
                         tint: flow.method == method
-                            ? KEIRATheme.motionViolet.opacity(0.55)
+                            ? KeiraTheme.motionViolet.opacity(0.55)
                             : nil,
                         interactive: true
                     )
@@ -165,7 +165,7 @@ struct PairHostView: View {
                         .stroke(.white.opacity(0.42), lineWidth: 1)
 
                     ScannerCorners()
-                        .stroke(KEIRATheme.auroraCyan, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                        .stroke(KeiraTheme.auroraCyan, style: StrokeStyle(lineWidth: 4, lineCap: .round))
                         .padding(48)
 
                     VStack {
@@ -281,10 +281,10 @@ struct PairHostView: View {
                         HStack(spacing: 14) {
                             Image(systemName: "desktopcomputer")
                                 .font(.title2.weight(.semibold))
-                                .foregroundStyle(KEIRATheme.auroraCyan)
+                                .foregroundStyle(KeiraTheme.auroraCyan)
                                 .frame(width: 48, height: 48)
                                 .background(
-                                    KEIRATheme.motionViolet.opacity(0.2),
+                                    KeiraTheme.motionViolet.opacity(0.2),
                                     in: RoundedRectangle(cornerRadius: 14)
                                 )
                             VStack(alignment: .leading, spacing: 3) {
@@ -413,7 +413,7 @@ struct PairHostView: View {
         VStack(alignment: .leading, spacing: 12) {
             Label("Pairing link opened", systemImage: "link.badge.plus")
                 .font(.headline)
-                .foregroundStyle(KEIRATheme.auroraCyan)
+                .foregroundStyle(KeiraTheme.auroraCyan)
             Text("Review this desktop, then tap Verify & Pair. Opening a link never changes your saved pairing by itself.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
@@ -447,11 +447,11 @@ struct PairHostView: View {
                     Image(systemName: "exclamationmark.shield.fill")
                 }
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(KEIRATheme.pathGold)
+                .foregroundStyle(KeiraTheme.pathGold)
             }
         }
         .padding(18)
-        .keiraGlass(cornerRadius: 24, tint: KEIRATheme.motionViolet.opacity(0.16))
+        .keiraGlass(cornerRadius: 24, tint: KeiraTheme.motionViolet.opacity(0.16))
         .accessibilityElement(children: .combine)
     }
 
@@ -500,7 +500,7 @@ struct PairHostView: View {
         VStack(spacing: 14) {
             Image(systemName: systemImage)
                 .font(.system(size: 45, weight: .semibold))
-                .foregroundStyle(KEIRATheme.auroraCyan, KEIRATheme.motionViolet)
+                .foregroundStyle(KeiraTheme.auroraCyan, KeiraTheme.motionViolet)
             Text(title)
                 .font(.title3.bold())
             Text(message)
@@ -524,14 +524,14 @@ struct PairHostView: View {
         VStack(alignment: .leading, spacing: 12) {
             Label(message, systemImage: "exclamationmark.triangle.fill")
                 .font(.subheadline)
-                .foregroundStyle(KEIRATheme.hearthCopper)
+                .foregroundStyle(KeiraTheme.hearthCopper)
                 .fixedSize(horizontal: false, vertical: true)
             Button(retryTitle, action: retry)
                 .buttonStyle(.bordered)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
-        .keiraGlass(cornerRadius: 20, tint: KEIRATheme.hearthCopper.opacity(0.16))
+        .keiraGlass(cornerRadius: 20, tint: KeiraTheme.hearthCopper.opacity(0.16))
     }
 
     private func prepareInitialState() {

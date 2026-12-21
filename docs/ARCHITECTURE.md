@@ -16,7 +16,7 @@ remain useful while Scene compatibility evolves independently.
    While Wallpaper Studio is open, the paired Mac can separately render an
    uncropped desktop-sized frame so iOS can choose a portrait crop before final
    export instead of being confined to that installed portrait rendition.
-5. **Renderers** are isolated by type. AVFoundation handles video, WKWebView handles local web projects, AppKit handles images, and the bundled `KEIRASceneRenderer.app` helper handles experimental Scene playback outside the Swift UI process.
+5. **Renderers** are isolated by type. AVFoundation handles video, WKWebView handles local web projects, AppKit handles images, and the bundled `KeiraSceneRenderer.app` helper handles experimental Scene playback outside the Swift UI process.
 6. **Mobile app** owns standalone discovery, a composite iOS-local library,
    bounded still installation and optional selective desktop transfer,
    image/video/local-Web playback, Scene artwork, Vision depth interaction,
@@ -88,7 +88,7 @@ explicit-repair case. Existing public screen-saver installations are
 similarly refreshed only when shipped bytes change. Integration status reads the current/root Idle choice from the macOS
 Wallpaper Store on current systems, with the legacy screen-saver preference
 retained only as a fallback. A native Keira Desktop paired with the public
-`KEIRA.saver` Idle provider is a healthy mixed configuration, not a lost
+`Keira.saver` Idle provider is a healthy mixed configuration, not a lost
 registration. The persisted current/root Keira Desktop choice is also durable
 proof that the one-time wallpaper-provider selection was completed: a missing
 live extension receipt during boot, login, or a WallpaperAgent restart is a
@@ -192,7 +192,7 @@ chosen connection. Existing Keychain users default to API Key mode.
 With explicit confirmation, Keira downloads SteamRE's architecture-specific
 DepotDownloader 3.4.0 release directly from GitHub. It pins SHA-256 for the
 archive and executable, checks the executable on every launch and retains the
-license in Application Support/KEIRA/Tools. The helper is separate from the app.
+license in Application Support/Keira/Tools. The helper is separate from the app.
 Setup requests a Steam Guard scan and checks the account's app 431960
 manifest access twice, first with the scan and then with the helper's saved
 session. Only setup can request a QR code. For transfers Keira passes the
@@ -387,13 +387,13 @@ are preserved.
 
 ## Distribution
 
-The SwiftPM packaging script creates an ad-hoc-signed bundle for local
-development. For Release it enables hardened runtime, accepts an explicit
+The SwiftPM packaging script uses an Apple Development identity when
+available and falls back to ad-hoc signing for local development. For Release it enables hardened runtime, accepts an explicit
 Developer ID Application identity through `KEIRA_SIGNING_IDENTITY`, signs the
 nested Scene renderer, screen saver, and extension before sealing the app, and performs strict deep
 verification. Release continuity requires every public build to use the same
-Developer ID team and canonical Keira identifiers. Notarization, DMG/PKG generation, update delivery, and a published
-privacy policy are not implemented and must not be inferred from local signing.
+Developer ID team and canonical Keira identifiers. The [distribution workflow](MAC_RELEASES.md) prepares a notarized ZIP and
+optionally signs a Sparkle feed. A local development build skips notarization.
 Direct Steamworks integration would also require publisher authorization and a
 non-App-Store distribution path; the current acquisition paths intentionally
 avoid linking Steamworks. See [Keira identity](IDENTITY.md).

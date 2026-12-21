@@ -2,7 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>CFBundleIdentifier</key><string>com.keiraengine.keira.scene-renderer</string>
-  <key>CFBundleExecutable</key><string>KEIRASceneRenderer</string>
+  <key>CFBundleExecutable</key><string>KeiraSceneRenderer</string>
   <key>CFBundleName</key><string>Keira Scene Renderer</string>
   <key>CFBundleDisplayName</key><string>Keira Scene Renderer</string>
   <key>CFBundleVersion</key><string>1</string>

@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import KEIRACore
+@testable import KeiraCore
 
 struct PairingContractTests {
     private let token = "pairing-token-at-least-twenty-characters"
@@ -64,7 +64,7 @@ struct PairingContractTests {
 
     @Test func validatesPublicBonjourMetadataAndRejectsSecrets() throws {
         let advertisement = try PairingAdvertisement(
-            serviceName: "KEIRA on Studio",
+            serviceName: "Keira on Studio",
             txt: ["v": "1", "appId": "431960", "name": "Studio Mac"]
         )
         #expect(advertisement.displayName == "Studio Mac")

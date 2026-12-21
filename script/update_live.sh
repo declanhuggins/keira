@@ -6,9 +6,9 @@ script_directory="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 repository_root="$(cd "$script_directory/.." && pwd -P)"
 dist_directory="$repository_root/dist"
 active_bundle="/Applications/Keira.app"
-previous_bundle="$dist_directory/KEIRA-previous.app"
-previous_archive="$dist_directory/KEIRA-previous.zip"
-failed_bundle="$dist_directory/KEIRA-failed.app"
+previous_bundle="$dist_directory/Keira-previous.app"
+previous_archive="$dist_directory/Keira-previous.zip"
+failed_bundle="$dist_directory/Keira-failed.app"
 provider_bundle="$HOME/Library/Application Support/Keira/KeiraWallpaperProvider.app"
 legacy_provider_bundle="/Applications/KEIRAWallpaperProvider.app"
 previous_provider_bundle="$dist_directory/KeiraWallpaperProvider-previous.app"
@@ -73,7 +73,7 @@ done
 
 live_host_processes() {
   local process_name
-  for process_name in Keira KEIRA KEIRASceneRenderer; do
+  for process_name in Keira KEIRA KeiraSceneRenderer KEIRASceneRenderer; do
     if /usr/bin/pgrep -x "$process_name" >/dev/null 2>&1; then
       printf '%s\n' "$process_name"
     fi
@@ -249,7 +249,10 @@ if [[ -e "$legacy_host" ]]; then
     fail "both Keira.app and KEIRA.app exist; leaving both intact"
   installed_host="$legacy_host"
 fi
-installed_manifest="$installed_host/Contents/Helpers/KEIRASceneRenderer.app/Contents/Resources/KEIRASceneRenderer.json"
+installed_manifest="$installed_host/Contents/Helpers/KeiraSceneRenderer.app/Contents/Resources/KeiraSceneRenderer.json"
+if [[ ! -f "$installed_manifest" ]]; then
+  installed_manifest="$installed_host/Contents/Helpers/KEIRASceneRenderer.app/Contents/Resources/KEIRASceneRenderer.json"
+fi
 if [[ "$RENDERER_MODE" == mit && -f "$installed_manifest" && "${KEIRA_RENDERER:-}" != mit ]] &&
    [[ "$(plutil -extract schemaVersion raw "$installed_manifest" 2>/dev/null || true)" == 1 ]]; then
   fail "Existing compatibility renderer detected. Set KEIRA_RENDERER=mit explicitly to switch this installation."

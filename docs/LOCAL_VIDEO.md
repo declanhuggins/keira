@@ -39,6 +39,6 @@ inside a separate project that the other surfaces can read.
   playback checks before it can enter the library.
 - Conversions run one at a time. Before converting, Keira retains up to
   4 GiB of recent MP4 files under
-  `~/Library/Caches/KEIRA/VideoConversions`. File identity, size and
+  `~/Library/Caches/Keira/VideoConversions`. File identity, size and
   modification time distinguish different source revisions. Repeated
   playback reuses a matching playable file.

@@ -13,7 +13,7 @@ Keira separates four claims:
 1. **Acquisition** obtains the user's original Workshop project directory.
 2. **Container support** safely inspects known PKGV0001–PKGV0024 packages.
 3. **Rendering** is isolated in a separate process and
-   executed by the bundled `KEIRASceneRenderer.app` helper.
+   executed by the bundled `KeiraSceneRenderer.app` helper.
 4. **Compatibility** remains experimental and is not official Wallpaper Engine
    compatibility.
 
@@ -484,10 +484,10 @@ changes, affected Scene providers are replaced using the existing staged
 renderer handoff.
 
 Each provider writes to its own regular file below
-`~/Library/Logs/KEIRA/SceneRuntime`. Multi-display providers never share or
+`~/Library/Logs/Keira/SceneRuntime`. Multi-display providers never share or
 truncate the same log. The Library's Reveal Scene Runtime Log action selects
 the most recently modified isolated log while retaining compatibility with the
-older `~/Library/Logs/KEIRA/scene-runtime.log` location.
+older `~/Library/Logs/Keira/scene-runtime.log` location.
 
 The desktop provider starts authored sound layers after the first presented
 frame. A serial queue prepares AVAudioPlayer instances from local asset bytes,

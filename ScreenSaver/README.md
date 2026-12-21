@@ -1,6 +1,6 @@
 # Keira screen saver
 
-`KEIRA.saver` is the public-API foundation for showing a Keira
+`Keira.saver` is the public-API foundation for showing a Keira
 wallpaper in macOS's system-owned screen saver and lock-screen surface. It is a
 loadable `ScreenSaverView` bundle, not a desktop-window overlay.
 
@@ -41,7 +41,7 @@ It releases the decoder, queue, looper, and layer when macOS calls
 The build runs the strict handoff parser tests, creates a universal `arm64` and
 `x86_64` bundle, validates its property list and signature, then loads the
 bundle and verifies that its principal class is a `ScreenSaverView` subclass.
-The result is `ScreenSaver/dist/KEIRA.saver`.
+The result is `ScreenSaver/dist/Keira.saver`.
 
 To copy a development build into the per-user screen saver directory:
 
@@ -61,11 +61,9 @@ The module reads the canonical handoff written by the app:
 The app moves the former handoff into this location and rewrites an imported
 wallpaper source path when necessary. If a storage conflict prevents the move,
 the former handoff path remains a read-only fallback; it cannot shadow the
-Keira file. The installer always finishes with
-`~/Library/Screen Savers/KEIRA.saver` and removes a duplicate old-path bundle
-only after the Keira copy has been installed successfully. If macOS currently
-selects the old absolute bundle path, that path is retained until the user
-selects Keira and runs Repair Installation again.
+Keira file. New installations use `~/Library/Screen Savers/Keira.saver`. When
+the module is already installed, the installer preserves its filename so
+macOS can still resolve the absolute path stored in the screen saver settings.
 
 Example:
 

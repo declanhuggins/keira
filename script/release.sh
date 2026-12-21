@@ -36,7 +36,7 @@ codesign --verify --deep --strict --verbose=2 "$app"
 [[ "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" == "$version" ]]
 [[ "$(plutil -extract CFBundleVersion raw "$app/Contents/Info.plist")" == "$build" ]]
 [[ "$(lipo -archs "$app/Contents/MacOS/Keira")" == "arm64" ]]
-[[ -s "$app/Contents/Helpers/KEIRASceneRenderer.app/Contents/Resources/Licenses/FreeType-LICENSE.txt" ]]
+[[ -s "$app/Contents/Helpers/KeiraSceneRenderer.app/Contents/Resources/Licenses/FreeType-LICENSE.txt" ]]
 codesign -dv --verbose=4 "$app" 2>&1 | grep -Fx "Authority=$KEIRA_SIGNING_IDENTITY"
 if codesign -d --entitlements :- "$app" 2>/dev/null | grep -q 'get-task-allow'; then exit 1; fi
 ./script/Tests/BundledSceneRendererTests.sh "$app" mit

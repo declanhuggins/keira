@@ -15,8 +15,8 @@ if [[ -z "$mode" ]]; then
   mode="$RENDERER_MODE"
 fi
 host_executable="$app_bundle/Contents/MacOS/Keira"
-renderer_bundle="$app_bundle/Contents/Helpers/KEIRASceneRenderer.app"
-renderer_executable="$renderer_bundle/Contents/MacOS/KEIRASceneRenderer"
+renderer_bundle="$app_bundle/Contents/Helpers/KeiraSceneRenderer.app"
+renderer_executable="$renderer_bundle/Contents/MacOS/KeiraSceneRenderer"
 renderer_resources="$renderer_bundle/Contents/Resources"
 renderer_plist="$renderer_bundle/Contents/Info.plist"
 
@@ -26,13 +26,15 @@ fail() {
 }
 
 [[ -x "$host_executable" ]] || fail "host executable is missing"
+[[ "$(plutil -extract CFBundleExecutable raw "$renderer_plist")" == KeiraSceneRenderer ]] ||
+  fail "renderer executable name is wrong"
 [[ -x "$renderer_executable" ]] || fail "nested renderer executable is missing"
 [[ "$(find "$renderer_bundle/Contents/MacOS" -mindepth 1 -maxdepth 1 | wc -l | tr -d '[:space:]')" == "1" ]] ||
   fail "renderer Contents/MacOS contains build sidecars"
 [[ "$(tr -d '[:space:]' < "$renderer_resources/KEIRASceneProviderProtocolVersion")" == "1" ]] ||
   fail "renderer protocol marker is missing or unsupported"
 /usr/bin/python3 -c 'import json,sys; json.load(open(sys.argv[1], encoding="utf-8"))' \
-  "$renderer_resources/KEIRASceneRenderer.json" ||
+  "$renderer_resources/KeiraSceneRenderer.json" ||
   fail "renderer component manifest is invalid"
 
 [[ "$(/usr/bin/plutil -extract CFBundleIdentifier raw "$renderer_plist")" == "com.keiraengine.keira.scene-renderer" ]] ||
@@ -74,7 +76,7 @@ case "$mode" in
     ;;
   mit)
     [[ -s "$renderer_resources/Licenses/Keira-MIT.txt" ]] || fail "Missing renderer MIT license"
-    [[ "$(plutil -extract license raw "$renderer_resources/KEIRASceneRenderer.json")" == MIT ]] ||
+    [[ "$(plutil -extract license raw "$renderer_resources/KeiraSceneRenderer.json")" == MIT ]] ||
       fail "Unexpected renderer license"
     [[ "$renderer_entitlements" != *com.apple.security.cs.allow-jit* ]] ||
       fail "The MIT renderer requires no JIT entitlement"

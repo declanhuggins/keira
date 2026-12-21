@@ -65,7 +65,7 @@ struct AcquireWallpaperView: View {
         VStack(alignment: .leading, spacing: 10) {
             Image(systemName: "point.3.connected.trianglepath.dotted")
                 .font(.system(size: 38, weight: .medium))
-                .foregroundStyle(KEIRATheme.auroraCyan, KEIRATheme.motionViolet)
+                .foregroundStyle(KeiraTheme.auroraCyan, KeiraTheme.motionViolet)
             Text("Find a Workshop world")
                 .font(.largeTitle.bold())
             Text("Paste a Wallpaper Engine Workshop ID or link. Your paired desktop renders it with the full Keira engine and sends a phone-ready wallpaper to this iPhone.")
@@ -199,7 +199,7 @@ struct AcquireWallpaperView: View {
                 .foregroundStyle(.secondary)
         }
         .padding(18)
-        .keiraGlass(cornerRadius: 30, tint: KEIRATheme.motionViolet.opacity(0.1))
+        .keiraGlass(cornerRadius: 30, tint: KeiraTheme.motionViolet.opacity(0.1))
     }
 
     private var howItWorks: some View {
@@ -219,7 +219,7 @@ struct AcquireWallpaperView: View {
             Text("\(number)")
                 .font(.caption.bold())
                 .frame(width: 28, height: 28)
-                .background(KEIRATheme.motionViolet, in: Circle())
+                .background(KeiraTheme.motionViolet, in: Circle())
                 .foregroundStyle(.white)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.headline)

@@ -1,5 +1,5 @@
 import Testing
-@testable import KEIRACore
+@testable import KeiraCore
 
 struct WorkshopIdentifierTests {
     @Test func parsesIDsAndCanonicalLinks() throws {

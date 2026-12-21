@@ -48,9 +48,9 @@ struct NoticeOverlay: ViewModifier {
 
     private func tint(for kind: AppNotice.Kind) -> Color {
         switch kind {
-        case .success: KEIRATheme.auroraCyan
-        case .information: KEIRATheme.motionViolet
-        case .error: KEIRATheme.hearthCopper
+        case .success: KeiraTheme.auroraCyan
+        case .information: KeiraTheme.motionViolet
+        case .error: KeiraTheme.hearthCopper
         }
     }
 }

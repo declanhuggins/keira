@@ -1,9 +1,22 @@
 import CryptoKit
 import Foundation
 import Testing
-@testable import KEIRAiOS
+@testable import KeiraiOS
 
 struct AppSmokeTests {
+    @Test func supportDirectoryPreservesExistingImports() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("keira-support-\(UUID())", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        #expect(AppPaths.supportDirectory(in: root).lastPathComponent == "Keira")
+        let previous = root.appendingPathComponent("KEIRA", isDirectory: true)
+        try FileManager.default.createDirectory(at: previous, withIntermediateDirectories: true)
+        try Data("existing".utf8).write(to: previous.appendingPathComponent("library"))
+        let existing = AppPaths.supportDirectory(in: root).appendingPathComponent("library")
+        #expect(try Data(contentsOf: existing) == Data("existing".utf8))
+    }
+
     @Test func exportSessionsDoNotDeleteAConcurrentPreparedWallpaper() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("keira-export-sessions-\(UUID().uuidString)", isDirectory: true)
@@ -18,8 +31,24 @@ struct AppSmokeTests {
     }
 
     @Test func shortcutFramingMapsToStableExportCrops() {
-        #expect(KEIRAWallpaperFraming.fill.crop.mode == .fill)
-        #expect(KEIRAWallpaperFraming.fit.crop.mode == .fit)
+        #expect(KeiraWallpaperFraming.fill.crop.mode == .fill)
+        #expect(KeiraWallpaperFraming.fit.crop.mode == .fit)
+    }
+
+    @Test func wallpaperShortcutRequiresSetupAndPreservesExistingNames() throws {
+        let suite = "com.keiraengine.keira.ios.tests.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        #expect(WallpaperShortcutConfiguration.configuredRunURL(defaults: defaults) == nil)
+        defaults.set(true, forKey: "wallpaperShortcutConfigured")
+        let oldURL = try #require(WallpaperShortcutConfiguration.configuredRunURL(defaults: defaults))
+        let oldName = URLComponents(url: oldURL, resolvingAgainstBaseURL: false)?.queryItems?.first?.value
+        #expect(oldName == "Set KEIRA Wallpaper")
+
+        defaults.set(true, forKey: WallpaperShortcutConfiguration.configuredDefaultsKey)
+        let newURL = try #require(WallpaperShortcutConfiguration.configuredRunURL(defaults: defaults))
+        #expect(newURL.absoluteString == "shortcuts://run-shortcut?name=Set%20Keira%20Wallpaper")
     }
 
     @Test func shortcutHandoffPersistsOnlyAValidatedImage() async throws {

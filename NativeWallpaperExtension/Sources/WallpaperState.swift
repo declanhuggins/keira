@@ -260,7 +260,7 @@ final class WallpaperState: Sendable {
             previous.1?.stop()
             guard context(for: key)?.renderer === renderer else { return }
             refreshMediaFraming(for: key)
-            let policy = KEIRAWallpaperExtension.currentPlaybackPolicy(forDisplayID: key.displayID)
+            let policy = KeiraWallpaperExtension.currentPlaybackPolicy(forDisplayID: key.displayID)
             renderer.applyPolicy(policy)
             extensionLog("  [startup-policy #\(renderer.debugID)] display=\(key.displayID) policy=\(policy)")
         }

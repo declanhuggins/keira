@@ -97,7 +97,7 @@ If validation fails, the updater prints the stage path and leaves it for review.
 The existing app continues running during the staged build. Once that bundle
 passes packaging and signing validation, Keira quits normally, the new build is
 installed and launched at `/Applications/Keira.app`, and the prior bundle is
-retained as `dist/KEIRA-previous.zip` for rollback. The updater checks that
+retained as `dist/Keira-previous.zip` for rollback. The updater checks that
 the installed host stays running for three seconds before reporting success.
 The updater installs the wallpaper provider in
 `~/Library/Application Support/Keira/KeiraWallpaperProvider.app`. To migrate a

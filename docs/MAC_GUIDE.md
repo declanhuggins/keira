@@ -293,7 +293,7 @@ and strength with each wallpaper.
 ## Scene renderer
 
 [KeiraRenderer](../KeiraRenderer/) is an independent MIT implementation in Swift,
-Core Image and Metal. The app embeds a separate `KEIRASceneRenderer.app`
+Core Image and Metal. The app embeds a separate `KeiraSceneRenderer.app`
 under `Keira.app/Contents/Helpers`. The host checks the token, process ID
 and protocol version before accepting a first frame. Supported scenes can
 respond to live property changes without restarting the helper.
@@ -308,7 +308,7 @@ build and test each version and when it is safe to switch.
 
 ## Screen saver and Lock Screen
 
-Keira builds and packages a public `KEIRA.saver` module. On macOS 14 and later,
+Keira builds and packages a public `Keira.saver` module. On macOS 14 and later,
 it shows native pictures and muted/looping videos on the system-owned screen
 saver surface; Scene projects use a validated GPU-completed first-frame
 snapshot and Web projects use a bounded WebKit snapshot, with authored previews

@@ -30,7 +30,7 @@ struct SystemWallpaperHandoffView: View {
                     Label(systemDecisionMessage, systemImage: "info.circle")
                         .font(.subheadline)
                         .padding(16)
-                        .keiraGlass(cornerRadius: 20, tint: KEIRATheme.pathGold.opacity(0.12))
+                        .keiraGlass(cornerRadius: 20, tint: KeiraTheme.pathGold.opacity(0.12))
                 }
                 .padding(18)
                 .padding(.bottom, 24)
@@ -54,7 +54,7 @@ struct SystemWallpaperHandoffView: View {
         VStack(alignment: .leading, spacing: 8) {
             Image(systemName: "lock.display")
                 .font(.system(size: 38, weight: .semibold))
-                .foregroundStyle(KEIRATheme.auroraCyan, KEIRATheme.motionViolet)
+                .foregroundStyle(KeiraTheme.auroraCyan, KeiraTheme.motionViolet)
             Text("Finish in Apple’s wallpaper editor")
                 .font(.title.bold())
             Text("The Keira export is ready. iOS keeps the final system-wallpaper choice under your control.")
@@ -96,7 +96,7 @@ struct SystemWallpaperHandoffView: View {
                 .shortcutsLinkStyle(.automaticOutline)
         }
         .padding(18)
-        .keiraGlass(cornerRadius: 24, tint: KEIRATheme.motionViolet.opacity(0.1))
+        .keiraGlass(cornerRadius: 24, tint: KeiraTheme.motionViolet.opacity(0.1))
     }
 
     private func setupStep(number: Int, title: String, detail: String) -> some View {
@@ -104,7 +104,7 @@ struct SystemWallpaperHandoffView: View {
             Text("\(number)")
                 .font(.headline.monospacedDigit())
                 .frame(width: 34, height: 34)
-                .keiraGlass(cornerRadius: 12, tint: KEIRATheme.motionViolet.opacity(0.34))
+                .keiraGlass(cornerRadius: 12, tint: KeiraTheme.motionViolet.opacity(0.34))
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(.headline)
                 Text(detail)
@@ -153,27 +153,32 @@ struct ActivityShareSheet: UIViewControllerRepresentable {
 }
 
 enum WallpaperShortcutConfiguration {
-    // Keep the signed shortcut filename and existing Shortcuts installations addressable.
-    static let name = "Set KEIRA Wallpaper"
-    static let configuredDefaultsKey = "wallpaperShortcutConfigured"
-    static var bundledShortcutURL: URL? {
-        Bundle.main.url(forResource: name, withExtension: "shortcut")
+    static let name = "Set Keira Wallpaper"
+    static let configuredDefaultsKey = "wallpaperShortcutCreated"
+    static let createURL = URL(string: "shortcuts://create-shortcut")!
+
+    static func configuredRunURL(defaults: UserDefaults = .standard) -> URL? {
+        if defaults.bool(forKey: configuredDefaultsKey) { return runURL() }
+        // Existing installations may still use the original shortcut name.
+        guard defaults.bool(forKey: "wallpaperShortcutConfigured") else { return nil }
+        return runURL(named: "Set KEIRA Wallpaper")
     }
-    static let runURL: URL = {
+
+    static func runURL(named name: String = name) -> URL {
         var components = URLComponents()
         components.scheme = "shortcuts"
         components.host = "run-shortcut"
         components.queryItems = [URLQueryItem(name: "name", value: name)]
         return components.url!
-    }()
+    }
 }
 
 struct WallpaperShortcutSetupView: View {
+    var hasPreparedExport = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @AppStorage(WallpaperShortcutConfiguration.configuredDefaultsKey)
     private var isConfigured = false
-    @State private var showsShortcutInstaller = false
 
     var body: some View {
         NavigationStack {
@@ -182,43 +187,43 @@ struct WallpaperShortcutSetupView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Image(systemName: "shortcuts")
                             .font(.system(size: 40, weight: .semibold))
-                            .foregroundStyle(KEIRATheme.auroraCyan, KEIRATheme.motionViolet)
-                        Text("Set this wallpaper with Shortcuts")
+                            .foregroundStyle(KeiraTheme.auroraCyan, KeiraTheme.motionViolet)
+                        Text("Set up your wallpaper shortcut")
                             .font(.title.bold())
-                        Text("Keira includes the complete signed shortcut. Add it once, then future exports can run it directly without using Photos.")
+                        Text("Create a shortcut once to use your latest crop without saving it to Photos.")
                             .foregroundStyle(.secondary)
                     }
 
                     VStack(alignment: .leading, spacing: 16) {
-                        setupStep(1, "Install Keira’s shortcut", "Tap Install below, choose Shortcuts in Apple’s sheet, review the two included actions, then tap Add Shortcut.")
-                        setupStep(2, "Run it from Keira", "Tap Run once after installation. Future Set with Shortcuts taps render the latest crop and launch it directly.")
+                        setupStep(1, "Create a shortcut", "Tap Create Shortcut and name it “\(WallpaperShortcutConfiguration.name)”.")
+                        setupStep(2, "Add two actions", "Add Get Latest Keira Export. Pass its image to Set Wallpaper Photo and choose which screen to update.")
+                        setupStep(3, "Return to Keira", "Save the shortcut, then come back here to confirm. Future exports can run it directly.")
                     }
                     .padding(18)
                     .keiraGlass(cornerRadius: 24)
 
-                    Button {
-                        showsShortcutInstaller = true
-                    } label: {
-                        Label("Install Keira Shortcut", systemImage: "square.and.arrow.down")
+                    Link(destination: WallpaperShortcutConfiguration.createURL) {
+                        Label("Create Shortcut", systemImage: "plus")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.bordered)
-                    .disabled(WallpaperShortcutConfiguration.bundledShortcutURL == nil)
 
                     Button {
                         isConfigured = true
-                        openURL(WallpaperShortcutConfiguration.runURL)
+                        if hasPreparedExport { openURL(WallpaperShortcutConfiguration.runURL()) }
+                        dismiss()
                     } label: {
-                        Label("Run Wallpaper Shortcut", systemImage: "play.fill")
+                        Label(hasPreparedExport ? "Confirm and Run Shortcut" : "Confirm Setup",
+                              systemImage: hasPreparedExport ? "play.fill" : "checkmark")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(GlassPrimaryButtonStyle())
 
-                    Label("Apple requires one Add Shortcut approval for bundled shortcut files. After that, Keira’s in-app button is the one-click trigger.", systemImage: "hand.raised")
+                    Label("Confirm only after you’ve saved the shortcut with the exact name above. iOS may ask for confirmation when it runs.", systemImage: "hand.raised")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .padding(16)
-                        .keiraGlass(cornerRadius: 20, tint: KEIRATheme.pathGold.opacity(0.1))
+                        .keiraGlass(cornerRadius: 20, tint: KeiraTheme.pathGold.opacity(0.1))
                 }
                 .padding(18)
                 .padding(.bottom, 24)
@@ -231,12 +236,6 @@ struct WallpaperShortcutSetupView: View {
                     Button("Done") { dismiss() }
                 }
             }
-            .sheet(isPresented: $showsShortcutInstaller) {
-                if let url = WallpaperShortcutConfiguration.bundledShortcutURL {
-                    ActivityShareSheet(items: [url])
-                        .presentationDetents([.medium, .large])
-                }
-            }
         }
     }
 
@@ -245,7 +244,7 @@ struct WallpaperShortcutSetupView: View {
             Text("\(number)")
                 .font(.headline.monospacedDigit())
                 .frame(width: 34, height: 34)
-                .keiraGlass(cornerRadius: 12, tint: KEIRATheme.motionViolet.opacity(0.34))
+                .keiraGlass(cornerRadius: 12, tint: KeiraTheme.motionViolet.opacity(0.34))
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(.headline)
                 Text(detail)

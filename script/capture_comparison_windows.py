@@ -107,7 +107,7 @@ def unpack_capture(archive, into, accepted):
 
 def capture_batch(host, output, projects, fps, seconds, *, stock=False):
     validate_projects(projects, stock)
-    task_name = "KEIRA-Comparison-" + secrets.token_hex(6)
+    task_name = "Keira-Comparison-" + secrets.token_hex(6)
     # This single run cookie scopes both cleanup and the Wallpaper Engine pop-out names.
     remote_root = f"$dir=Join-Path $env:TEMP '{task_name}'"
     root = remote_powershell(host, f"""

@@ -19,7 +19,7 @@ import export_scene_render as exporter
 from check_render_provider import package, png
 
 
-CANDIDATE = ROOT / ".build/keira-renderer/Debug/output/KEIRASceneRenderer.app"
+CANDIDATE = ROOT / ".build/keira-renderer/Debug/output/KeiraSceneRenderer.app"
 
 
 class ExportTests(unittest.TestCase):
@@ -63,6 +63,14 @@ class ExportTests(unittest.TestCase):
                     self.arguments("--candidate", *flags)
                 self.assertEqual(failure.exception.code, 2)
         self.assertFalse((self.root / "render").exists())
+
+    def test_current_and_legacy_helper_filenames(self):
+        for index, name in enumerate(("KeiraSceneRenderer", "KEIRASceneRenderer")):
+            host = self.root / f"host-{index}" / "Keira.app"
+            binary = host / "Contents/Helpers" / (name + ".app") / "Contents/MacOS" / name
+            binary.parent.mkdir(parents=True)
+            binary.touch(mode=0o755)
+            self.assertTrue(exporter.resolve_runtime(host).samefile(binary))
 
     def test_candidate_defaults_and_environment(self):
         args = self.arguments("--candidate", "--property", "caption=a=b")

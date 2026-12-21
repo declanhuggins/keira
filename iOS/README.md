@@ -179,17 +179,19 @@ Get Latest Keira Export instead returns the exact crop most recently prepared by
 Wallpaper Studio's Set with Shortcuts button. That image lives in a validated,
 private, backup-excluded handoff file and does not require Photos access.
 
-Keira bundles an Apple-validated `Set KEIRA Wallpaper.shortcut` containing Get
-Latest Keira Export followed by Apple's Set Wallpaper Photo action. On first
-use, Keira presents the signed file and the user approves Apple's Add Shortcut
-screen once; no manual action assembly is required. Keira can then render and
-run that named Shortcut directly on later exports. The Get Latest Keira Export
-action returns only its `IntentFile` and deliberately provides no completion
-dialog. iOS does not let Keira bypass the one-time import approval, choose the
-user's Home/Lock Screen target without review, or suppress confirmations owned
-by Apple's wallpaper action. Ordinary images default to the reliable still
-export; the subject-dependent Depth HEIC path is an explicit experimental
-option.
+To set up **Set with Shortcuts**, prepare a crop in Wallpaper Studio or open
+**Settings → Set Up Wallpaper Shortcut**.
+
+1. Tap **Create Shortcut** and name it **Set Keira Wallpaper**.
+2. Add **Get Latest Keira Export**. Pass its output to Apple's **Set Wallpaper
+   Photo** action and choose which screen to update.
+3. Save it and return to Keira to confirm. If you started in Wallpaper Studio,
+   confirming also runs the shortcut for the prepared crop.
+
+Later exports [run the shortcut by name](https://support.apple.com/guide/shortcuts/apd624386f42/ios).
+The Get Latest Keira Export action returns only its `IntentFile`. Apple's
+wallpaper action may still ask for confirmation. If you remove the shortcut,
+use the same setup steps in Settings to recreate it.
 
 Apple references:
 
@@ -207,17 +209,17 @@ deploys to iOS 26 or newer and has a checked-in shared scheme:
 ./script/build_ios.sh
 ```
 
-That command runs the portable `KEIRACore` Swift package tests, compiles the app
+That command runs the portable `KeiraCore` Swift package tests, compiles the app
 and unit-test bundle for a generic simulator, and compiles the app for a generic
 device without signing. To run UI or unit tests, install an iOS simulator
 runtime in Xcode Settings → Components, select a device, and run the
-`KEIRAiOS` scheme.
+`KeiraiOS` scheme.
 
 Focused commands:
 
 ```sh
 swift test --package-path iOS
-xcodebuild -project iOS/KEIRAiOS.xcodeproj -scheme KEIRAiOS \
+xcodebuild -project iOS/KeiraiOS.xcodeproj -scheme KeiraiOS \
   -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
 ```
 

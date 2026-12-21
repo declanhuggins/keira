@@ -8,9 +8,9 @@ RESOURCES_DIR="$ROOT_DIR/Resources"
 TESTS_DIR="$ROOT_DIR/Tests"
 BUILD_DIR="$ROOT_DIR/.build"
 DIST_DIR="$ROOT_DIR/dist"
-BUNDLE_NAME="KEIRA.saver"
+BUNDLE_NAME="Keira.saver"
 BUNDLE="$DIST_DIR/$BUNDLE_NAME"
-EXECUTABLE="$BUNDLE/Contents/MacOS/KEIRAScreenSaver"
+EXECUTABLE="$BUNDLE/Contents/MacOS/KeiraScreenSaver"
 MIN_VERSION="14.0"
 
 case "$MODE" in
@@ -35,8 +35,8 @@ COMMON_FLAGS=(
 )
 
 clang "${COMMON_FLAGS[@]}" \
-  "$SOURCES_DIR/KEIRAScreenSaverHandoff.m" \
-  "$SOURCES_DIR/KEIRAScreenSaverMediaValidation.m" \
+  "$SOURCES_DIR/KeiraScreenSaverHandoff.m" \
+  "$SOURCES_DIR/KeiraScreenSaverMediaValidation.m" \
   "$TESTS_DIR/HandoffTests.m" \
   -framework AVFoundation \
   -framework Foundation \
@@ -48,7 +48,6 @@ if [[ "$MODE" == "--test-only" ]]; then
 fi
 
 rm -rf "$BUNDLE"
-rm -rf "$DIST_DIR/KEIRA.saver"
 mkdir -p "$BUNDLE/Contents/MacOS" "$BUNDLE/Contents/Resources"
 
 ARCH_FLAGS=()
@@ -59,9 +58,9 @@ done
 
 clang "${COMMON_FLAGS[@]}" "${ARCH_FLAGS[@]}" \
   -bundle \
-  "$SOURCES_DIR/KEIRAScreenSaverHandoff.m" \
-  "$SOURCES_DIR/KEIRAScreenSaverMediaValidation.m" \
-  "$SOURCES_DIR/KEIRAScreenSaverView.m" \
+  "$SOURCES_DIR/KeiraScreenSaverHandoff.m" \
+  "$SOURCES_DIR/KeiraScreenSaverMediaValidation.m" \
+  "$SOURCES_DIR/KeiraScreenSaverView.m" \
   -framework AppKit \
   -framework AVFoundation \
   -framework Foundation \
@@ -89,9 +88,14 @@ echo "Architectures: $(/usr/bin/lipo -archs "$EXECUTABLE")"
 
 if [[ "$MODE" == "--install" ]]; then
   INSTALL_DIR="$HOME/Library/Screen Savers"
-  NEW_BUNDLE="$INSTALL_DIR/KEIRA.saver"
+  NEW_BUNDLE="$INSTALL_DIR/Keira.saver"
+  if [[ -d "$INSTALL_DIR/KEIRA.saver" ]] &&
+      [[ ! -d "$NEW_BUNDLE" || "$INSTALL_DIR/KEIRA.saver" -ef "$NEW_BUNDLE" ]] &&
+      /bin/ls -1 "$INSTALL_DIR" | /usr/bin/grep -Fxq KEIRA.saver; then
+    NEW_BUNDLE="$INSTALL_DIR/KEIRA.saver"
+  fi
   mkdir -p "$INSTALL_DIR"
-  STAGING_BUNDLE="$INSTALL_DIR/.KEIRA-$RANDOM.saver"
+  STAGING_BUNDLE="$INSTALL_DIR/.Keira-$RANDOM.saver"
   rm -rf "$STAGING_BUNDLE"
   cp -R "$BUNDLE" "$STAGING_BUNDLE"
   rm -rf "$NEW_BUNDLE"

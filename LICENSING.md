@@ -52,7 +52,7 @@ This selects the system font renderer, which can change glyph metrics and
 hinting. Keep both MIT notices. Run `python3 script/source_archive.py`
 to check the native source inventory before packaging.
 
-The color filters in `Sources/KEIRA/Filters/` and the Keira glyph bridge
+The color filters in `Sources/Keira/Filters/` and the Keira glyph bridge
 are shared MIT sources. Compare outputs of the separately installed
 compatibility helper using locally generated fixtures. Keep its implementation,
 patches, shaders and test sources outside the native source tree. Record
@@ -68,8 +68,7 @@ identify the artists, photographers and creators behind the comparisons on
 credited media for the website. This repository’s MIT license does not cover
 the Workshop content.
 
-The website and design previews are outside the native source package.
-Archived previews include Archivo Black, Barlow Condensed, Bricolage Grotesque,
-DM Serif Text, IBM Plex Mono and Instrument Serif subsets. Keep the SIL Open
-Font License 1.1 texts and copyright notices beside those files in
-`Design/Website/Archive/public/designs/fonts/`.
+The [website](https://github.com/declanhuggins/keiraengine-com) and design
+previews are outside the native source package. Keep the SIL Open Font
+License 1.1 texts and copyright notices with archived font subsets.
+Review permission from the rights holders before redistributing any media.

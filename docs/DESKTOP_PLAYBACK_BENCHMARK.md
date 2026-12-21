@@ -73,7 +73,7 @@ both apps. The following describes an example configuration.
 ## Sample playback
 
 Use Activity Monitor to find the host and wallpaper processes. For Keira
-Scenes include `KEIRA` and every active `KEIRASceneRenderer` for the workload.
+Scenes include `Keira` and every active `KeiraSceneRenderer` for the workload.
 For Web include the app's dedicated WebKit content and GPU processes in
 both apps when attributable. For WallpaperMachine Scenes the native
 renderer is in the app process. Record any attribution gaps. Optionally
