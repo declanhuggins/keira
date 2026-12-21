@@ -99,6 +99,10 @@ final class SceneLightTests: XCTestCase {
         let target = CGRect(x: 0, y: 0, width: 1, height: 1)
         let still = try renderer.apply([art, mask, nil, nil], uniforms: values, target: target)
         XCTAssertEqual(pixel(still, 0, 0), [0, 0, 0, 255])
+        // A fully painted but zero-amplitude wave must have exactly the
+        // same footprint as the adjoining unpainted region.
+        let painted = try renderer.apply([art, tile, nil, nil], uniforms: values, target: target)
+        XCTAssertEqual(pixel(painted, 0, 0), pixel(still, 0, 0))
     }
 
     func testGodRayDirectionAndCenterUseAuthorCoordinates() throws {
@@ -128,6 +132,18 @@ final class SceneLightTests: XCTestCase {
         XCTAssertEqual(pixel(lit)[0], pixel(artwork)[0])
         XCTAssertGreaterThan(pixel(lit)[1], 0)
         XCTAssertEqual(pixel(lit, 96, 48), [0, 0, 0, 0])
+    }
+
+    func testStockShineCannotDarkenAnEmptyTextMargin() throws {
+        let clear = CIImage(color: .clear).cropped(to: bounds)
+        let emitter = CIImage(color: .white).cropped(to: CGRect(x: 50, y: 32, width: 28, height: 32))
+        let image = emitter.composited(over: clear)
+        let bloom = try render(.shine, image, ["raythreshold": 0.6, "raylength": 0.25,
+                                               "blurscale": "2 2", "rayintensity": 0.44], stock: true)
+        let margin = pixel(bloom, 47, 48)
+        XCTAssertGreaterThan(margin[0], 0)
+        XCTAssertEqual(Int(margin[0]), Int(margin[3]), accuracy: 1)
+        XCTAssertEqual(pixel(bloom, 0, 48), [0, 0, 0, 0])
     }
 
     func testStockShineAccumulatesColoredSpokesWithAThresholdAndCoverage() throws {

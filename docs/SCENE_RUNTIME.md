@@ -32,6 +32,9 @@ Procedural perspective effects keep the authored texture coordinates through
 the projective transform. The built-in tiling noise texture uses filtered mip
 levels for minification. Particle rotation ranges accept independent lower and
 upper bounds, with scalar endpoints interpreted as rotation around Z.
+An exported [Rotation random initializer](https://docs.wallpaperengine.io/en/scene/particles/component/initializer.html)
+with neither bound chooses a full turn around Z, including on animated
+sprite sheets. Explicit zero keeps the sprite facing forward.
 When a particle instance supplies both color and alpha directly, its color
 replaces the random spawn tint while preserving the random sequence. Inherited
 and color-only tints still modulate it. Repeated identical static Puppet tracks
@@ -47,8 +50,12 @@ the group is rendered at a different resolution from the viewport.
 The Swift provider builds its own graph and shares the existing host protocol.
 It validates each warm load before replacing the current surface. It advertises
 `host-spectrum-v1` only for an enabled listener. The host sends
-`set-spectrum-v1` messages carrying exactly 128 base64-encoded amplitude bytes,
-64 per channel. A pause, release or control-pipe close ends the capture lease.
+`set-spectrum-v1` messages carrying 128 base64-encoded amplitude bytes in
+`bins`, 64 per channel. On peaks above unity an optional `peaks` field
+adds 128 bytes encoded the same way. Each excess byte adds its value
+divided by 51 to a saturated bin, up to a total of 6. Legacy readers
+continue to see the clipped values. A pause, release or control-pipe
+close ends the capture lease.
 No raw audio, script source or arbitrary paths travel in spectrum messages.
 
 **Share media metadata with Scene wallpapers** is a separate opt-in, off by
@@ -59,7 +66,11 @@ readiness. Once per second the host can send a `set-media-v1` JSON line
 containing a `track` with playback state, title, artist, album title, album
 artist, duration and position in whole seconds. Each line fits 512 bytes including
 the newline. The host shortens long labels at UTF-8 scalar boundaries.
-It omits artwork, source identifiers and player controls. A message without
+When the local player supplies embedded JPEG or PNG artwork, the host can
+include five 24-bit RGB colors in the optional `colors` array. It only
+samples images up to 4 MiB, 8192 pixels per side and 32 megapixels total.
+It never requests remote artwork. Artwork bytes, source identifiers and
+player controls stay out of the message. A message without
 `track` clears the session. A stopped track clears labels while retaining
 enabled status. Pausing the scene, locking the screen, switching projects or
 revoking access stops delivery. Stale data expires after five seconds.
@@ -560,8 +571,11 @@ The mapping accounts for the output device's sample rate.
 
 A square-root amplitude response preserves low-level movement. Both stereo
 channels share a bounded gain that follows the strongest band and holds in
-silence. The 12 ms attack and 20 ms release approximate controlled tone
-captures. SceneScript's 16- and 32-band buffers retain each channel's peak
+silence. A slower local envelope follows each group of four stereo bands.
+New peaks in a quiet frequency range can briefly exceed unity, as allowed by
+[AudioBuffers](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/AudioBuffers.html).
+The attack and release curves approximate the recorded tone response.
+SceneScript's 16- and 32-band buffers retain each channel's peak
 in each group before calculating the stereo mean. Fixed diagnostic spectra
 bypass host analysis. Web wallpapers keep their own spectrum analysis on
 the shared capture lease.
@@ -724,6 +738,30 @@ The loose single-pass version uses the source matte. God Rays supports
 30 or 50 samples along the casting direction. Noise animation and the
 brightness of overlapping rays still need comparison across more scenes.
 
+On lit image planes the layer and material opacity enter the five-pass
+Shine threshold together. Small inputs keep native texels within the
+shared detail budget. Text padding surrounds the raster with transparent
+pixels before filtering. An additive ray in this margin contributes only
+its emitted color and coverage.
+
+[Adjustable compositions](https://docs.wallpaperengine.io/en/scene/effects/introduction.html)
+can filter a local rectangle of the painted scene, including adjacent
+flat image children. Capture and placement use inverse transforms so
+the same rectangle controls clipping, scroll, masks and perspective.
+Groups across a depth or framebuffer boundary, nested groups and
+effects that need another live canvas still use the existing paths.
+Projected procedural clouds use a bounded noise field with up to ten
+octaves, optional cellular detail, perspective and depth fade. The field
+is an approximation and its patterns can differ from the original.
+
+For Full Composition layers, Water Ripple and Water Waves sample their
+masks in the original projection, even when Fill crops the sides or
+top and bottom. Parallax moves the painted scene under those masks.
+
+An image layer's paint opacity applies to the image itself. Children follow
+its transforms, visibility and enclosing group fades. A faded record shadow,
+for example, can position a disc without dimming the disc a second time.
+
 Lit image planes with effects use the physical texture page to locate the
 pivot when a block-compressed image has small alignment margins. The
 logical artwork stays cropped to the top left. Selecting a smaller mip
@@ -744,8 +782,9 @@ per-channel or luminance detail through the authored mask. The older
 Water Waves perspective control varies displacement along the wave axis.
 A four-corner projection takes precedence. When a displaced pixel spans
 more than two source texels, the renderer filters four neighboring samples
-to reduce shimmer in fine lines. A single masked wave or foliage warp fades
-the extra filtering at the boundary with stationary artwork.
+to reduce shimmer in fine lines. A single masked water wave instead uses
+one bilinear lookup on both sides of its mask. Foliage warps fade the
+extra filtering at the boundary with stationary artwork.
 
 An additive reflection limits highlights before applying its opacity mask.
 When a wave follows a reflection in a combined pass, it displaces the
@@ -765,11 +804,14 @@ loading and drawing only.
 
 Particle instances resolve local and world-space control point overrides
 for emission and supported operators. Pointer locks take precedence over
-instance positions. For pointer attraction, root emitters retain up to 256
-local observations and sample the path during integration. A seek, input
-gap or viewport change resets the history. Shared child instances still use
-the latest pointer. Sprite trails include the instantaneous velocity of
-turbulence when choosing length and orientation.
+instance positions. For pointer attraction and repulsion, root emitters
+retain up to 256 local observations. Ordinary sprites carry each live
+particle's position and velocity forward between frames so an old cursor
+sample leaving the history cannot rewrite its flight. Ropes, velocity remaps,
+control-point emitters and sequence initializers still evaluate motion from
+birth. A seek, input gap or viewport change resets the history. Shared child
+instances still use the latest pointer. Sprite trails include the instantaneous
+velocity of turbulence when choosing length and orientation.
 A one-axis sphere emitter preserves the sampled distance
 on either side of its origin. Compare repeated runs for fog and lighting
 effects that sample random initializers. Frame comparisons also depend on

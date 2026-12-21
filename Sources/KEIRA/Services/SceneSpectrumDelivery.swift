@@ -22,7 +22,17 @@ final class SceneSpectrumDelivery {
             guard a.isFinite else { return 0 }
             return UInt8((min(1, max(0, a)) * 255).rounded())
         })
-        return Data("{\"command\":\"set-spectrum-v1\",\"bins\":\"\(bins.base64EncodedString())\"}\n".utf8)
+        // Preserve the original 0...1 packet for old providers. Loud accents
+        // use a second byte per band only when needed, still below PIPE_BUF.
+        var extra = ""
+        if values.contains(where: { $0.isFinite && $0 > 1 }) {
+            let peaks = Data(values.map { value -> UInt8 in
+                guard value.isFinite, value > 1 else { return 0 }
+                return UInt8(((min(value, 6) - 1) * 51).rounded())
+            })
+            extra = ",\"peaks\":\"\(peaks.base64EncodedString())\""
+        }
+        return Data("{\"command\":\"set-spectrum-v1\",\"bins\":\"\(bins.base64EncodedString())\"\(extra)}\n".utf8)
     }
 
     func start(pipe: FileHandle) {

@@ -1,10 +1,42 @@
 // SPDX-License-Identifier: MIT
 
 import CoreText
+import SceneInput
 import XCTest
 @testable import SceneDrawing
 
 final class SceneCaptionTests: XCTestCase {
+    func testCaptionEffectPaddingExtendsBothAxesWithoutReflow() throws {
+        let track = SceneTextTrack(initial: "Day clock", script: nil)
+        let font = CTFontCreateWithName("Helvetica" as CFString, 18, nil)
+        let width = Track(Vector(repeating: 55))
+        let plain = try SceneCaption(track, font: font, maxWidth: width).image()
+        let padded = try SceneCaption(track, font: font, maxWidth: width, padding: CGSize(width: 32, height: 12)).image()
+        XCTAssertEqual(padded.extent.origin, .zero)
+        XCTAssertEqual(padded.extent.width, plain.extent.width + 64)
+        XCTAssertEqual(padded.extent.height, plain.extent.height + 24)
+        XCTAssertThrowsError(try SceneCaption(track, font: font, padding: CGSize(width: 4096, height: 4096)))
+    }
+
+    func testSceneCaptionPaddingAcceptsUniformAndTwoAxisFormats() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let scene = root.appendingPathComponent("scene.json")
+        try Data("{}".utf8).write(to: scene)
+        let resources = try SceneResources(SceneArchive(manifestURL: scene))
+        func label(_ value: Any, filtered: Bool = true) throws -> CGSize {
+            var object: Object = ["text": "Monday", "font": "Helvetica", "padding": value]
+            if filtered { object["effects"] = [["file": "effects/shine/effect.json"]] }
+            let material = try Material.text(object, bindings: Bindings([:]), resources: resources)
+            return material.texture.first.extent.size
+        }
+        let plain = try label(32, filtered: false)
+        XCTAssertEqual(try label("32 32"), try label(32))
+        XCTAssertEqual(try label("32 12"), CGSize(width: plain.width + 64, height: plain.height + 24))
+        XCTAssertThrowsError(try label("32 -1"))
+    }
+
     func testClockRowLimitAppliesToExplicitAndWrappedRows() throws {
         let font = CTFontCreateWithName("Helvetica" as CFString, 18, nil)
         func caption(_ value: String, rows: Int, dots: Bool = false, width: Double = 200) throws -> CGRect {

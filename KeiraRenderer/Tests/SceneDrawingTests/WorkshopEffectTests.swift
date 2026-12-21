@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 import CoreImage
+import Metal
 import SceneInput
 import XCTest
 @testable import SceneDrawing
@@ -1186,6 +1187,32 @@ extension WorkshopEffectTests {
         XCTAssertFalse(pixels(a) == pixels(b))
         second["bind"] = [["index": 0, "name": "shade"], ["index": 1, "name": "unrelated"]]
         XCTAssertNil(try WorkshopEffect.resolve(path: path, effect: raw, resources: resources()))
+    }
+
+    func testProjectedCloudsAreTransparentOutsideTheQuadAndVaryInside() throws {
+        guard MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("Requires Metal") }
+        let renderer = try SurfaceRenderer()
+        let noise = WorkshopFilter.noiseImage()
+        let base = CIImage(color: .black).cropped(to: filterBox)
+        let points = [Vector(0,0.25,0,0), Vector(1,0.25,0,0), Vector(1,0.75,0,0), Vector(0,0.75,0,0)]
+        var settings: [String: Vector] = ["animationspeed": .white, "fractals": Vector(repeating: 8),
+                                         "thresholds": Vector(1,0,0,0), "depthfade": .white]
+        for i in 0..<4 { settings["point\(i)"] = points[i] }
+        func draw(_ time: Double) throws -> [UInt8] {
+            let frame = WorkshopFrame(rect: filterBox, values: settings, time: time, pointer: .zero)
+            return try pixels(renderer.projectedNoise(base, frame: frame, flags: ["WRITEALPHA": 1, "WORLEYMIX": 1],
+                                                       noise: noise, reference: nil))
+        }
+        let still = try draw(0)
+        let row = Int(filterBox.width) * 4
+        XCTAssertEqual(still.prefix(row), pixels(base).prefix(row))
+        XCTAssertEqual(still.suffix(row), pixels(base).suffix(row))
+        XCTAssertGreaterThan(Set(stride(from: 0, to: still.count, by: 4).map { still[$0] }).count, 8)
+        XCTAssertNotEqual(try draw(0.5), still)
+        settings["opacity"] = .zero
+        XCTAssertEqual(try draw(1), pixels(base))
+        settings["point3"] = points[1]
+        XCTAssertThrowsError(try draw(1))
     }
 
     func testNoiseRetainsOnlyKnownReferencesAndRejectsInvalidProjections() throws {

@@ -140,7 +140,11 @@ func document(_ data: Data, limit: Int, sceneScriptEnabled: Bool = false,
                     guard var passes = effects[i]["passes"] as? [Object] else { continue }
                     for j in passes.indices {
                         guard var values = passes[j]["constantshadervalues"] as? Object else { continue }
-                        fallback.apply(to: &values, fields: ["multiply", "alpha", "color"], onDisabledScript)
+                        // A literal off switch omits the pass at construction.
+                        // Its saved media controls cannot receive events.
+                        let dormant = (effects[i]["visible"] as? Bool) == false
+                        fallback.apply(to: &values, fields: ["multiply", "alpha", "color"],
+                                       dormant: dormant, onDisabledScript)
                         passes[j]["constantshadervalues"] = values
                     }
                     effects[i]["passes"] = passes
@@ -274,11 +278,12 @@ private struct SavedScriptBindings {
         }
     }
 
-    func apply(to object: inout Object, fields: [String], _ skipped: () -> Void) {
+    func apply(to object: inout Object, fields: [String], dormant: Bool = false, _ skipped: () -> Void) {
         for field in fields {
             guard var binding = object[field] as? Object, binding.present("value") != nil,
                   let source = binding["script"] as? String, !source.isEmpty else { continue }
-            guard unsupported.contains(source) || (field == "color" && missingTint.contains(source)) ||
+            guard (dormant && source.contains(#/\bexport\s+function\s+media\w+\s*\(/#)) ||
+                unsupported.contains(source) || (field == "color" && missingTint.contains(source)) ||
                 (field == "text" && missingText.contains(source)) else { continue }
             binding.removeValue(forKey: "script")
             object[field] = binding
@@ -631,6 +636,11 @@ struct Bindings {
         let overrides = try scriptOverrides(binding)
         let slot = try scripts.bind(source, field: key, base: value, width: count,
                                     overrides: overrides, timeline: timeline)
+        if key == "visible", binding?.present("user") != nil, slot.program.handlers[.mediaPlaybackChanged] != nil {
+            // Playback is an additional condition on a user-controlled panel.
+            // A track change must not override the user's explicit off switch.
+            slot.mediaVisibilityDisabled = value.x == 0
+        }
         return Track(value, script: slot)
     }
 }
@@ -648,11 +658,16 @@ extension Vector {
 }
 
 struct Track {
+    func owns(_ binding: SceneScriptBinding) -> Bool { script === binding }
+
     /// Sample the last published state. A rewind must not expose values
     /// from the future to a sibling binding's initializer.
     func scriptSample(at time: Double, rewind: Bool) -> Vector {
         guard let script else { return at(time) }
-        return script.timeline?.at(time) ?? (rewind ? script.base : script.value)
+        if let timeline = script.timeline {
+            return rewind ? timeline.at(time) : script.state.timelineValue(timeline, time: time)
+        }
+        return rewind ? script.base : script.value
     }
     private enum Mode: String { case loop, mirror, single, timeOfDay = "time_of_day" }
     private enum Curve: String { case linear, step, smooth }
@@ -671,6 +686,7 @@ struct Track {
     private var wrap = false
     private var mode: Mode = .loop
     private var fps: Double = 30
+    private var startPaused = false
     private var duration: Double = 0
     private var relative = false
 
@@ -706,7 +722,8 @@ struct Track {
         self.relative = try number(timeline["relative"], field: "relative", default: relative ? 1 : 0) != 0
         let fps = try number(options["fps"], field: "fps", default: 30)
         guard fps > 0 && fps <= 1000 else { throw SceneDrawingError.invalid("fps") }
-        self.fps = try number(options["startpaused"], field: "startpaused", default: 0) == 0 ? fps : 0
+        startPaused = try number(options["startpaused"], field: "startpaused", default: 0) != 0
+        self.fps = fps
         if timeline.present("options") != nil {
             duration = try number(options["length"], field: "timeline length", default: 0)
             guard duration > 0, (1...4).contains(width) else { throw SceneDrawingError.invalid("timeline length") }
@@ -740,11 +757,11 @@ struct Track {
         guard duration >= last.frame, duration > 0 else { throw SceneDrawingError.invalid("timeline length") }
     }
 
-    func at(_ seconds: Double) -> Vector {
+    func at(_ seconds: Double, playing: Bool = false) -> Vector {
         if let overlay { return overlay.vector }
         if let script { return script.value }
         guard !channels.isEmpty || !keys.isEmpty else { return base }
-        let frame = seconds * fps
+        let frame = startPaused && !playing ? 0 : seconds * fps
         let position: Double
         switch mode {
         case .timeOfDay: position = (clock ?? SceneWallClock()).dayFraction * duration

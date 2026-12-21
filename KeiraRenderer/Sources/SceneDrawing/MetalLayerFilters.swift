@@ -6,6 +6,51 @@ extension SurfaceRenderer {
     static let nitroMode: Float = 29
     static let blurMode: Float = 30
     static let coarseMode: Float = 31
+    static let projectedNoiseMode: Float = 40
+
+    func projectedNoise(_ input: CIImage, frame f: WorkshopFrame, flags: [String: Double],
+                        noise: CIImage, reference: CIImage?) throws -> CIImage {
+        let points = try (0...3).map { i -> Vector in
+            guard let point = f.values["point\(i)"] else { throw SceneDrawingError.invalid("noise projection") }
+            return Vector(point.x.clamped(to: -2...3), point.y.clamped(to: -2...3), 0, 0)
+        }
+        for i in 0..<4 {
+            let a = points[i], b = points[(i + 1) % 4], c = points[(i + 2) % 4]
+            guard (b.x-a.x) * (c.y-a.y) - (b.y-a.y) * (c.x-a.x) > 1e-9 else {
+                throw SceneDrawingError.invalid("noise projection")
+            }
+        }
+        var u = [SIMD4<Float>](repeating: .zero, count: 12)
+        SurfaceMotion.project(points, into: &u)
+        guard u[5].y == 1 else { throw SceneDrawingError.invalid("noise projection") }
+        let phase = f.scalar("scrollspeed") * f.time
+        let angle = f.scalar("scrollirection")
+        let offset = f.values["offset"] ?? .zero, scale = f.values["scale"] ?? .white
+        let range = f.values["thresholds"] ?? Vector(0,1,0,0)
+        let shift = f.scalar("thresholdsoffset")
+        let magnitude = f.scalar("magnitude", 1)
+        u[0] = SIMD4(Self.projectedNoiseMode, Float(f.factor("opacity")), Float(f.factor("depthfade", 0)), 0)
+        u[1].x = Float(f.scalar("fractals", 3).clamped(to: 1...10))
+        u[2].x = Float(f.factor("fractalinfluence", 0.5))
+        u[3].x = Float(f.scalar("fractalscaling", 2).clamped(to: 1...4))
+        u[4] = SIMD4(Float(scale.x.clamped(to: -16...16)), Float(scale.y.clamped(to: -16...16)),
+                     Float((offset.x + phase * sin(angle)).truncatingRemainder(dividingBy: 128)),
+                     Float((offset.y + phase * cos(angle)).truncatingRemainder(dividingBy: 128)))
+        u[5].x = Float((f.time * f.scalar("animationspeed") + f.scalar("seed")).truncatingRemainder(dividingBy: 128))
+        u[5].z = flags["WORLEYMIX"] == 1 ? 1 : 0
+        u[5].w = flags["WRITEALPHA"] == 1 ? 1 : 0
+        u[6] = SIMD4(Float((range.x+shift).clamped(to: -16...16)), Float((range.y+shift).clamped(to: -16...16)),
+                     Float(magnitude.clamped(to: -16...16)), Float(f.scalar("exponent", 1).clamped(to: 0.1...8)))
+        let low = f.values["colorlow"] ?? .zero, high = f.values["colorhigh"] ?? .white
+        for i in 0..<3 {
+            u[7][i] = Float(low[i].clamped(to: 0...4))
+            u[8][i] = Float(high[i].clamped(to: 0...4))
+        }
+        u[7].w = reference == nil ? 0 : 1
+        u[8].w = Float(f.factor("gradient"))
+        u[9].x = flags["LAYERED"] == 1 ? 1 : 0
+        return try apply([input, nil, noise, reference], uniforms: u, immutableMaps: 2, normalizedMaps: 2)
+    }
 
     /// The two scrolling samples share one immutable noise field. Preserve
     /// premultiplication through the screen blend and optional matte write.
@@ -57,6 +102,56 @@ extension SurfaceRenderer {
 
 enum MetalLayerFilters {
     static let source = """
+    // Animate the field in its projected plane. A tiled scalar field forms
+    // the broad shapes, with cellular edges from the closest jittered site.
+    float4 projectedNoise(float4 base, float2 uv, texture2d<float> field, texture2d<float> reference,
+                          constant float4 *u) {
+        constexpr sampler tile(coord::normalized, address::repeat, filter::linear);
+        constexpr sampler edge(coord::normalized, address::clamp_to_edge, filter::linear);
+        float2 p(uv.x, 1.0f - uv.y);
+        if (!projectSurface(p, u) || any(p < 0) || any(p > 1)) return base;
+        float2 point = (p + u[4].zw) * u[4].xy * 12;
+        float2 drift = float2(u[5].x, -u[5].x);
+        float weight = 1, sum = 0, total = 0, energy = 0;
+        float2 q = point;
+        for (int i = 0; i < int(u[1].x); ++i) {
+            float2 t = q + drift * float(i + 1);
+            float2 local = fract(t);
+            float2 sampleAt = floor(t) + local * local * (3 - 2 * local) + 0.5f;
+            sum += field.sample(tile, sampleAt / 128.0f).r * weight;
+            total += weight;
+            energy += weight * weight;
+            weight *= u[2].x;
+            q *= u[3].x;
+        }
+        float level = sum / total;
+        if (u[5].z != 0) {
+            float2 cell = floor(point + drift);
+            float d = 2;
+            for (int j = -1; j <= 1; ++j) for (int i = -1; i <= 1; ++i) {
+                float2 s = cell + float2(i, j);
+                float2 anchor = (s + 0.5f) / 128.0f;
+                float2 site(field.sample(tile, anchor).r, field.sample(tile, anchor + 0.5f).r);
+                float2 delta = s + site - (point + drift);
+                d = min(d, dot(delta, delta));
+            }
+            level = mix(level, saturate(sqrt(d)), 0.4f);
+        }
+        // Renormalize the contrast lost when adding independent octaves.
+        // A layered field uses the signed noise range before thresholding.
+        level = 0.5f + (level - 0.5f) * (total * rsqrt(energy));
+        if (u[9].x > 0) level = 2 * level - 1;
+        float span = u[6].y - u[6].x;
+        float amount = saturate((level * u[6].z - u[6].x) / (abs(span) < 0.01f ? 0.01f : span));
+        float value = pow(smoothstep(0.0f, 1.0f, amount), u[6].w);
+        float3 high = u[8].rgb;
+        if (u[7].w != 0) high = mix(u[7].rgb, high, saturate(reference.sample(edge, uv).rgb));
+        float3 hue = mix(u[7].rgb, high, mix(1.0f, value, u[8].w));
+        float depth = 1.0f - u[0].z * p.y * p.y;
+        float opacity = u[0].y * depth * (u[5].w > 0 ? value : 1.0f);
+        return mix(base, float4(hue, 1), opacity);
+    }
+
     float4 nitroSample(float4 base, texture2d<float> noise, float2 uv, constant float4 *u) {
         constexpr sampler tile(coord::normalized, address::repeat, filter::linear);
         float a = noise.sample(tile,(uv - u[1].xy) * u[2].xy).r;

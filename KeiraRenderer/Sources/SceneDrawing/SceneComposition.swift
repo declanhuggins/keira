@@ -183,7 +183,11 @@ public final class SceneComposition {
         let area = size.width * size.height
         let floorArea = 960.0 * 540
         guard area > floorArea else { return nil }
-        let factor = max(sqrt(floorArea / area), area > 1920 * 1080 ? 0.625 : 0.8)
+        // Ease into the smaller step near HD. A coarse jump from just
+        // above that band can otherwise skip a fitting display resolution.
+        let transition = 2.0 * 1920 * 1080
+        let step = min(0.8, max(0.625, 0.8 * sqrt(transition / area)))
+        let factor = max(sqrt(floorArea / area), step)
         return CGSize(width: max(1, floor(size.width * factor)), height: max(1, floor(size.height * factor)))
     }
 }
@@ -230,6 +234,7 @@ private struct Graph {
     let sharedLayers: [Int: Int]
     let inputOrder: [Int]
     let checkpoint: (index: Int, renderer: SurfaceRenderer)?
+    private let localGroups: [Int: [Int]]
     private let scrollingBackground: (parent: Int, children: Set<Int>)?
 
     init(_ scene: Object, resources: SceneResources, quality: SceneQuality, bindings: Bindings, selectable: Bool) throws {
@@ -278,7 +283,7 @@ private struct Graph {
             if !hdrBrightness, object.present("text") != nil || object.present("image") != nil {
                 object.removeValue(forKey: "brightness")
             }
-            var layer = try bindings.inLayer(layers.count) {
+            let layer = try bindings.inLayer(layers.count) {
                 try Layer(object, ids: ids, resources: resources, bindings: bindings,
                           perspective: perspective, exported: exported, puppetBudget: &puppetBudget,
                           canvas: camera, particleStream: streams[layers.count])
@@ -437,8 +442,12 @@ private struct Graph {
         sharedLayers = sources
         inputOrder = order
         self.layers = layers
-        self.surfaces = surfaces
-        scrollingBackground = Self.backgroundGroup(layers, active: activeSurfaces)
+        let scrolling = Self.backgroundGroup(layers, active: activeSurfaces)
+        scrollingBackground = scrolling
+        let groups = Self.adjustableGroups(layers, active: activeSurfaces, scrolling: scrolling?.0, split: checkpoint?.index)
+        localGroups = groups
+        let grouped = Set(groups.values.joined())
+        self.surfaces = surfaces.filter { !grouped.contains($0.index) }
         reactiveEffects = layers.contains { $0.effects.contains(where: \.usesSpectrum) || $0.particles?.usesSpectrum == true } ||
             surfaces.contains { $0.material.meshProgram?.id == 21 }
         if wind.acceleration != .zero && !layers.contains(where: { $0.particles?.hasMovement == true }) {
@@ -531,6 +540,32 @@ private struct Graph {
     /// A leading composition starts with a uniform backdrop. A scroll can
     /// be distributed across its contiguous 2D child layers in paint order.
     /// Depth, canvas reads and nested compositions keep their normal path.
+    // Adjustable compositions own a rectangle in the scene. Group adjacent
+    // flat children before applying the parent's filters. Do not reorder depth
+    // draws, cross a framebuffer checkpoint or absorb an unrelated sibling.
+    private static func adjustableGroups(_ layers: [Layer], active: [Int], scrolling: Int?,
+                                         split: Int?) -> [Int: [Int]] {
+        var groups = [Int: [Int]]()
+        for (position, index) in active.enumerated() {
+            let parent = layers[index]
+            guard parent.adjustable, index != scrolling, parent.mesh == nil, !parent.perspective,
+                  parent.material?.readsCanvas == true, parent.material?.programs.isEmpty == true,
+                  parent.effects.allSatisfy({ $0.independentOfCanvas || $0.usesProjectedNoise }) else { continue }
+            let children = active.filter { layers[$0].parent == index }
+            guard active.dropFirst(position + 1).starts(with: children),
+                  children.allSatisfy({ child in
+                      let layer = layers[child]
+                      return child != split && layer.mesh == nil && layer.particles == nil && !layer.isText &&
+                          !layer.adjustable && !layer.perspective && layer.additionalMaterials.isEmpty &&
+                          layer.material?.readsCanvas == false && layer.material?.programs.isEmpty == true &&
+                          layer.effects.allSatisfy(\.independentOfCanvas) && layer.colorBlend == nil &&
+                          !active.contains(where: { layers[$0].parent == child })
+                  }) else { continue }
+            groups[index] = children
+        }
+        return groups
+    }
+
     private static func backgroundGroup(_ layers: [Layer], active: [Int]) -> (Int, Set<Int>)? {
         guard let root = active.first else { return nil }
         let group = layers[root]
@@ -616,10 +651,10 @@ private struct Graph {
                                                tx: CGFloat(position.x), ty: CGFloat(position.y))
                     inherited = Pose(transform: xy, alpha: state.attachmentAlpha, z: Double(position.z), zScale: Double(z.z),
                                      cameraShift: state.cameraShift)
-                } else if layers[parent].transparentSolid {
-                    // A fully transparent solid can serve as a transform
-                    // pivot. Its children inherit visibility and the
-                    // ancestor's fade, independently of the solid's paint.
+                } else if layers[parent].localImageOpacity {
+                    // A painted image can position other layers (e.g. a
+                    // shadow under a record). Its alpha controls its own
+                    // paint. Propagate visibility and enclosing group fades.
                     inherited = Pose(transform: state.transform, alpha: state.attachmentAlpha,
                                      z: state.z, zScale: state.zScale, cameraShift: state.cameraShift)
                 } else {
@@ -695,6 +730,12 @@ private struct Graph {
             }
             if let v = bindings.scriptAlignment(for: index, field: "verticalalign") {
                 point.y = v == "top" ? 1 : v == "bottom" ? 0 : 0.5
+            }
+            // Align the glyph content, not the transparent effect margin.
+            if let material = layer.material, material.captionPadding != .zero {
+                let bounds = material.caption?.currentImage?.extent ?? material.texture.first.extent
+                point.x += (1 - 2 * point.x) * material.captionPadding.width / bounds.width
+                point.y += (1 - 2 * point.y) * material.captionPadding.height / bounds.height
             }
             return point
         }
@@ -777,9 +818,19 @@ private struct Graph {
             models.removeAll(keepingCapacity: true)
         }
         var detailedLayer: Int?
-        func shade(_ index: Int, _ layer: Layer, _ material: Material, _ matrix: CGAffineTransform, _ tint: Vector) throws -> CIImage {
+        // A lit image feeds its painted coverage to Shine. Fading the
+        // already glowing result instead washes out translucent artwork.
+        func paintsOpacity(_ layer: Layer, _ material: Material) -> Bool {
+            view == nil && !layer.perspective && layer.localImageOpacity && layer.lit &&
+                material.imageLighting && !material.readsCanvas && layer.mesh?.imagePlaneSize != nil &&
+                layer.effects.contains { $0.castsShine(at: time) }
+        }
+        func shade(_ index: Int, _ layer: Layer, _ material: Material, _ matrix: CGAffineTransform, _ tint: Vector,
+                   composition: CIImage? = nil) throws -> CIImage {
             var input: CIImage
-            if let caption = material.caption {
+            if let composition {
+                input = composition
+            } else if let caption = material.caption {
                 input = try caption.image(at: time, horizontal: bindings.scriptAlignment(for: index, field: "horizontalalign"))
                 try reserve(input.extent)
             } else {
@@ -801,10 +852,12 @@ private struct Graph {
             }
             // Cache only the first upload of unchanged decoded artwork.
             // A resize may use either bilinear filtering or a budgeted mip pyramid.
-            let original = !material.readsCanvas && !layer.isText && material.programs.isEmpty &&
+            let litShine = paintsOpacity(layer, material)
+            let paintAlpha = litShine ? try pose(index).alpha * material.alpha : 1
+            let original = paintAlpha == 1 && !material.readsCanvas && !layer.isText && material.programs.isEmpty &&
                 !material.texture.isAnimated && material.texture.first === input &&
                 layer.tint.isConstant && layer.brightness.isConstant ? input : nil
-            let artworkSize = material.readsCanvas ? nil : input.extent.size
+            let artworkSize = composition != nil ? layer.size : material.readsCanvas ? nil : input.extent.size
             var filtered = false
             let caustics = layer.effects.first?.usesWaterCaustics == true
             let passCount = layer.effects.reduce(material.programs.count) { $0 + $1.fragmentCount }
@@ -844,11 +897,12 @@ private struct Graph {
                         let h = max(1, (input.extent.height * scale).rounded(rounding))
                         let resize = CGAffineTransform(scaleX: w / input.extent.width, y: h / input.extent.height)
                         let bounds = CGRect(x: 0, y: 0, width: w, height: h)
-                        // A warp needs the art at its displaced sample point.
-                        // A mip resize followed by another bilinear lookup
-                        // loses detail twice. Dispatch at the fitted size and
-                        // sample the original once for moderate reductions.
-                        if material.programs.isEmpty, layer.mesh == nil || fittedPuppet,
+                        if litShine, sharedLayers[index] == nil,
+                           sampling.reserveShineDetail(input.extent, target: bounds, stages: passCount) {
+                            // The optional detail budget covers the difference.
+                            // Keep the graph's original fitted-size charge.
+                            fittedBounds = bounds
+                        } else if material.programs.isEmpty, layer.mesh == nil || fittedPuppet,
                            layer.effects.first?.samplesSource(at: scale) == true,
                            !material.texture.isAnimated, material.texture.first === input,
                            tint.x == 1, tint.y == 1, tint.z == 1,
@@ -879,7 +933,7 @@ private struct Graph {
             }
             if !material.programs.isEmpty { try stream?.synchronize() }
             let shaded = try material.programs.reduce(input) { try $1.apply(to: $0, time: time, canvas: canvas) }
-            let colored = shaded.tint(tint, alpha: 1)
+            let colored = shaded.tint(tint, alpha: paintAlpha)
             // A constant local filter (often a masked blur) before an
             // animated warp has the same pixels every tick. Reuse its
             // upload independently of final camera placement.
@@ -897,15 +951,20 @@ private struct Graph {
                     }
                 }
                 var hit: CGPoint? = pointerInput == nil && stage.element.usesCursorRipple ? nil : pointer
-                if stage.element.usesCursorRipple, view == nil, !material.readsCanvas {
+                if stage.element.usesCursorRipple, view == nil, !material.readsCanvas || composition != nil {
                     hit = WorkshopRipple.project(pointerInput, output: size, matrix: matrix,
                                                  size: layer.isText ? source.extent.size : layer.size,
                                                  pivot: anchor(layer, at: index))
                 }
+                // A Full Composition mask spans the authored scene, even
+                // when Fill crops it. The backdrop already includes parallax.
+                let waterProjection = material.readsCanvas && layer.usesLayerResolution && !layer.adjustable && view == nil
+                    ? CGSize(width: projection.width * dx, height: projection.height * dy) : nil
                 return try stage.element.apply(to: source, time: time, canvas: canvas, spectrum: spectrum,
                                         implicitBarBackdrop: stage.offset == 0 && layer.implicitBarBackdrop,
                                         pointer: hit ?? .zero, pointerActive: hit != nil, pointerDown: pointerDown,
                                         parallaxPointer: CGPoint(x: 0.5 - offset.x, y: 0.5 - offset.y),
+                                        waterProjection: waterProjection,
                                         previousLayers: inputs, target: stage.offset == 0 ? target : nil,
                                         pointScroll: pointScroll, artwork: stage.offset == 0 ? original : nil,
                                         filtered: filtered, sourceTint: tint,
@@ -941,6 +1000,54 @@ private struct Graph {
             let foreground = clipped.extent == output ? clipped
                 : clipped.composited(over: CIImage(color: .clear).cropped(to: output))
             return try blend.renderer.composite(foreground, over: backdrop, mode: blend.mode)
+        }
+        func localImage(_ children: [Int], parent: Layer, matrix: CGAffineTransform) throws -> (CIImage, CGAffineTransform)? {
+            // Preserve the authored axes even when the rectangle is rotated,
+            // mirrored or partly off screen. Bound allocations before capture.
+            let width = parent.size.width, height = parent.size.height
+            let origin = matrix.translatedBy(x: -parent.anchor.x * width, y: -parent.anchor.y * height)
+            let area = CGRect(x: 0, y: 0, width: width, height: height).applying(origin)
+            guard area.intersects(output) else { return nil }
+            guard area.width < 16_777_216, area.height < 16_777_216 else {
+                throw SceneDrawingError.budget("composition coverage")
+            }
+            let bounds = CGRect(x: 0, y: 0, width: ceil(min(width, width * hypot(matrix.a, matrix.b))),
+                                height: ceil(min(height, height * hypot(matrix.c, matrix.d))))
+            guard bounds.width <= 16_384, bounds.height <= 16_384,
+                  bounds.width * bounds.height <= 16_777_216 else {
+                throw SceneDrawingError.budget("composition size")
+            }
+            try reserve(bounds)
+            let placement = origin.scaledBy(x: width / bounds.width, y: height / bounds.height)
+            let inverse = placement.inverted()
+            var image = canvas.transformed(by: inverse).cropped(to: bounds)
+            if image.extent != bounds {
+                // An offscreen edge must not move the filter origin or compress its UV range.
+                image = image.composited(over: CIImage(color: .clear).cropped(to: bounds))
+            }
+            for child in children {
+                let layer = layers[child]
+                let state = try pose(child)
+                let transform = state.transform
+                guard let material = layer.material, state.alpha * material.alpha > 0,
+                      abs(transform.a * transform.d - transform.b * transform.c) > 1e-12 else { continue }
+                let color = material.usesLayerColor ? layer.tint.at(time) : .white
+                let tint = color * material.tint * (layer.brightness.at(time).x * material.brightness)
+                let source = try sharedLayers[child].flatMap { inputs[$0] }
+                    ?? shade(child, layer, material, transform, tint)
+                let local = transform.translatedBy(x: -layer.anchor.x * layer.size.width,
+                                                   y: -layer.anchor.y * layer.size.height)
+                    .scaledBy(x: layer.size.width / source.extent.width, y: layer.size.height / source.extent.height)
+                    .concatenating(inverse)
+                let coverage = source.extent.applying(local)
+                guard coverage.width < 16_777_216, coverage.height < 16_777_216 else {
+                    throw SceneDrawingError.budget("composition child")
+                }
+                let foreground = source.tint(.white, alpha: state.alpha * material.alpha)
+                    .transformed(by: local).cropped(to: bounds)
+                image = layer.blend.composite(foreground, over: image).cropped(to: bounds)
+            }
+            return (image, placement)
         }
         // Adjacent sprite layers can blend in order on one attachment.
         // Resolve it before any reader of the canvas or depth batch.
@@ -988,6 +1095,18 @@ private struct Graph {
                 drawn = true
                 continue
             }
+            if let children = localGroups[index], view == nil,
+               !children.isEmpty || layer.size.width * hypot(matrix.a, matrix.b) < output.width ||
+                layer.size.height * hypot(matrix.c, matrix.d) < output.height ||
+                layer.effects.contains(where: \.usesProjectedNoise) || matrix.b != 0 || matrix.c != 0 {
+                guard let (input, placement) = try localImage(children, parent: layer, matrix: matrix) else { continue }
+                let filtered = try shade(index, layer, material, matrix, tint, composition: input)
+                let source = filtered.tint(.white, alpha: alpha).cropped(to: input.extent)
+                    .transformed(by: placement).cropped(to: output)
+                canvas = try compose(source, layer: layer, over: canvas)
+                drawn = true
+                continue
+            }
             if let group = scrollingBackground, index == group.parent,
                matrix.b == 0, matrix.c == 0, matrix.a > 0, matrix.d > 0 {
                 let area = CGRect(x: -layer.anchor.x * layer.size.width, y: -layer.anchor.y * layer.size.height,
@@ -1025,7 +1144,7 @@ private struct Graph {
             } else {
                 let filtered = try sharedLayers[index].flatMap { inputs[$0] } ?? shade(index, layer, material, matrix, tint)
                 filteredTexture = surfaceRenderer?.texture(for: filtered)
-                source = filtered.tint(.white, alpha: alpha)
+                source = paintsOpacity(layer, material) ? filtered : filtered.tint(.white, alpha: alpha)
             }
             if let mesh = layer.mesh {
                 let transform = layer.meshTransform(mesh, state: state, time: time, world: view != nil)
@@ -1248,7 +1367,9 @@ private struct Pose {
     var attachmentAlpha: Double = 1
 }
 
-private struct Layer {
+// A graph owns each layer for its lifetime. Keep the tracks and materials off the
+// preparation worker’s limited stack when drawing and shading a frame.
+private final class Layer {
     var acceptsCursor = false
     let parent: Int?
     let attachment: String?
@@ -1267,6 +1388,7 @@ private struct Layer {
     let brightness: Track
     let material: Material?
     let usesLayerResolution: Bool
+    let adjustable: Bool
     private(set) var implicitBarBackdrop = false
     private(set) var additionalMaterials: [Material] = []
     let blend: Blend
@@ -1279,7 +1401,7 @@ private struct Layer {
     var mesh: SceneMesh?
     let puppet: ScenePuppet?
     let imagePuppet: Bool
-    let transparentSolid: Bool
+    let localImageOpacity: Bool
     let fitMesh: Bool
     let perspective: Bool
     let light: SceneLight?
@@ -1332,7 +1454,8 @@ private struct Layer {
          perspective: Bool, exported: Bool, puppetBudget: inout Int, canvas: Object? = nil,
          particleStream: ParticleStream? = nil) throws {
         let imagePath = (object["image"] as? String)?.lowercased()
-        usesLayerResolution = imagePath == "models/util/composelayer.json" || imagePath == "models/util/projectlayer.json"
+        adjustable = imagePath == "models/util/composelayer.json"
+        usesLayerResolution = adjustable || imagePath == "models/util/projectlayer.json"
         try object.rejectActive(["puppet", "puppetwarp", "animation", "mask", "audioresponse", "colorblendingmode"])
         if let name = object["attachment"] as? String, !name.isEmpty {
             guard name.utf8.count <= 1_024 else { throw SceneDrawingError.budget("attachment name") }
@@ -1389,7 +1512,7 @@ private struct Layer {
         } else { descriptor = [:] }
         let direct = object["model"] as? String
         imagePuppet = descriptor["puppet"] is String
-        transparentSolid = descriptor["solidlayer"] as? Bool == true && alpha.isConstant && alpha.at(0).x == 0
+        localImageOpacity = object["image"] is String && !imagePuppet && direct == nil
         if let path = descriptor["puppet"] as? String ?? direct, path.lowercased().hasSuffix(".mdl") {
             let data = try resources.archive.data(at: path)
             guard data.count <= puppetBudget else { throw SceneDrawingError.budget("puppet data") }

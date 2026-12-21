@@ -10,14 +10,28 @@ public struct SceneMediaState: Equatable, Sendable {
     let properties: [String: String]
     let duration, position: Double
 
+    // The provider accepts only a fixed RGB palette. Never interpret a
+    // script-supplied image name, image payload or network location.
+    static let paletteFields = ["primaryColor", "secondaryColor", "tertiaryColor", "textColor", "highContrastColor"]
+    static let thumbnailFields = Set(paletteFields + ["hasThumbnail"])
+    let palette: [String: Vector]?
+
     static let emptyProperties = ["title": "", "artist": "", "albumTitle": "", "albumArtist": ""]
 
     public init(playback: Playback, title: String, artist: String, albumTitle: String = "", albumArtist: String = "",
-                duration: Double, position: Double) throws {
+                duration: Double, position: Double, colors: [UInt32]? = nil) throws {
         let properties = ["title": title, "artist": artist, "albumTitle": albumTitle, "albumArtist": albumArtist]
         guard properties.values.allSatisfy({ $0.utf8.count <= 1024 }),
               duration.isFinite, duration >= 0, position.isFinite, position >= 0 else {
             throw SceneDrawingError.invalid("media snapshot")
+        }
+        if let colors {
+            guard playback != .stopped, colors.count == Self.paletteFields.count,
+                  colors.allSatisfy({ $0 <= 0xFFFFFF }) else { throw SceneDrawingError.invalid("media palette") }
+            let values = colors.map { Vector(Double($0 >> 16), Double(($0 >> 8) & 255), Double($0 & 255), 0) / 255 }
+            palette = Dictionary(uniqueKeysWithValues: zip(Self.paletteFields, values))
+        } else {
+            palette = nil
         }
         self.playback = playback
         self.properties = properties

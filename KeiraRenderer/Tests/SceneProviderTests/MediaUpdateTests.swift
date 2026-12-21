@@ -38,4 +38,15 @@ final class MediaUpdateTests: XCTestCase {
             XCTAssertFalse(features.contains("host-spectrum-v1"))
         }
     }
+
+    func testPaletteRequiresAnActiveTrackAndExactlyFiveRGBColors() throws {
+        let packet = #"{"track":{"state":1,"title":"","artist":"","albumArtist":"","albumTitle":"","duration":0,"position":0,"colors":[255,0,0,0,0]}}"#
+        XCTAssertNotNil(try MediaUpdate.read(Data(packet.utf8)))
+        for invalid in ["[1]", "[0,0,0,0,16777216]", "[0,0,0,0,-1]", "[true,0,0,0,0]"] {
+            let bad = packet.replacingOccurrences(of: "[255,0,0,0,0]", with: invalid)
+            XCTAssertThrowsError(try MediaUpdate.read(Data(bad.utf8)))
+        }
+        let stopped = packet.replacingOccurrences(of: #""state":1"#, with: #""state":0"#)
+        XCTAssertThrowsError(try MediaUpdate.read(Data(stopped.utf8)))
+    }
 }

@@ -398,7 +398,7 @@ private struct SpriteEmitter {
     private let gustTravelScale: Double
     private var fields = [ParticleTurbulence]()
     private var forces = [ParticleAttraction]()
-    private var forcePath: ParticleCursorPath?
+    private var forceHistory: ParticleForceHistory?
     private var remaps = [ParticleRemap]()
     private var vortices = [ParticleVortex]()
     private var sequence: ParticleSequence?
@@ -519,11 +519,10 @@ private struct SpriteEmitter {
                 sequence = try ParticleSequence(item, circle: name == "mapsequencearoundcontrolpoint",
                                                 system: spec, bindings: bindings)
             case "rotationrandom":
-                // An empty rotation initializer requests a random turn.
-                // Leave the facing of authored sequence animations intact.
+                // Sprite-sheet playback chooses a frame independently of
+                // the initializer's default 360° Z rotation.
                 var bounds = item
-                if editorAngles, spec.present("animationmode") == nil,
-                   item.present("min") == nil, item.present("max") == nil {
+                if editorAngles, item.present("min") == nil, item.present("max") == nil {
                     bounds["max"] = 2 * Double.pi
                 }
                 rotation = try Range(bounds, bindings: bindings)
@@ -551,7 +550,7 @@ private struct SpriteEmitter {
             case "controlpointattract":
                 guard forces.count < 8 else { throw SceneDrawingError.budget("particle forces") }
                 let force = try ParticleAttraction(item, system: spec, bindings: bindings)
-                if force.followsPointer, forcePath == nil { forcePath = ParticleCursorPath() }
+                if force.followsPointer, forceHistory == nil { forceHistory = ParticleForceHistory() }
                 forces.append(force)
             case "alphafade":
                 fadeIn = try bindings.scalar(item, "fadeintime", 0.5).clamped(to: 0...1)
@@ -708,10 +707,12 @@ private struct SpriteEmitter {
         guard elapsed.isFinite, elapsed <= 1e12 else { throw SceneDrawingError.invalid("particle clock") }
         // A child template can be drawn for several different parents in
         // one frame. Only keep a path on emitters with their own clock.
-        let history = instance == 0 ? forcePath : nil
-        if let history {
-            _ = try history.record(pointer, at: elapsed, lifetime: min(maximumLifetime, 0.25), bounds: canvas.extent)
-        }
+        let history = instance == 0 ? forceHistory : nil
+        try history?.begin(pointer, at: elapsed, lifetime: maximumLifetime, bounds: canvas.extent)
+        // Historical rope samples, remapped velocities and moving spawn points
+        // still evaluate their authored trajectories from the birth state.
+        let flight = rope == nil && remaps.isEmpty && anchor == nil && sequence == nil && pointer != nil
+            ? history : nil
         if let cursor = rope?.cursor,
            try !cursor.record(pointer, at: elapsed, lifetime: maximumLifetime, bounds: canvas.extent) {
             return false
@@ -935,9 +936,22 @@ private struct SpriteEmitter {
                 var current = speed
                 var moving = false
                 if let gravity {
-                    // Evaluate from birth for each seek and trail sample.
-                    let steps = forces.isEmpty && remaps.isEmpty ? 1 : 16
-                    let travel = ParticleTravel(age: age / Double(steps), drag: drag)
+                    let prior = flight?.motion(for: birth, birth: start)
+                    let previousAge = prior?.age ?? 0
+                    let interval = max(0, age - previousAge)
+                    if let prior {
+                        point = prior.point
+                        current = prior.velocity
+                    }
+                    // Integrate only the new interval on a continuous path.
+                    // Keep the same upper bound on force evaluations per birth.
+                    let steps: Int
+                    if prior != nil {
+                        steps = min(16, max(1, Int(ceil(interval * 120))))
+                    } else {
+                        steps = forces.isEmpty && remaps.isEmpty ? 1 : 16
+                    }
+                    let travel = ParticleTravel(age: interval / Double(steps), drag: drag)
                     for step in 0..<steps {
                         for (i, remap) in remaps.enumerated() {
                             let phase = (Double(step) + 0.5) / Double(steps) * age / lifetime
@@ -946,13 +960,16 @@ private struct SpriteEmitter {
                         var acceleration = gravity + wind
                         // Integrate each interval against the pointer at that
                         // time. A first frame or seek has only one observation.
-                        let sampleTime = start + age * ((Double(step) + 0.5) / Double(steps))
-                        let cursor = history?.position(at: sampleTime) ?? history?.earliestPosition ?? pointer
+                        let sampleTime = start + previousAge + interval * ((Double(step) + 0.5) / Double(steps))
+                        let cursor = history?.path.position(at: sampleTime) ?? history?.path.earliestPosition ?? pointer
                         for force in forces {
                             acceleration += force.acceleration(at: point, pointer: cursor, points: points)
                         }
                         point += current * travel.velocity + acceleration * travel.acceleration
                         current = current * travel.damping + acceleration * travel.velocity
+                    }
+                    if alive {
+                        flight?.remember(.init(birth: start, age: age, point: point, velocity: current), for: birth)
                     }
                     for (index, vortex) in vortices.enumerated() {
                         vortex.apply(to: &point, velocity: &current, age: age, pointer: pointer,

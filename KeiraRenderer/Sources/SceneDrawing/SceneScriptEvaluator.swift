@@ -34,6 +34,17 @@ struct ScriptState {
         }
     }
 
+    // A manually started property track uses a local clock even when its
+    // authored timeline starts paused. Rewinding discards the local clock.
+    var timelineStart: Double?
+    var timelineOffset = 0.0
+    var timelinePaused = false
+
+    func timelineValue(_ timeline: Track, time: Double) -> Vector {
+        guard let timelineStart else { return timeline.at(time) }
+        return timeline.at(timelineOffset + (timelinePaused ? 0 : max(0, time - timelineStart)), playing: true)
+    }
+
     var animation: Animation?
     var timers = [Timer]()
     var nextTimer: UInt64 = 0
@@ -112,7 +123,7 @@ final class ScriptEvaluator {
     }
 
     func run() throws -> ScriptState {
-        if let timeline = slot.timeline { state.value = timeline.at(frame.time) }
+        if let timeline = slot.timeline { state.value = state.timelineValue(timeline, time: frame.time) }
         if let animation = state.animation {
             try frame.budget.step()
             state.value = animation.sample(frame.time)
@@ -141,6 +152,9 @@ final class ScriptEvaluator {
             }
             if current?.properties != previous?.properties {
                 try event(.mediaPropertiesChanged, argument: .namespace(.media))
+            }
+            if current?.properties != previous?.properties || current?.palette != previous?.palette {
+                try event(.mediaThumbnailChanged, argument: .namespace(.media))
             }
             if let current, current.playback != .stopped, current.duration > 0,
                current.position != previous?.position || current.duration != previous?.duration {
@@ -317,6 +331,13 @@ final class ScriptEvaluator {
                 } else {
                     state.alignment[field] = ["top", "bottom"].contains(text) ? text : "center"
                 }
+                return
+            }
+            if field == "alpha", slot.field != "alpha", name == "thisLayer", operation == "=",
+               let layer = slot.layer, slot.program.usesMedia {
+                let opacity = try rhs.scalar()
+                guard opacity.isFinite, abs(opacity) <= 10_000_000 else { throw Value.invalid }
+                frame.mediaWrites.alpha[layer] = opacity
                 return
             }
             guard field == slot.field else { throw SceneDrawingError.unsupported("cross-property SceneScript assignment") }
@@ -505,6 +526,9 @@ final class ScriptEvaluator {
         case .namespace(.media):
             switch field {
             case "enabled": return .boolean(frame.media != nil)
+            case "hasThumbnail": return .boolean(frame.media?.palette != nil)
+            case "primaryColor", "secondaryColor", "tertiaryColor", "textColor", "highContrastColor":
+                return .vector(frame.media?.palette?[field] ?? .zero, 3)
             case "state": return .number(Double(frame.media?.playback.rawValue ?? 0))
             case "duration": return .number(frame.media?.duration ?? 0)
             case "position": return .number(frame.media?.position ?? 0)
@@ -514,6 +538,9 @@ final class ScriptEvaluator {
             if field == slot.field { return current }
         case .layer(let index):
             if index == slot.layer, field == slot.field { return current }
+            if field == "visible", slot.program.usesMedia, let visible = frame.mediaWrites.visible[index] {
+                return .boolean(visible)
+            }
             guard let layer = frame.layers[index] else { throw Value.invalid }
             return try layer.value(field, frame: frame).checked()
         case .textureAnimation(let index):
@@ -562,6 +589,30 @@ final class ScriptEvaluator {
             default: return .boolean(false)
             }
         case .namespace(.scene): return try frame.layers.query(method, args)
+        case .namespace(.layer) where method == .getAnimation && args.isEmpty:
+            return slot.timeline == nil ? .undefined : .namespace(.propertyAnimation)
+        case .namespace(.propertyAnimation) where args.isEmpty:
+            guard let timeline = slot.timeline else { throw Value.invalid }
+            switch method {
+            case .play:
+                if !state.timelinePaused { state.timelineOffset = 0 }
+                state.timelinePaused = false
+            case .stop:
+                state.timelineOffset = 0
+                state.timelinePaused = true
+            case .pause:
+                if !state.timelinePaused {
+                    state.timelineOffset += max(0, frame.time - (state.timelineStart ?? 0))
+                }
+                state.timelinePaused = true
+            default: throw Value.invalid
+            }
+            state.timelineStart = frame.time
+            state.value = state.timelineValue(timeline, time: frame.time)
+            if let layer = slot.layer, frame.layers[layer]?.alpha.owns(slot) == true {
+                frame.mediaWrites.alpha.removeValue(forKey: layer)
+            }
+            return .undefined
         case .layer(let index) where method == .getParent && args.isEmpty:
             return frame.layers.reference(frame.layers[index]?.parent)
         case .layer(let index) where method == .getTextureAnimation && args.isEmpty && index == slot.layer:

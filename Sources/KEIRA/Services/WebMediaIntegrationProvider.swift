@@ -25,6 +25,7 @@ struct WebMediaIntegrationSnapshot: Equatable, Sendable {
     var playbackState: PlaybackState = .stopped
     var position = 0.0
     var duration = 0.0
+    var sceneArtworkData: Data?
     var thumbnailDataURL = "data:image/png;base64,"
     var primaryColor = "#000000"
     var secondaryColor = "#000000"

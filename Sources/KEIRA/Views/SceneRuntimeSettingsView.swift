@@ -15,7 +15,7 @@ struct SceneRuntimeSettingsView: View {
                     .disabled(!settings.enablesExperimentalSceneRuntime)
                 Toggle(isOn: $settings.allowsSceneMediaIntegration) {
                     Text("Share media metadata with Scene wallpapers")
-                    Text("Scripts can display the current title, artist, album and playback time on your desktop. Playing media may include private browser sessions.")
+                    Text("Scripts can display the current title, artist, album, playback time and cover colors on your desktop. Playing media may include private browser sessions.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

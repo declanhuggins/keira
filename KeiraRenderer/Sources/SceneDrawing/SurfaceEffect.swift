@@ -497,6 +497,7 @@ final class SurfaceEffect {
     }
 
     var isWaterCaustics: Bool { operation == .watercaustics }
+    var isStockShine: Bool { operation == .shine && rayBlurRadius > 0 }
     var isScroll: Bool { operation == .scroll }
 
     /// Give each repetition its own texels before point-sampling the
@@ -528,7 +529,8 @@ final class SurfaceEffect {
     }
 
     func apply(to input: CIImage, time: Double, spectrum: [Float], pointer: CGPoint, parallaxPointer: CGPoint? = nil,
-               previousLayers: [Int: CIImage], following: [SurfaceEffect] = [], target: CGRect? = nil,
+               waterProjection: CGSize? = nil, previousLayers: [Int: CIImage], following: [SurfaceEffect] = [],
+               target: CGRect? = nil,
                pointScroll: Bool = false, artwork: CIImage? = nil, filtered: Bool = false,
                sourceTint: Vector = .white, normalized: Bool = false, artworkSize: CGSize? = nil) throws -> CIImage {
         guard following.count < 8, following.isEmpty || (startsChain && following.allSatisfy(\.canFuse)) else {
@@ -549,6 +551,18 @@ final class SurfaceEffect {
             let position = stage.operation == .depthparallax ? (parallaxPointer ?? pointer) : pointer
             try stage.encode(time: time, spectrum: spectrum, pointer: position, previousLayers: previousLayers,
                              images: &images, values: &values)
+            if stage.operation == .waterwaves || stage.operation == .waterripple {
+                // The direction is scalar. Its spare lanes map a framebuffer
+                // UV delta into the full, uncropped project plane.
+                let lane = values.count - 12 + 4
+                values[lane].y = 0
+                values[lane].z = 0
+                if let projected = waterProjection, projected.width >= 1, projected.height >= 1,
+                   projected != input.extent.size {
+                    values[lane].y = Float(input.extent.width / projected.width)
+                    values[lane].z = Float(input.extent.height / projected.height)
+                }
+            }
         }
         if pointScroll && operation == .scroll { values[3].z = 1 }
         if operation == .blend || operation == .gradientBlend {
@@ -1198,12 +1212,19 @@ final class SurfaceRenderer {
         constexpr sampler tile(coord::normalized, address::repeat, filter::linear);
         int mode = int(u[0].x), flags = int(u[0].w);
         float t = u[0].y * u[1].x, strength = u[2].x * u[0].z;
+        float2 screen = uv;
+        bool projectWater = (mode == 2 || mode == 4) && all(u[4].yz > 0);
+        if (projectWater) {
+            uv = (screen - 0.5f) * u[4].yz + 0.5f;
+            extent /= u[4].yz;
+            if (any(uv < 0) || any(uv > 1)) return screen;
+        }
         float weight = (flags & 1) ? saturate(mask.sample(edge, uv).r) : 1;
         float2 v = float2(cos(u[4].x), sin(u[4].x));
         float2 aspect = float2(extent.y / extent.x,1);
         float2 shift = 0;
         if (mode <= 3) {
-            if (mode != 1 && weight == 0) return uv;
+            if (mode != 1 && weight == 0) return screen;
             shift = paintedMotion(uv, extent, u, mask, map, v, strength);
             if (mode == 1) weight = 1;
         } else if (mode == 4) {
@@ -1280,8 +1301,11 @@ final class SurfaceRenderer {
                 return all(isfinite(hit)) ? hit : uv;
             }
         }
-        float2 mapped = uv + shift * weight;
-        return all(isfinite(mapped)) ? mapped : uv;
+        // Transform only the displacement back. Reprojecting the backdrop
+        // itself would crop the artwork twice and move it under a zero mask.
+        if (projectWater) shift /= u[4].yz;
+        float2 mapped = screen + shift * weight;
+        return all(isfinite(mapped)) ? mapped : screen;
     }
 
     // Scale counts repeats of a fine grain field across the image, not
@@ -1402,11 +1426,14 @@ final class SurfaceRenderer {
         constexpr sampler edge(coord::normalized, address::clamp_to_edge, filter::linear);
         float2 extent = float2(dest.get_width(), dest.get_height());
         float2 uv = (float2(xy) + 0.5f) / extent;
-        // A painted wave leaves unpainted artwork stationary. Fade the
-        // extra motion filtering with the mask, independent of wave phase.
+        // A wave mask changes displacement only. The same bilinear tap
+        // must sample both sides, otherwise a painted area loses texture
+        // even when the wave is at rest. Foliage keeps its motion filter.
         int mode = int(values[0].x);
-        bool painted = (mode == 2 || mode == 3) && (int(values[0].w) & 1);
-        float coverage = painted ? smoothstep(0.0f, 0.25f, mask.sample(edge,uv).r) : 1;
+        bool painted = (int(values[0].w) & 1) != 0;
+        float coverage = 1;
+        if (painted && mode == 2) coverage = 0;
+        if (painted && mode == 3) coverage = smoothstep(0.0f, 0.25f, mask.sample(edge,uv).r);
         float4 color = warpSample(source,warpUV(uv,extent,values,mask,map,direction),extent,coverage);
         dest.write(all(isfinite(color)) ? clamp(color,0.0f,64.0f) : source.sample(edge,uv),xy);
     }
@@ -1667,7 +1694,10 @@ final class SurfaceRenderer {
         float2 aspect = float2(extent.y / extent.x,1);
         float2 shift = 0;
         float4 result = base;
-        if (mode == 37) {
+        if (mode == 40) {
+            result = projectedNoise(base, uv, map, direction, u);
+            weight = 1;
+        } else if (mode == 37) {
             result = depthShimmer(base, map.sample(edge, uv).r, uv, u);
         } else if (mode == 33) {
             // Map projected radius back to the angle on a hemisphere.
@@ -1761,8 +1791,14 @@ final class SurfaceRenderer {
                 // Otherwise faint rays blow out an already bright source.
                 float3 lit = blend == 9 ? straight + ray.a * min(ray.rgb, max(float3(0), 1 - straight))
                                         : mix(straight, blendRGB(straight, ray.rgb, blend), ray.a);
-                result.a = saturate(base.a + ray.a);
+                bool additiveShine = mode == 8 && blend == 9;
+                result.a = saturate(additiveShine ? max(base.a, ray.a) : base.a + ray.a);
                 result.rgb = lit * result.a;
+                if (additiveShine && base.a == 0) {
+                    // A ray can extend past a glyph into the transparent
+                    // margin. Give that texel only its emitted coverage.
+                    result.a = saturate(max(result.r, max(result.g, result.b)));
+                }
             }
             weight = 1;
         } else if (mode == 9) {
@@ -2003,8 +2039,12 @@ final class SurfaceRenderer {
             float2 position = warpUV(uv, extent, u, mask, map, direction);
             result = source.sample(edge,position);
             if (mode == 4 && (flags & 2) && u[7].x != 0) {
-                float2 normal = waterNormal(uv,extent,u,map).xy;
-                result.rgb += result.a * waterHighlight(uv,normal,u);
+                float2 ratio = all(u[4].yz > 0) ? u[4].yz : float2(1);
+                float2 local = (uv - 0.5f) * ratio + 0.5f;
+                if (all(local >= 0) && all(local <= 1)) {
+                    float2 normal = waterNormal(local,extent/ratio,u,map).xy;
+                    result.rgb += result.a * waterHighlight(local,normal,u);
+                }
             }
             weight = mode == 1 && (flags & 4) ? direction.sample(edge,position).r : 1;
         } else if (mode == 6 || mode == 20 || mode == 26) {

@@ -435,9 +435,8 @@ final class Playback {
                 return
             case "set-spectrum-v1":
                 guard wantsSpectrum, !paused, data.count < 512 else { return }
-                let bins = try decoder.decode(SpectrumUpdate.self, from: data).bins
-                guard bins.count == 128 else { return }
-                spectrum = bins.map { Float($0) / 255 }
+                guard let levels = try decoder.decode(SpectrumUpdate.self, from: data).levels else { return }
+                spectrum = levels
                 return
             case "set-media-v1":
                 guard wantsMedia else { return }

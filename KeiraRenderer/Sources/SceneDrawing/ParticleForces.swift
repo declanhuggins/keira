@@ -48,6 +48,42 @@ struct SpriteTrail {
     func stretch(at speed: Double) -> Double { (speed * length).clamped(to: minimum...maximum) }
 }
 
+/// Root sprite emitters have a private clock. Keep each live particle's
+/// unmodulated motion so a new cursor sample can only affect its next step.
+/// The birth time distinguishes successive occupants of a reused slot.
+final class ParticleForceHistory {
+    struct Motion {
+        let birth: Double
+        let age: Double
+        let point: Vector
+        let velocity: Vector
+    }
+
+    let path = ParticleCursorPath()
+    private var previous: [Int: Motion] = [:]
+    private var current: [Int: Motion] = [:]
+
+    func begin(_ pointer: Vector?, at time: Double, lifetime: Double, bounds: CGRect) throws {
+        _ = try path.record(pointer, at: time, lifetime: min(lifetime, 0.25), bounds: bounds)
+        // The cursor path rejects gaps, backward seeks and viewport changes.
+        // Only carry over motion from a frame still on this continuous path.
+        swap(&previous, &current)
+        current.removeAll(keepingCapacity: true)
+        if !path.hasPreviousSample {
+            previous.removeAll(keepingCapacity: true)
+        }
+    }
+
+    func motion(for index: Int, birth: Double) -> Motion? {
+        guard let sample = previous[index], sample.birth == birth else { return nil }
+        return sample
+    }
+
+    func remember(_ motion: Motion, for index: Int) {
+        current[index] = motion
+    }
+}
+
 struct ParticleAttraction {
     private let anchor: ParticleAnchor
     private let offset: Vector

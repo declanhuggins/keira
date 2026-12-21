@@ -14,8 +14,22 @@ final class SceneAudioAnalysisTests: XCTestCase {
         var levels = [Float](repeating: -1, count: 128)
         XCTAssertTrue(analyzer.analyzeLeft(left, right: right, frames: 2048, sampleRate: sampleRate,
                                            values: &levels, count: 128))
-        XCTAssertTrue(levels.allSatisfy { (0...1).contains($0) })
+        XCTAssertTrue(levels.allSatisfy { (0...6).contains($0) })
         return levels
+    }
+
+    func testSuddenAccentInQuietBandsExceedsUnityThenSettlesWithoutCrossTalk() {
+        let analyzer = KEIRASceneSpectrumAnalyzer()
+        let bass = tone(bin: 3), treble = tone(bin: 81)
+        for _ in 0..<90 { _ = analyze(analyzer, left: bass, right: silence) }
+        let accent = analyze(analyzer, left: silence, right: treble)
+        XCTAssertGreaterThan(accent[64 + 38], 1)
+        XCTAssertLessThan(accent[38], 0.01)
+        var output = accent
+        for _ in 0..<90 { output = analyze(analyzer, left: silence, right: treble) }
+        XCTAssertEqual(output.max()!, 1, accuracy: 0.01)
+        for _ in 0..<45 { _ = analyze(analyzer, left: silence, right: silence) }
+        XCTAssertLessThanOrEqual(analyze(analyzer, left: silence, right: treble).max()!, 1)
     }
 
     func testDCRemovalAndStereoPeakFollower() {

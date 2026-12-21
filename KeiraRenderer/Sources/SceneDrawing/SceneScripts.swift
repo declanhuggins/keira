@@ -47,6 +47,7 @@ final class SceneScriptBinding {
     var layer: Int?
     var cursorLayer: Int?
     var state: ScriptState
+    var mediaVisibilityDisabled = false
     var value: Vector { state.value }
     var particleClock: ParticlePlaybackClock?
 
@@ -62,7 +63,14 @@ final class SceneScriptBinding {
             program = previous.program
             state = previous.state
             particleClock = previous.particleClock
-            if previous.base != base { state.value = base }
+            if previous.base != base {
+                state.value = base
+                if field == "visible", program.handlers[.mediaPlaybackChanged] != nil {
+                    // A live toggle must re-evaluate the current playback
+                    // state even if the player is still on the same track.
+                    state = initialState
+                }
+            }
             if previous.initialState.text != text { state.text = text }
         } else {
             program = try SceneScriptProgram(source)
@@ -94,6 +102,7 @@ final class SceneScripts {
     private var previousLayers: ScriptLayers?
     private var bindingsByLayer = [Int: [SceneScriptBinding]]()
     private var textureLayers = Set<Int>()
+    private var mediaVisibility = [Int]()
     private var textures = ScriptTextureAnimations()
     private(set) var cursorLayers = Set<Int>()
     var usesSpectrum: Bool { bindings.contains { $0.program.usesSpectrum } }
@@ -115,6 +124,14 @@ final class SceneScripts {
         defer { previousLayers = nil }
         guard !bindings.isEmpty else { return }
         self.layers = ScriptLayers(layers)
+        mediaVisibility = bindings.indices.filter { index in
+            let slot = bindings[index]
+            guard slot.field == "visible", let layer = slot.layer,
+                  self.layers[layer]?.visible.owns(slot) == true else { return false }
+            let handlers = slot.program.handlers
+            return handlers[.mediaPlaybackChanged] != nil &&
+                handlers.keys.allSatisfy { $0 == .initialize || $0 == .mediaPlaybackChanged }
+        }
         // Selecting a different dormant group can reuse graph indices.
         // Re-resolve any handles kept by an initializer or captured timer.
         if let previousLayers, !self.layers.matchesLayout(of: previousLayers) {
@@ -232,14 +249,30 @@ final class SceneScripts {
         // (including inherited poses) never invoke the script again.
         let states: [ScriptState]
         do {
-            states = try bindings.map { slot in
+            func evaluate(_ slot: SceneScriptBinding) throws -> ScriptState {
                 // A missing timeline has no position to publish. Restore
                 // the authored idle state instead of holding the last seek.
                 let lostTimeline = mediaChanged && (lastMedia?.duration ?? 0) > 0 &&
                     (media?.duration ?? 0) == 0 && slot.program.handlers[.mediaTimelineChanged] != nil
                 let evaluator = ScriptEvaluator(slot: slot, frame: frame,
                                                 state: rewind || lostTimeline ? slot.initialState : slot.state)
-                return try evaluator.run()
+                var state = try evaluator.run()
+                if slot.mediaVisibilityDisabled { state.value.x = 0 }
+                return state
+            }
+            // Playback visibility must precede a thumbnail handler's guard,
+            // even when a layer's scale is registered before its visibility.
+            var staged = [Int: ScriptState]()
+            if rewind || lastTime == nil || mediaChanged {
+                for index in mediaVisibility {
+                    let slot = bindings[index]
+                    let state = try evaluate(slot)
+                    staged[index] = state
+                    if let layer = slot.layer { frame.mediaWrites.visible[layer] = state.value.x != 0 }
+                }
+            }
+            states = try bindings.indices.map { index in
+                try staged[index] ?? evaluate(bindings[index])
             }
         } catch SceneDrawingError.budget("SceneScript execution") where budget.missedDeadline &&
                     canHoldFrame && !rewind && lastSize == size && changed.isEmpty {
@@ -257,6 +290,10 @@ final class SceneScripts {
                                                            time: time, delta: frame.delta, rate: state.value.x)
             }
             slot.state = state
+            if let layer = slot.layer, slot.field == "alpha", slot.timeline != nil,
+               let opacity = frame.mediaWrites.alpha[layer], layers[layer]?.alpha.owns(slot) == true {
+                slot.state.value.x = opacity
+            }
         }
         canHoldFrame = true
         shared = frame.shared
@@ -299,7 +336,15 @@ struct ScriptCursor: Equatable {
     let inside: Bool
 }
 
+// Snapshot-only writes for linked media timelines. A rejected frame cannot
+// modify a previously published opacity or visibility.
+final class ScriptMediaWrites {
+    var alpha = [Int: Double]()
+    var visible = [Int: Bool]()
+}
+
 struct ScriptFrame {
+    let mediaWrites = ScriptMediaWrites()
     let time: Double
     let delta: Double
     let canvas: CGSize

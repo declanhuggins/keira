@@ -43,6 +43,7 @@ struct LayerEffect {
     }
     var generatesAudioBars: Bool { audioBars != nil }
     var usesWaterCaustics: Bool { surface?.isWaterCaustics == true }
+    func castsShine(at time: Double) -> Bool { surface?.isStockShine == true && visible.at(time).x != 0 }
     var usesCursorRipple: Bool { filter?.ripple != nil }
     func clearsSilentBars(at time: Double) -> Bool {
         audioBars?.hasBaseline(at: time) == false && visible.at(time).x != 0
@@ -60,6 +61,7 @@ struct LayerEffect {
         isStatic && independentOfCanvas && referenceID == nil && fragmentCount == 0 && !usesSpectrum
     }
     var directLight: Bool { surface?.directLight == true }
+    var usesProjectedNoise: Bool { filter?.usesProjectedNoise == true }
     var independentOfCanvas: Bool { programs.isEmpty && filter?.independentOfCanvas != false }
     var referenceID: Int? { surface?.referenceID ?? filter?.referenceID }
     var usesSpectrum: Bool { audioBars != nil || surface?.usesSpectrum == true || filter?.usesSpectrum == true || following.contains(where: \.usesSpectrum) }
@@ -70,7 +72,7 @@ struct LayerEffect {
 
     var fragmentCount: Int {
         let native = surface != nil || fluid != nil || coarseBlur != nil || verticalBlurScale != nil || usesCursorRipple
-        return programs.count + (native ? 1 : 0)
+        return programs.count + (native || usesProjectedNoise ? 1 : 0)
     }
 
     /// Two consecutive unconditional Metal passes keep just the second
@@ -357,7 +359,7 @@ struct LayerEffect {
     func apply(to input: CIImage, time: Double, canvas: CIImage, spectrum: [Float] = [],
                implicitBarBackdrop: Bool = false,
                pointer: CGPoint = CGPoint(x: 0.5, y: 0.5), pointerActive: Bool = true, pointerDown: Bool = false,
-               parallaxPointer: CGPoint? = nil,
+               parallaxPointer: CGPoint? = nil, waterProjection: CGSize? = nil,
                previousLayers: [Int: CIImage] = [:], target: CGRect? = nil, pointScroll: Bool = false,
                artwork: CIImage? = nil, filtered: Bool = false, sourceTint: Vector = .white,
                normalized: Bool = false, canvasScale: Double = 1, magnification: CGSize = CGSize(width: 1, height: 1),
@@ -379,7 +381,8 @@ struct LayerEffect {
         if let fluid { return try fluid.apply(to: input, time: time, pointer: pointer) }
         if let surface {
             return try surface.apply(to: input, time: time, spectrum: spectrum, pointer: pointer,
-                                     parallaxPointer: parallaxPointer, previousLayers: previousLayers, following: following,
+                                     parallaxPointer: parallaxPointer, waterProjection: waterProjection,
+                                     previousLayers: previousLayers, following: following,
                                      target: target, pointScroll: pointScroll, artwork: artwork, filtered: filtered,
                                      sourceTint: sourceTint, normalized: normalized, artworkSize: artworkSize)
         }

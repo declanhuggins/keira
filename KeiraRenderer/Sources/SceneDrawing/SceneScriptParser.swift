@@ -10,7 +10,7 @@ struct SceneScriptProgram {
     enum Event: String {
         case initialize = "init", update, applyUserProperties, resizeScreen
         case cursorEnter, cursorMove, cursorLeave, cursorClick, mediaPropertiesChanged
-        case mediaStatusChanged, mediaPlaybackChanged, mediaTimelineChanged
+        case mediaStatusChanged, mediaPlaybackChanged, mediaTimelineChanged, mediaThumbnailChanged
     }
 
     var usesCursorEvents: Bool {
@@ -20,7 +20,8 @@ struct SceneScriptProgram {
 
     var usesMedia: Bool {
         handlers[.mediaPropertiesChanged] != nil || handlers[.mediaStatusChanged] != nil ||
-            handlers[.mediaPlaybackChanged] != nil || handlers[.mediaTimelineChanged] != nil
+            handlers[.mediaPlaybackChanged] != nil || handlers[.mediaTimelineChanged] != nil ||
+            handlers[.mediaThumbnailChanged] != nil
     }
 
     // Collect var declarations once per function, including branches that
@@ -91,7 +92,7 @@ struct SceneScriptProgram {
 
     enum Method: String {
         case getParent, getLayer, getLayerByID, getLayerCount
-        case getTextureAnimation, setFrame, getFrame, isPlaying, play, pause, stop, join
+        case getTextureAnimation, getAnimation, setFrame, getFrame, isPlaying, play, pause, stop, join
         case Vec2, Vec3, Vec4, isArray
         case rgb2hsv, hsv2rgb, normalizeColor, expandColor
         case angleVector2, vectorAngle2
@@ -338,7 +339,7 @@ private struct Parser {
             currentFunction = ""
             if exported, let event = Program.Event(rawValue: name) {
                 guard handlers[event] == nil, parameters.count <= 1, rest == nil, defaults.isEmpty else { throw Self.syntax }
-                if event == .mediaPropertiesChanged {
+                if event == .mediaPropertiesChanged && !Self.playsTimeline(handler.body) {
                     // Support direct metadata assignments to a local cache or
                     // the bound text. Other callbacks may drive animations
                     // and shared consumers that need the saved-value path.
@@ -349,9 +350,17 @@ private struct Parser {
                               SceneMediaState.emptyProperties[key] != nil else { throw Self.syntax }
                     }
                 }
+                if event == .mediaThumbnailChanged || (event == .mediaPropertiesChanged && Self.playsTimeline(handler.body)) {
+                    guard let argument = parameters.first, !handler.body.isEmpty,
+                          Self.mediaAnimation(handler.body, argument: argument, thumbnail: event == .mediaThumbnailChanged)
+                    else { throw Self.syntax }
+                }
                 if event == .mediaStatusChanged || event == .mediaPlaybackChanged || event == .mediaTimelineChanged {
                     guard let argument = parameters.first, !handler.body.isEmpty,
-                          Self.directMedia(handler.body, event: event, argument: argument) else { throw Self.syntax }
+                          Self.directMedia(handler.body, event: event, argument: argument) ||
+                            (event == .mediaPlaybackChanged && Self.playsTimeline(handler.body) &&
+                             Self.mediaAnimation(handler.body, argument: argument, thumbnail: false))
+                    else { throw Self.syntax }
                 }
                 handlers[event] = handler
             } else {
@@ -378,11 +387,66 @@ private struct Parser {
         guard !handlers.isEmpty, exportedHelpers.isSubset(of: argumentCounts.keys) else { throw Self.syntax }
         if handlers[.mediaPlaybackChanged] != nil || handlers[.mediaStatusChanged] != nil ||
             handlers[.mediaTimelineChanged] != nil {
-            // One property script cannot also change a sibling layer property.
-            guard layerWrites.count <= 1 else { throw Self.syntax }
+            // Only the visibility controller's guarded fade initialization
+            // may write an additional alpha on the same layer.
+            if layerWrites.count > 1 {
+                guard layerWrites == ["visible", "alpha"],
+                      let setup = handlers[.initialize]?.body, setup.count == 1,
+                      case .branch(_, let yes, let no) = setup[0], no.isEmpty, yes.count == 1,
+                      case .assign("thisLayer", "alpha", "=", .literal(.number)) = yes[0] else { throw Self.syntax }
+            }
         }
         try validateCalls()
         return (.init(statements: globals, variables: variables), handlers)
+    }
+
+    private static func playsTimeline(_ body: [Statement]) -> Bool {
+        body.contains {
+            switch $0 {
+            case .invoke(.call(.call(.variable("thisObject"), .getAnimation, let options), .play, let args)):
+                return options.isEmpty && args.isEmpty
+            case .branch(_, let yes, let no): return playsTimeline(yes) || playsTimeline(no)
+            default: return false
+            }
+        }
+    }
+
+    // Media handlers can restart their own track, set same-layer visibility
+    // and share color vectors. No arbitrary event fields or callable handles
+    // other than the interpreter’s own animations and timers are exposed.
+    private static func mediaAnimation(_ body: [Statement], argument: String, thumbnail: Bool) -> Bool {
+        func allowed(_ value: Expression) -> Bool {
+            switch value {
+            case .literal(.number), .literal(.boolean), .literal(.undefined), .variable: return true
+            case .member(.variable("thisLayer"), "visible"), .member(.variable("shared"), _): return true
+            case .member(.variable(argument), let key):
+                return thumbnail ? SceneMediaState.thumbnailFields.contains(key) : key == "state"
+            case .binary(let op, let left, let right):
+                return ["==", "===", "!=", "!==", "&&", "||"].contains(op) && allowed(left) && allowed(right)
+            case .unary("!", let value): return allowed(value)
+            case .call(.variable("thisObject"), .getAnimation, let args): return args.isEmpty
+            case .timer(false, .literal(.number)?, let callback):
+                return mediaAnimation(callback.statements, argument: argument, thumbnail: thumbnail)
+            default: return false
+            }
+        }
+        return body.allSatisfy {
+            switch $0 {
+            case .assign(let name, let target, "=", let value):
+                return (target == nil || name == "shared" ||
+                        (["thisLayer", "thisObject"].contains(name) && (target == "alpha" || target == "visible"))) &&
+                    allowed(value)
+            case .declare(_, let value?, _): return allowed(value)
+            case .invoke(.call(let target?, let method, let args)):
+                return args.isEmpty && (method == .play || method == .stop || method == .pause) && allowed(target)
+            case .invoke(.helper(_, let args)): return args.isEmpty
+            case .result(nil): return true
+            case .branch(let test, let yes, let no):
+                return allowed(test) && mediaAnimation(yes, argument: argument, thumbnail: thumbnail) &&
+                    mediaAnimation(no, argument: argument, thumbnail: thumbnail)
+            default: return false
+            }
+        }
     }
 
     // Keep unsupported callbacks on the saved-value path. These handlers
@@ -521,7 +585,7 @@ private struct Parser {
             return .textureRate(value)
         }
         if token == "(", let field,
-           ["getTextureAnimation", "setFrame", "play", "pause", "stop", "join"].contains(field) {
+           ["getTextureAnimation", "getAnimation", "setFrame", "play", "pause", "stop", "join"].contains(field) {
             index = start
             let value = try expression()
             guard case .call(_, let method, _) = value,

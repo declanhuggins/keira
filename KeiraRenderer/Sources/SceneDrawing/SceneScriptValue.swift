@@ -5,7 +5,7 @@ import Foundation
 /// Values never reference arbitrary objects. A namespace names a fixed set of
 /// fields and an audio handle contains only a resolution and side.
 enum ScriptValue: Equatable {
-    enum Namespace { case engine, input, math, weMath, weColor, weVector, date, user, changes, scene, layer, controls, vec3, shared, array, media }
+    enum Namespace { case engine, input, math, weMath, weColor, weVector, date, user, changes, scene, layer, controls, vec3, shared, array, media, propertyAnimation }
     enum Channel: String { case left, right, average }
 
     case undefined
@@ -112,6 +112,9 @@ enum ScriptValue: Equatable {
         }
         if op == "===" { return .boolean(self == rhs) }
         if op == "!==" { return .boolean(self != rhs) }
+        if ["<", "<=", ">", ">="].contains(op), self == .undefined || rhs == .undefined {
+            return .boolean(false)
+        }
         let a = try scalar(), b = try rhs.scalar()
         switch op {
         case "+": return .number(a + b)

@@ -647,6 +647,7 @@ struct Material {
     var distortion = 0.0
     var spriteScale = 1.0
     var caption: SceneCaption?
+    var captionPadding: CGSize = .zero
 
     var isStatic: Bool {
         meshProgram == nil && caption == nil && !texture.isAnimated && programs.allSatisfy(\.isStatic) &&
@@ -671,10 +672,18 @@ struct Material {
         let freeLabel = name.contains("/") && vertical == "center" &&
             !limited && object["blockalign"] as? Bool != true &&
             object["opaquebackground"] as? Bool != true
+        // Padding is a transparent border for the effect chain. It does not
+        // affect advances, wrapping or the size of the glyphs themselves.
+        let border = try bindings.vector(object, "padding", count: 2)
+        guard (0...4096).contains(border.x), (0...4096).contains(border.y) else {
+            throw SceneDrawingError.invalid("text padding")
+        }
+        let hasFilters = try !object.objects("effects", limit: 64).isEmpty
+        let padding = hasFilters ? CGSize(width: ceil(border.x), height: ceil(border.y)) : .zero
         let caption = try SceneCaption(content, font: font.face, labelAlignment: freeLabel ? horizontal : nil,
                                        fontData: font.data, deferred: hidden,
                                        maxWidth: limited ? width : nil, maxRows: rows,
-                                       ellipsis: ellipsis, alignment: horizontal)
+                                       ellipsis: ellipsis, alignment: horizontal, padding: padding)
         if hidden {
             // Large editor notes do not need a backing bitmap. A layer
             // reference still samples the real caption through image(),
@@ -682,9 +691,11 @@ struct Material {
             let empty = CIImage(color: .clear).cropped(to: CGRect(x: 0, y: 0, width: 1, height: 1))
             var result = Material(texture: Texture(empty))
             result.caption = caption
+            result.captionPadding = padding
             return result
         }
         var result = Material(texture: Texture(try caption.image()))
+        result.captionPadding = padding
         if !content.isConstant || (limited && !width.isConstant) || rows?.isConstant == false {
             result.caption = caption
         }
@@ -705,13 +716,15 @@ final class SceneCaption {
     private let alignment: String
 
     private let labelAlignment: String?
+    private let padding: CGSize
 
     private let fontData: Data?
     private let cellSpacing: CGFloat?
 
     init(_ content: SceneTextTrack, font: CTFont, labelAlignment: String? = nil, fontData: Data? = nil,
          deferred: Bool = false, maxWidth: Track? = nil, maxRows: Track? = nil,
-         ellipsis: Bool = false, alignment: String = "center") throws {
+         ellipsis: Bool = false, alignment: String = "center", padding: CGSize = .zero) throws {
+        self.padding = padding
         self.maxWidth = maxWidth
         self.maxRows = maxRows
         self.ellipsis = ellipsis
@@ -814,7 +827,9 @@ final class SceneCaption {
         let measured = label?.size.width ?? ceil(runs.map { CTLineGetTypographicBounds($0, nil, nil, nil) }.max() ?? 0)
         let width = min(measured, ceil(widthLimit ?? measured))
         let height = label?.size.height ?? advance * Double(runs.count)
-        guard width > 0, height > 0, width <= 8192, height <= 8192, width * height <= 4_194_304,
+        let paddedWidth = width + 2 * padding.width, paddedHeight = height + 2 * padding.height
+        guard width > 0, height > 0, paddedWidth <= 8192, paddedHeight <= 8192,
+              paddedWidth * paddedHeight <= 4_194_304,
               let context = CGContext(data: nil, width: Int(width), height: Int(height), bitsPerComponent: 8,
                                       bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
@@ -833,7 +848,11 @@ final class SceneCaption {
             }
         }
         guard let result = context.makeImage() else { throw SceneDrawingError.invalid("text raster") }
-        return CIImage(cgImage: result)
+        let image = CIImage(cgImage: result)
+        guard padding != .zero else { return image }
+        let bounds = CGRect(x: 0, y: 0, width: paddedWidth, height: paddedHeight)
+        return image.transformed(by: CGAffineTransform(translationX: padding.width, y: padding.height))
+            .composited(over: CIImage(color: .clear).cropped(to: bounds))
     }
 }
 

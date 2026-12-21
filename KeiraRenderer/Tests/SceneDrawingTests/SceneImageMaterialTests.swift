@@ -39,14 +39,14 @@ final class SceneImageMaterialTests: XCTestCase {
 
     private func scene(_ shader: String, maps: [Any], flags: Object, parameters: Object,
                        lights: [Object] = [], reflections: Bool = true, effects: [Object] = [],
-                       ambient: String = "0 0 0") throws -> SceneComposition {
+                       ambient: String = "0 0 0", layerAlpha: Double = 1) throws -> SceneComposition {
         let material = directory.appendingPathComponent("surface.json")
         let pass: Object = ["shader": shader, "textures": maps, "combos": flags,
                             "blending": "translucent", "constantshadervalues": parameters]
         try JSONSerialization.data(withJSONObject: ["passes": [pass]]).write(to: material)
         let general: Object = ["orthogonalprojection": ["width": 24, "height": 24],
                                "ambientcolor": ambient, "clearcolor": "0 1 0"]
-        let layer: Object = ["image": "surface.json", "size": "24 24", "effects": effects]
+        let layer: Object = ["image": "surface.json", "size": "24 24", "effects": effects, "alpha": layerAlpha]
         let scene: Object = ["objects": [layer] + lights, "general": general]
         let url = directory.appendingPathComponent("scene.json")
         try JSONSerialization.data(withJSONObject: scene).write(to: url)
@@ -114,6 +114,28 @@ final class SceneImageMaterialTests: XCTestCase {
         XCTAssertEqual(try color(["red.png"]), [0, 0, 0, 255])
     }
 
+    func testLitShineSeesCombinedMaterialAndLayerOpacityOnce() throws {
+        try requireMeshOutput()
+        func sample(_ threshold: Double?, visible: Bool = true) throws -> [UInt8] {
+            var effects: [Object] = []
+            if let threshold {
+                let gate: Object = ["constantshadervalues": ["raythreshold": threshold, "noiseamount": 0]]
+                let cast: Object = ["constantshadervalues": ["rayintensity": 1, "raylength": 0]]
+                effects = [["file": "effects/shine/effect.json", "visible": visible,
+                            "passes": [gate, cast, [:], [:], [:]]]]
+            }
+            return try pixel(scene("genericimage4", maps: ["white.png", NSNull(), "black.png"],
+                                   flags: ["LIGHTING": 1], parameters: ["alpha": 0.5],
+                                   effects: effects, layerAlpha: 0.5))
+        }
+        // Both half-opacity controls must precede the threshold. A closed
+        // gate leaves the quarter-opacity artwork unchanged.
+        let plain = try sample(nil)
+        XCTAssertEqual(try sample(0.35), plain)
+        XCTAssertEqual(try sample(0, visible: false), plain)
+        XCTAssertGreaterThan(try sample(0.1)[0], plain[0])
+    }
+
     func testPackedEmissionCompetesWithDirectLightAndPreservesAmbient() throws {
         try requireMeshOutput()
         func sample(_ emission: Double, lit: Bool, ambient: String = "0.15 0.15 0.15") throws -> Int {
@@ -152,6 +174,28 @@ final class SceneImageMaterialTests: XCTestCase {
         XCTAssertEqual(try sample(0, x: 12), [255, 255, 255, 255])
         XCTAssertEqual(try sample(1, x: 12), [255, 255, 0, 255])
         XCTAssertEqual(try sample(1, x: 11), [0, 0, 0, 0])
+    }
+
+    func testImageOpacityOnlyFadesItsOwnPaintWhileGroupOpacityAndVisibilityPropagate() throws {
+        func load(visible: Bool) throws -> SceneComposition {
+            let layers: [Object] = [
+                ["image": "black.png"],
+                ["id": 1, "empty": true, "origin": "12 12 0", "alpha": 0.5],
+                ["id": 2, "parent": 1, "image": "blue.png", "size": "4 4",
+                 "alpha": 0.25, "visible": visible],
+                ["id": 3, "parent": 2, "image": "red.png", "size": "4 4",
+                 "alpha": 0.5, "origin": "6 0 0"],
+                ["parent": 3, "image": "white.png", "size": "4 4", "origin": "0 6 0"]
+            ]
+            let url = directory.appendingPathComponent("scene.json")
+            try JSONSerialization.data(withJSONObject: ["objects": layers]).write(to: url)
+            return try SceneComposition(archive: SceneArchive(manifestURL: url))
+        }
+        let scene = try load(visible: true)
+        XCTAssertEqual(Int(try pixel(scene, x: 12, y: 12)[2]), 32, accuracy: 1)
+        XCTAssertEqual(Int(try pixel(scene, x: 18, y: 12)[0]), 64, accuracy: 1)
+        XCTAssertEqual(Int(try pixel(scene, x: 18, y: 18)[0]), 128, accuracy: 1)
+        XCTAssertEqual(try pixel(load(visible: false), x: 18, y: 18)[0], 0)
     }
 
     func testInvisiblePaintOnSolidPivotKeepsChildTransformAndAncestorVisibility() throws {
@@ -464,6 +508,54 @@ final class SceneImageMaterialTests: XCTestCase {
         let pass: Object = ["constantshadervalues": values, "combos": combos, "textures": textures]
         let effect: Object = ["file": "effects/\(name)/effect.json", "passes": [pass]]
         return try scene("genericimage", maps: ["split.png"], flags: [:], parameters: [:], effects: [effect])
+    }
+
+    func testAdjustableCompositionCapturesAndClipsBeforeScrolling() throws {
+        let folder = directory.appendingPathComponent("models/util")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let pass: Object = ["shader": "composelayer", "textures": ["_rt_FullFrameBuffer"]]
+        try JSONSerialization.data(withJSONObject: ["passes": [pass]])
+            .write(to: folder.appendingPathComponent("composelayer.json"))
+        let scroll: Object = ["file": "effects/scroll/effect.json",
+                              "passes": [["constantshadervalues": ["speedx": 0.5, "speedy": 0]]]]
+        let group: Object = ["id": 2, "image": "models/util/composelayer.json",
+                             "size": "16 12", "origin": "12 12", "effects": [scroll]]
+        let base: Object = ["image": "split.png", "size": "24 24"]
+        let stripe: Object = ["parent": 2, "image": "white.png", "size": "4 24", "origin": "-6 0"]
+        let scene: Object = ["general": ["orthogonalprojection": ["width": 24, "height": 24]],
+                             "objects": [base, group, stripe]]
+        let url = directory.appendingPathComponent("scene.json")
+        try JSONSerialization.data(withJSONObject: scene).write(to: url)
+        let graph = try SceneComposition(archive: SceneArchive(manifestURL: url))
+        XCTAssertEqual(try pixel(graph, x: 5), [255, 255, 255, 255])
+        XCTAssertEqual(try pixel(graph, at: 1, x: 5), [255, 0, 0, 255])
+        XCTAssertEqual(try pixel(graph, at: 1, x: 10), [0, 0, 255, 255])
+        XCTAssertEqual(try pixel(graph, at: 1, x: 18), [255, 255, 255, 255])
+        XCTAssertEqual(try pixel(graph, at: 1, x: 5, y: 3), [255, 0, 0, 255])
+        XCTAssertEqual(try pixel(graph, at: 1, x: 22), [0, 0, 255, 255])
+    }
+
+    func testOffscreenCompositionRetainsItsFullScrollPeriod() throws {
+        let folder = directory.appendingPathComponent("models/util")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let pass: Object = ["shader": "composelayer", "textures": ["_rt_FullFrameBuffer"]]
+        try JSONSerialization.data(withJSONObject: ["passes": [pass]])
+            .write(to: folder.appendingPathComponent("composelayer.json"))
+        let scroll: Object = ["file": "effects/scroll/effect.json",
+                              "passes": [["constantshadervalues": ["speedx": 0.5, "speedy": 0]]]]
+        // The quad spans x = 4...36. A quarter turn must shift 8 pixels,
+        // even though only twenty of its 32 columns are on screen.
+        let group: Object = ["image": "models/util/composelayer.json",
+                             "size": "32 12", "origin": "20 12", "effects": [scroll]]
+        let base: Object = ["image": "split.png", "size": "24 24", "origin": "19 12"]
+        let scene: Object = ["general": ["orthogonalprojection": ["width": 24, "height": 24]],
+                             "objects": [base, group]]
+        let url = directory.appendingPathComponent("scene.json")
+        try JSONSerialization.data(withJSONObject: scene).write(to: url)
+        let graph = try SceneComposition(archive: SceneArchive(manifestURL: url))
+        XCTAssertEqual(try pixel(graph, x: 12), [255, 0, 0, 255])
+        XCTAssertEqual(try pixel(graph, at: 1, x: 12), [0, 0, 255, 255])
+        XCTAssertEqual(try pixel(graph, at: 1, x: 9), [255, 0, 0, 255])
     }
 
     func testCompositionScrollMovesDescendantsAndWrapsWithinTheParent() throws {

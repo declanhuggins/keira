@@ -29,6 +29,21 @@ final class SceneLayerSamplingTests: XCTestCase {
         return result
     }
 
+    func testShineDetailPreservesTheNativeGridOnlyWithinTheSharedBudget() {
+        let sampling = SceneLayerSampling()
+        let source = CGRect(x: 0, y: 0, width: 1024, height: 768)
+        let target = CGRect(x: 0, y: 0, width: 256, height: 192)
+        let before = sampling.available
+        XCTAssertTrue(sampling.reserveShineDetail(source, target: target, stages: 2))
+        XCTAssertEqual(before - sampling.available, (1024 * 768 - 256 * 192) * 4)
+        let remaining = sampling.available
+        XCTAssertFalse(sampling.reserveShineDetail(source, target: target, stages: 2))
+        XCTAssertFalse(sampling.reserveShineDetail(.infinite, target: target, stages: 1))
+        XCTAssertFalse(sampling.reserveShineDetail(source, target: target, stages: Int.max))
+        XCTAssertFalse(sampling.reserveShineDetail(source, target: source, stages: 1))
+        XCTAssertEqual(sampling.available, remaining)
+    }
+
     func testFractionalLODUsesAdjacentLevelsAndKeepsCropInOutputSpace() {
         let sampling = SceneLayerSampling()
         let before = sampling.available

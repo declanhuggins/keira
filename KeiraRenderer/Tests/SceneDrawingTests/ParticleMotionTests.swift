@@ -29,13 +29,14 @@ final class ParticleMotionTests: XCTestCase {
         initializers: [Object] = [], operators: [Object] = [], emitter: Object? = nil,
         material: String = "red.png", maxCount: Int = 1000, overrides: Object = [:],
         wind: Object = [:], scale: String = "1 1 1", flags: Int = 0, exported: Bool = false,
-        warmup: Double = 0
+        warmup: Double = 0, animationMode: String? = nil
     ) throws -> SceneComposition {
-        let system: Object = [
+        var system: Object = [
             "material": material, "emitter": [emitter ?? single], "maxcount": maxCount,
             "initializer": [["name": "lifetimerandom", "min": 4] as Object] + initializers,
             "operator": operators, "flags": flags, "starttime": warmup
         ]
+        system["animationmode"] = animationMode
         var project: Object = [
             "general": wind.merging(["orthogonalprojection": ["width": 100, "height": 80]]) { $1 },
             "objects": [["image": "blue.png", "size": "100 80"] as Object,
@@ -303,6 +304,24 @@ final class ParticleMotionTests: XCTestCase {
             XCTAssertEqual(red(pixels, 57, 33), 255)
             XCTAssertEqual(red(pixels, 57, 47), 0)
             XCTAssertEqual(red(pixels, 60, 40), 0)
+        }
+    }
+
+    func testSheetPlaybackKeepsTheDefaultRandomTurnAndRespectsExplicitZero() throws {
+        func sprite(_ mode: String?, bounds: Object) throws -> [UInt8] {
+            let rotation: Object = ["name": "rotationrandom"]
+            let system = try scene(
+                initializers: [["name": "sizerandom", "min": 24], rotation.merging(bounds) { $1 }],
+                material: "bar.png", exported: true, animationMode: mode
+            )
+            return try render(system, at: 0)
+        }
+        let turn = try sprite(nil, bounds: ["max": "0 0 \(2 * Double.pi)"])
+        let still = try sprite(nil, bounds: ["max": 0])
+        XCTAssertNotEqual(turn, still)
+        for mode in ["sequence", "randomframe"] {
+            XCTAssertEqual(try sprite(mode, bounds: [:]), turn)
+            XCTAssertEqual(try sprite(mode, bounds: ["max": 0]), still)
         }
     }
 

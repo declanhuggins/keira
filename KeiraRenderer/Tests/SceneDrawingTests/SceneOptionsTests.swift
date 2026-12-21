@@ -221,7 +221,7 @@ final class SceneOptionsTests: XCTestCase {
     }
 
     func testMediaCallbacksKeepIndependentUpdatesAndRejectUnknownTargets() throws {
-        let media = "export function mediaThumbnailChanged(event) { shared.tint = event.primaryColor; }"
+        let media = "export function mediaThumbnailChanged(event) { shared.tint = event.unsupportedColor; }"
         let reader = "export function update() { return new Vec3(shared.tint.x, 0, 0); }"
         let layer: Object = ["color": ["value": "0 1 0", "script": reader],
                              "text": ["value": "Artist", "script": "export function mediaPropertiesChanged(event) {}"],
@@ -258,7 +258,7 @@ final class SceneOptionsTests: XCTestCase {
 
     func testMissingMixerLaneWithLiveFactorOnlyUsesSavedValueForUnconditionalReads() throws {
         let writer: Object = ["visible": ["value": true, "script":
-            "export function mediaThumbnailChanged(event) { shared.theme = event.primaryColor; }"]]
+            "export function mediaThumbnailChanged(event) { shared.theme = event.unsupportedColor; }"]]
         let factor: Object = ["alpha": ["value": 1, "script":
             "export function init(v) { shared.factor = 0.5; return v; }"]]
         let mixer = """

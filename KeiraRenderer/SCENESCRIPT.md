@@ -72,7 +72,7 @@ and sound requests commit together at the end of a successful tick.
 - A caller can supply a bounded `SceneMediaState` to `SceneComposition`
   for [media events](https://docs.wallpaperengine.io/en/scene/scenescript/reference/event/media.html).
   Panels start with media status disabled. The bundled desktop provider
-  receives track labels, playback state and timing only when SceneScript
+  receives track labels, cover colors, playback state and timing only when SceneScript
   and **Share media metadata with Scene wallpapers** are enabled. The host
   stops delivery during pause and screen lock. Panels discard cached
   playlists when playback stops or sharing ends. Scripts cannot control
@@ -273,6 +273,19 @@ fail the frame before publishing any of that frame’s script values.
   The evaluator clears labels when metadata is removed. The same desktop
   opt-in applies. The host reads the player and sends validated data without
   granting scripts access to media controls.
+- Ordinary bindings can use `mediaThumbnailChanged` for track transitions
+  and palette changes. `hasThumbnail` indicates an available palette from
+  embedded artwork. Scripts can read `primaryColor`, `secondaryColor`,
+  `tertiaryColor`, `textColor` and `highContrastColor` as normalized RGB
+  vectors. A missing palette supplies zero vectors. No album image or
+  playback controls cross the pipe.
+- `thisObject.getAnimation()` controls the current property's authored
+  timeline. `play()` starts it from the beginning or resumes a pause.
+  `pause()` holds the sample and `stop()` returns to the first key.
+  Track clocks use scene time, including for `startpaused` timelines.
+  A media callback may trigger its own timeline and reset the opacity
+  of an animated sibling property on the same layer. Playback visibility
+  takes effect before these callbacks. Rewinding resets local clocks.
 
 ## Resource limits
 

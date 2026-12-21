@@ -25,6 +25,7 @@ struct WorkshopFilter {
     let ripple: WorkshopRipple?
     let noise: CIImage?
     let tintRamp: CIImage?
+    var usesProjectedNoise: Bool { kind == .proceduralnoise && flags["PERSPSWITCH"] == 1 }
     var independentOfCanvas: Bool {
         ![.refraction, .backgroundblend, .clippingmask].contains(kind) && referenceID == nil
     }
@@ -145,6 +146,7 @@ struct WorkshopFilter {
             tracks[key] = try bindings.track(values, key, .zero, count: width)
         }
         self.tracks = tracks
+        if usesProjectedNoise { _ = try resources.surfaceRenderer() }
     }
 
     func apply(to input: CIImage, time: Double, pointer: CGPoint, pointerActive: Bool = true,
@@ -179,7 +181,13 @@ struct WorkshopFilter {
         case .backgroundblend, .clippingmask: result = try composite(input, frame: frame, canvas: canvas)
         case .roundedmask, .framebuilder: result = try shape(input, frame)
         case .audioresponsiveoscilloscope, .audioline: result = try trace(input, frame, spectrum: spectrum)
-        case .proceduralnoise: result = try turbulence(input, frame, reference: referenceID.flatMap { previousLayers[$0] })
+        case .proceduralnoise:
+            let reference = referenceID.flatMap { previousLayers[$0] }
+            if usesProjectedNoise, let renderer, box.origin == .zero, box == box.integral, let noise {
+                result = try renderer.projectedNoise(input, frame: frame, flags: flags, noise: noise, reference: reference)
+            } else {
+                result = try turbulence(input, frame, reference: reference)
+            }
         case .scaledpixels:
             let scale = 1 / frame.scalar("resolutionscale", 1).clamped(to: 1.0 / 128...1)
             result = input.clampedToExtent().applyingFilter("CIPixellate", parameters: [

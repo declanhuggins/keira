@@ -65,13 +65,30 @@ struct PreviewPointer {
 }
 
 struct MuteUpdate: Decodable { let muted: Bool }
-struct SpectrumUpdate: Decodable { let bins: Data }
+struct SpectrumUpdate: Decodable {
+    let bins: Data
+    let peaks: Data?
+
+    var levels: [Float]? {
+        guard bins.count == 128 else { return nil }
+        guard let peaks else { return bins.map { Float($0) / 255 } }
+        guard peaks.count == bins.count else { return nil }
+        var result = [Float]()
+        result.reserveCapacity(128)
+        for (level, peak) in zip(bins, peaks) {
+            guard peak == 0 || level == 255 else { return nil }
+            result.append(Float(level) / 255 + Float(peak) / 51)
+        }
+        return result
+    }
+}
 
 struct MediaUpdate: Decodable {
     private struct Track: Decodable {
         let state: Int
         let title, artist, albumTitle, albumArtist: String
         let duration, position: Double
+        let colors: [UInt32]?
     }
     private let track: Track?
 
@@ -88,7 +105,7 @@ struct MediaUpdate: Decodable {
         else { throw ProviderError.configuration("media") }
         return try SceneMediaState(playback: playback, title: track.title, artist: track.artist,
                                    albumTitle: track.albumTitle, albumArtist: track.albumArtist,
-                                   duration: track.duration, position: track.position)
+                                   duration: track.duration, position: track.position, colors: track.colors)
     }
 }
 

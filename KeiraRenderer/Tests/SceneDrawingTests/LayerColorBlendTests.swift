@@ -73,6 +73,11 @@ extension LayerColorBlendTests {
         for key in ["framebuffer memory", "effect textures"] {
             let error = SceneDrawingError.budget(key)
             XCTAssertEqual(SceneComposition.smallerSurface(hd, after: error), next)
+            let display = CGSize(width: 3600, height: 2338)
+            let coarse = try XCTUnwrap(SceneComposition.smallerSurface(display, after: error))
+            let finer = try XCTUnwrap(SceneComposition.smallerSurface(coarse, after: error))
+            XCTAssertEqual(finer.width, 1800)
+            XCTAssertEqual(finer.height, 1168)
             XCTAssertNil(SceneComposition.smallerSurface(CGSize(width: 960, height: 540), after: error))
             var size = CGSize(width: 8192, height: 4096)
             for _ in 0..<7 {

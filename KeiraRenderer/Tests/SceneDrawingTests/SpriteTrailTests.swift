@@ -124,6 +124,51 @@ final class SpriteTrailTests: XCTestCase {
         XCTAssertEqual(try render(left, time: 0.1, pointer: end), try render(right, time: 0.1, pointer: end))
     }
 
+    func testPointerRepulsionSurvivesCursorHistoryEvictionWithoutRewritingFlight() throws {
+        let bounds = CGRect(x: 0, y: 0, width: 600, height: 160)
+        let transform = CGAffineTransform(translationX: 300, y: 80)
+        func trajectory(stride step: Int) throws -> [Double] {
+            let system = try fixture(renderer: ["name": "sprite"], drag: 0.5, attraction: -200)
+            return try stride(from: 0, through: 330, by: step).map { tick in
+                let cursor = CGPoint(x: (40...56).contains(tick) ? 320 : 550, y: 80)
+                var canvas = CIImage(color: .black).cropped(to: bounds)
+                let batch = SpriteBatch(bounds)
+                _ = try system.draw(system.material.texture.first, time: Double(tick) / 120,
+                                    transform: transform, blend: .normal, canvas: &canvas,
+                                    pointer: cursor, batch: batch)
+                return Double(try XCTUnwrap(batch.instances.first).placement.x)
+            }
+        }
+        // The cursor entered briefly, then left. The same birth is still
+        // moving away when those observations leave the 256-sample window.
+        let high = try trajectory(stride: 1)
+        let low = try trajectory(stride: 2)
+        XCTAssertLessThan(high[330], high[0] - 10)
+        XCTAssertLessThan(high[330], high[300])
+        XCTAssertLessThan(zip(high, high.dropFirst()).map { abs($0 - $1) }.max() ?? 1, 0.5)
+        XCTAssertEqual(low[165], high[330], accuracy: 1)
+    }
+
+    func testForceHistoryRejectsReusedSlotsAndSeeks() throws {
+        let history = ParticleForceHistory()
+        let bounds = CGRect(x: 0, y: 0, width: 100, height: 80)
+        let sample = ParticleForceHistory.Motion(birth: 0, age: 1, point: .zero, velocity: .zero)
+        try history.begin(.zero, at: 1, lifetime: 2, bounds: bounds)
+        history.remember(sample, for: 0)
+        try history.begin(.zero, at: 1.1, lifetime: 2, bounds: bounds)
+        XCTAssertNotNil(history.motion(for: 0, birth: 0))
+        XCTAssertNil(history.motion(for: 0, birth: 1))
+        history.remember(sample, for: 0)
+        try history.begin(.zero, at: 1, lifetime: 2, bounds: bounds)
+        XCTAssertNil(history.motion(for: 0, birth: 0))
+        history.remember(sample, for: 0)
+        try history.begin(.zero, at: 1.5, lifetime: 2, bounds: bounds)
+        XCTAssertNil(history.motion(for: 0, birth: 0))
+        history.remember(sample, for: 0)
+        try history.begin(.zero, at: 1.5, lifetime: 2, bounds: bounds.insetBy(dx: 5, dy: 5))
+        XCTAssertNil(history.motion(for: 0, birth: 0))
+    }
+
     func testTurbulenceTangentMatchesMotionWithoutChangingSpawnRandomness() throws {
         let field = try ParticleTurbulence(["speedmin": 4, "speedmax": 20, "phasemax": 2,
                                             "noisespeed": 1.4, "noisescale": 0.15], bindings: Bindings([:]))

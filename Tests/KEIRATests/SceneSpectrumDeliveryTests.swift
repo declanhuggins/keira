@@ -58,6 +58,12 @@ final class SceneSpectrumDeliveryTests: XCTestCase {
         XCTAssertEqual(bins.prefix(3), Data([0, 0, 0]))
         XCTAssertEqual(bins[63], 128)
         XCTAssertEqual(bins[64], 255)
+        let peaks = try XCTUnwrap(Data(base64Encoded: json["peaks"] ?? ""))
+        XCTAssertEqual(peaks.count, 128)
+        XCTAssertEqual(peaks[64], 51)
+        XCTAssertEqual(peaks.filter { $0 != 0 }.count, 1)
+        let quiet = try XCTUnwrap(SceneSpectrumDelivery.packet(Array(repeating: 0.5, count: 128)))
+        XCTAssertNil((try JSONSerialization.jsonObject(with: quiet) as? [String: String])?["peaks"])
         XCTAssertFalse(SceneSpectrumDelivery.send(Data(count: 513), to: handle.fileDescriptor))
     }
 }

@@ -30,13 +30,30 @@ final class SceneLayerSampling {
         let fine = caustics ? min(requested, shared) : requested
         let w = ceil(source.width * fine), h = ceil(source.height * fine)
         let base = ceil(source.width * scale) * ceil(source.height * scale)
+        guard reserveDetail(area: w * h, base: base, stages: stages) else { return nil }
+        return CGRect(x: 0, y: 0, width: w, height: h)
+    }
+
+    /// Threshold before minification so narrow bright marks survive the
+    /// half-size extraction. Count four half-size passes as an extra stage.
+    func reserveShineDetail(_ source: CGRect, target: CGRect, stages: Int) -> Bool {
+        guard source.origin == .zero, source == source.integral,
+              (2...2048).contains(source.width), (2...2048).contains(source.height),
+              target.origin == .zero, target == target.integral,
+              (1...source.width).contains(target.width), (1...source.height).contains(target.height),
+              (1...32).contains(stages) else { return false }
+        return reserveDetail(area: source.width * source.height, base: target.width * target.height,
+                             stages: stages + 1)
+    }
+
+    private func reserveDetail(area: CGFloat, base: CGFloat, stages: Int) -> Bool {
         // Include the first upload. Large surfaces and additional layers
         // automatically fall back to ordinary fitted sampling.
-        let extra = (w * h - base) * CGFloat(stages + 1)
-        guard w * h <= 1_048_576, extra > 0, extra <= CGFloat(min(available, detailPixels)) else { return nil }
+        let extra = (area - base) * CGFloat(stages + 1)
+        guard area <= 1_048_576, extra > 0, extra <= CGFloat(min(available, detailPixels)) else { return false }
         detailPixels -= Int(extra)
         available -= Int(extra)
-        return CGRect(x: 0, y: 0, width: w, height: h)
+        return true
     }
 
     /// A surface warp may read the original art instead of creating a mip

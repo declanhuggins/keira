@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import ImageIO
 import XCTest
 @testable import KEIRA
 
@@ -100,5 +101,40 @@ final class SceneMediaDeliveryTests: XCTestCase {
         await Task.yield()
         try pipe.fileHandleForWriting.close()
         XCTAssertEqual(try pipe.fileHandleForReading.readToEnd(), SceneMediaDelivery.clear)
+    }
+
+    func testOnlyColorSummaryIsSentAndStopDiscardsIt() throws {
+        func redImage(width: Int) throws -> Data {
+            let data = NSMutableData()
+            let image = try XCTUnwrap(CGContext(data: nil, width: width, height: 3,
+                                               bitsPerComponent: 8, bytesPerRow: width * 4,
+                                               space: CGColorSpaceCreateDeviceRGB(),
+                                               bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            image.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
+            image.fill(CGRect(x: 0, y: 0, width: width, height: 3))
+            let writer = try XCTUnwrap(CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil))
+            CGImageDestinationAddImage(writer, try XCTUnwrap(image.makeImage()), nil)
+            XCTAssertTrue(CGImageDestinationFinalize(writer))
+            return data as Data
+        }
+        XCTAssertNil(SceneMediaDelivery.palette(try redImage(width: 8193)))
+        let data = try redImage(width: 3)
+        let colors = try XCTUnwrap(SceneMediaDelivery.palette(data))
+        XCTAssertEqual(colors.count, 5)
+        XCTAssertEqual(colors.first, 0xf00000)
+        XCTAssertNil(SceneMediaDelivery.palette(Data([1, 2, 3])))
+        XCTAssertNil(SceneMediaDelivery.palette(Data(count: 4_194_305)))
+        for state: WebMediaIntegrationSnapshot.PlaybackState in [.playing, .paused, .stopped] {
+            var sample = WebMediaIntegrationSnapshot()
+            sample.title = String(repeating: "x", count: 600)
+            sample.playbackState = state
+            sample.sceneArtworkData = data
+            let bytes = SceneMediaDelivery.packet(sample, palette: colors)
+            XCTAssertLessThanOrEqual(bytes.count, 512)
+            let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+            let track = try XCTUnwrap(payload["track"] as? [String: Any])
+            XCTAssertEqual(track["colors"] as? [UInt32], state == .stopped ? nil : colors)
+            XCTAssertNil(track["sceneArtworkData"])
+        }
     }
 }

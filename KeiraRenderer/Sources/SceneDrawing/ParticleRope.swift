@@ -14,6 +14,7 @@ final class ParticleCursorPath {
     init() { offset = .zero }
 
     var earliestPosition: Vector? { samples.first?.position }
+    var hasPreviousSample: Bool { samples.count > 1 }
 
     init(_ system: Object, bindings: Bindings) throws {
         let emitters = try system.objects("emitter", limit: 16)
