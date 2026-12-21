@@ -179,6 +179,62 @@ final class WallpaperStartupRestoreTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testUnchangedScreenNotificationsAndRapidReturnKeepTheActiveWindow() async throws {
+        guard let screen = NSScreen.screens.first else { throw XCTSkip("Requires a display") }
+        try await withTemporaryDirectory { root in
+            let suite = "Keira.Browse.\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let settings = UserSettings(defaults: defaults)
+            settings.syncSystemWallpaper = false
+            settings.syncScreenSaver = false
+            settings.displayMode = .primaryDisplay
+            settings.appliesWallpaperOnSelection = true
+            settings.enablesExperimentalSceneRuntime = true
+            let url = root.appendingPathComponent("fixture.png")
+            try XCTUnwrap(Data(base64Encoded:
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+            )).write(to: url)
+            let image = WallpaperProject(id: "image", directoryURL: root, title: "Image", kind: .image,
+                                         entryURL: url, contentRating: .everyone)
+            try writeUTF8("{}", to: root.appendingPathComponent("project.json"))
+            try writeUTF8("PKGV0001", to: root.appendingPathComponent("scene.pkg"))
+            let scene = WallpaperProject(id: "scene", directoryURL: root, title: "Scene", kind: .scene,
+                                         contentRating: .everyone)
+            var windows: [NSWindow] = []
+            let store = makeStore(root: root, settings: settings, defaults: defaults,
+                                  presentWindow: { windows.append($0) },
+                                  macOSWallpaperDiscoverer: { [image] },
+                                  startupProjectLoader: { _ in throw CocoaError(.fileNoSuchFile) })
+            defer { store.clearWallpaper() }
+            await store.refreshAndWait()
+            store.selectFromPlaylist(project: image)
+            let window = try XCTUnwrap(windows.first)
+            XCTAssertEqual(window.animationBehavior, .none)
+            XCTAssertEqual(window.frame, screen.frame)
+            XCTAssertEqual(window.contentView?.frame.size, screen.frame.size)
+            for _ in 0..<3 {
+                NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
+                store.selectFromPlaylist(project: scene)
+                XCTAssertEqual(store.applyingSceneProjectID, scene.id)
+                store.selectFromPlaylist(project: image)
+                XCTAssertNil(store.applyingSceneProjectID)
+                XCTAssertEqual(store.applyLifecycle, .active(projectID: image.id))
+            }
+            store.selectFromPlaylist(project: scene)
+            XCTAssertEqual(store.applyingSceneProjectID, scene.id)
+            settings.enablesExperimentalSceneRuntime = false
+            store.sceneRuntimeEnabledDidChange()
+            XCTAssertNil(store.applyingSceneProjectID)
+            XCTAssertEqual(store.applyLifecycle, .active(projectID: image.id))
+            await store.refreshAndWait()
+            XCTAssertEqual(store.appliedProjectID, image.id)
+            XCTAssertEqual(windows.count, 1)
+            XCTAssertFalse(window.isVisible)
+        }
+    }
+
     // Exercise real window creation and layout, without ever ordering the
     // fixture above the user's desktop or starting their library at launch.
     @MainActor

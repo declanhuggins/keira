@@ -237,7 +237,9 @@ final class WallpaperStore {
     private(set) var playlistsAreEditable = true
     private(set) var isRefreshing = false
     private(set) var isUnpacking = false
-    private(set) var applyingSceneProjectID: String?
+    private var pendingScene: SceneApplyHandoff.Request?
+    @ObservationIgnored private var canWithdrawSceneSelection = false
+    var applyingSceneProjectID: String? { pendingScene?.project.id }
     private(set) var isCompanionSyncing = false
     private(set) var companionSyncProgress: CompanionSyncProgress?
     private(set) var companionSyncMessage: String?
@@ -1381,12 +1383,26 @@ final class WallpaperStore {
         workshopAcquisition.cancelInstantApply()
         guard !isAppliedOrLoading(project), isContentVisible(project), project.canApply else { return }
         if !isApplyingPlaylistSelection { deactivatePlaylistForManualApply() }
+        // Nothing has touched the current renderer yet. Returning to it
+        // during preflight should leave its playback clock and window alone.
+        if project.id == appliedProjectID, pendingScene != nil, canWithdrawSceneSelection {
+            sceneApplyGeneration = UUID()
+            sceneHandoff.cancel()
+            pendingScene = nil
+            applyLifecycle = .active(projectID: project.id)
+            notice = nil
+            startPreparationWorker()
+            return
+        }
         applyValidatedProject(project, remember: true)
     }
 
     private func isAppliedOrLoading(_ project: WallpaperProject) -> Bool {
-        appliedProjectID == project.id || applyingSceneProjectID == project.id
-            || (applyLifecycle.isLoading && applyLifecycle.projectID == project.id)
+        // The outgoing wallpaper stays active until the replacement is ready.
+        // Only the latest target can suppress a selection during that interval.
+        if let applyingSceneProjectID { return applyingSceneProjectID == project.id }
+        if applyLifecycle.isLoading { return applyLifecycle.projectID == project.id }
+        return appliedProjectID == project.id
     }
 
     func applyFromLibraryDoubleClick(_ project: WallpaperProject) {
@@ -1483,9 +1499,20 @@ final class WallpaperStore {
 
     private func applyValidatedProject(_ project: WallpaperProject, remember: Bool) {
         workshopAcquisition.cancelInstantApply()
+        if remember {
+            // Neither the bootstrap parser nor a late full scan may restore an
+            // earlier selection once the user has chosen a wallpaper.
+            startupRestoreTask?.cancel()
+            hasAttemptedRestore = true
+            needsStartupSelectionReconciliation = false
+        }
         if project.id != appliedProjectID { policyMonitor.setForcePlay(false) }
         if project.kind == .scene {
             cancelAppleMediaApply()
+            if remember, let issued = sceneHandoff.reselectIssued(project, remember: remember) {
+                beginSceneRequest(issued)
+                return
+            }
             startSceneApply(project: project, remember: remember)
             return
         }
@@ -1563,7 +1590,7 @@ final class WallpaperStore {
         sceneHandoff.cancel()
         scenePropertyUpdateTask?.cancel()
         invalidateSystemIntegrationUpdate()
-        applyingSceneProjectID = nil
+        pendingScene = nil
         applyLifecycle = .loading(projectID: project.id)
         do {
             try desktopController.apply(
@@ -1609,7 +1636,7 @@ final class WallpaperStore {
         sceneHandoff.cancel()
         scenePropertyUpdateTask?.cancel()
         invalidateSystemIntegrationUpdate()
-        applyingSceneProjectID = nil
+        pendingScene = nil
         applyLifecycle = .loading(projectID: project.id)
         let generation = appleMediaApplyGeneration
         let cache = appleAerialMediaCache
@@ -1639,7 +1666,7 @@ final class WallpaperStore {
         sceneHandoff.cancel()
         scenePropertyUpdateTask?.cancel()
         invalidateSystemIntegrationUpdate()
-        applyingSceneProjectID = nil
+        pendingScene = nil
         applyLifecycle = .loading(projectID: project.id)
         notice = UserNotice(
             message: "Downloading the full-resolution macOS Picture…",
@@ -1715,7 +1742,7 @@ final class WallpaperStore {
         nativeActivationRefreshTask?.cancel()
         nativeSetupRepairTask?.cancel()
         nativeWallpaperActivationPendingProjectID = nil
-        applyingSceneProjectID = nil
+        pendingScene = nil
         desktopController.stopAndRelease()
         sceneRuntime.stopAndRelease()
         try? screenSaverHandoff.clear()
@@ -1848,6 +1875,11 @@ final class WallpaperStore {
         // a real provider rebuild rather than an in-place Scene switch that
         // would keep stale window geometry.
         sceneRuntime.displayTopologyDidChange()
+        if let pendingScene {
+            restartPendingScene(pendingScene)
+            return
+        }
+        guard appleMediaApplyTask == nil else { return }
 
         guard let activeProject = projects.first(where: { $0.id == appliedProjectID }) else {
             // Per-display assignments can own Scene providers even without a
@@ -1881,7 +1913,12 @@ final class WallpaperStore {
 
     private func reapplyActiveWallpaper(when settingApplies: (WallpaperKind) -> Bool) {
         policyMonitor.updatePreferences(settings.playbackPreferences)
-        guard let project = projects.first(where: { $0.id == appliedProjectID }),
+        if let pendingScene {
+            if settingApplies(.scene) { restartPendingScene(pendingScene) }
+            return
+        }
+        guard appleMediaApplyTask == nil,
+              let project = projects.first(where: { $0.id == appliedProjectID }),
               settingApplies(project.kind) else { return }
         apply(project: project, remember: false)
     }
@@ -1982,15 +2019,22 @@ final class WallpaperStore {
 
     func sceneRuntimeEnabledDidChange() {
         sceneMediaSettingDidChange()
-        if !settings.enablesExperimentalSceneRuntime {
-            preparation.invalidate()
-            preparationWorker?.cancel()
+        guard !settings.enablesExperimentalSceneRuntime else { return }
+        preparation.invalidate()
+        preparationWorker?.cancel()
+        scenePropertyUpdateTask?.cancel()
+        if pendingScene != nil {
+            // A queued Scene can still be waiting on an image or video desktop.
+            // Turning off Scene playback must leave that desktop in place.
+            sceneApplyGeneration = UUID()
+            sceneHandoff.cancel()
+            pendingScene = nil
+            applyLifecycle = appliedProjectID.map { .active(projectID: $0) } ?? .idle
         }
-        guard !settings.enablesExperimentalSceneRuntime,
-              projects.first(where: { $0.id == appliedProjectID })?.kind == .scene else { return }
+        sceneRuntime.stopAndRelease()
+        guard projects.first(where: { $0.id == appliedProjectID })?.kind == .scene else { return }
         invalidateSystemIntegrationUpdate()
         try? screenSaverHandoff.clear()
-        sceneRuntime.stopAndRelease()
         policyMonitor.stop()
         appliedProjectID = nil
         applyLifecycle = .idle
@@ -2205,6 +2249,7 @@ final class WallpaperStore {
             for attempt in 0..<50 {
                 guard let self,
                       self.nativeWallpaperActivationPendingProjectID == projectID,
+                      self.pendingScene == nil, self.appleMediaApplyTask == nil,
                       self.appliedProjectID == projectID else { return }
                 if NativeWallpaperExtensionPublisher.isReady {
                     self.nativeWallpaperActivationPendingProjectID = nil
@@ -2590,6 +2635,24 @@ final class WallpaperStore {
         }
     }
 
+    private func restartPendingScene(_ request: SceneApplyHandoff.Request) {
+        // A display or settings change invalidates the inputs of an issued
+        // command. A queued command will read the new inputs when it runs.
+        sceneHandoff.invalidateIssuedRequest()
+        canWithdrawSceneSelection = false
+        startSceneApply(project: request.project, remember: request.remember)
+    }
+
+    private func beginSceneRequest(_ request: SceneApplyHandoff.Request) {
+        scenePropertyUpdateTask?.cancel()
+        invalidateSystemIntegrationUpdate()
+        sceneApplyGeneration = request.generation
+        if pendingScene == nil { canWithdrawSceneSelection = true }
+        pendingScene = request
+        applyLifecycle = .loading(projectID: request.project.id)
+        notice = nil
+    }
+
     private func startSceneApply(project: WallpaperProject, remember: Bool) {
         guard settings.enablesExperimentalSceneRuntime else {
             let message = "Enable Scene wallpapers in Settings → Scene Wallpapers first."
@@ -2602,12 +2665,9 @@ final class WallpaperStore {
         }
 
         refreshPowerBeforePlayback()
-        invalidateSystemIntegrationUpdate()
-        let generation = UUID()
-        sceneApplyGeneration = generation
-        applyingSceneProjectID = project.id
-        applyLifecycle = .loading(projectID: project.id)
-        notice = nil
+        let request = SceneApplyHandoff.Request(project: project, remember: remember)
+        let generation = request.generation
+        beginSceneRequest(request)
 
         preparationWorker?.cancel()
         sceneHandoff.submit { [weak self] in
@@ -2628,7 +2688,9 @@ final class WallpaperStore {
                 case .allDisplays, .perDisplay:
                     ConnectedDisplayDescriptor.current.map(\.id)
                 }
-                try await self.sceneHandoff.withProvider {
+                guard self.settings.enablesExperimentalSceneRuntime else { throw CancellationError() }
+                self.canWithdrawSceneSelection = false
+                try await self.sceneHandoff.withProvider(request) {
                     try await self.sceneRuntime.apply(
                         project: project,
                         runtimePath: self.settings.sceneRuntimeApplicationPath,
@@ -2652,7 +2714,10 @@ final class WallpaperStore {
                     )
                 }
                 try Task.checkCancellation()
-                guard self.sceneApplyGeneration == generation else { return }
+                // A successful switch is already visible, even when another
+                // selection is queued. Keep its identity as the last working
+                // wallpaper in case that next selection fails.
+                guard self.pendingScene != nil else { return }
 
                 // The coordinator also serves one-off per-display overrides,
                 // so it cannot infer that this call represents the complete
@@ -2673,8 +2738,10 @@ final class WallpaperStore {
                     self.settings.lastAppliedDirectoryPath = project.directoryURL.path
                 }
                 self.startMonitoringPlayback()
+                // Only the latest selection owns the loading state and snapshots.
+                guard self.sceneApplyGeneration == generation else { return }
                 self.notice = nil
-                self.applyingSceneProjectID = nil
+                self.pendingScene = nil
                 self.applyLifecycle = .active(projectID: project.id)
                 still?.orderOut(nil)
                 self.startPreparationWorker()
@@ -2746,7 +2813,7 @@ final class WallpaperStore {
                 self.notice = UserNotice(message: error.localizedDescription, style: .error)
             }
             if self.sceneApplyGeneration == generation {
-                self.applyingSceneProjectID = nil
+                self.pendingScene = nil
             }
         }
     }
@@ -2757,7 +2824,8 @@ final class WallpaperStore {
             do {
                 try await Task.sleep(for: .milliseconds(300))
                 try Task.checkCancellation()
-                guard let self, self.appliedProjectID == project.id else { return }
+                guard let self, self.pendingScene == nil, self.appleMediaApplyTask == nil,
+                      self.appliedProjectID == project.id else { return }
                 self.startSceneApply(project: project, remember: false)
             } catch {
                 return
@@ -3360,7 +3428,7 @@ final class WallpaperStore {
     }
 
     private func restoreWallpaperIfNeeded() {
-        guard !hasAttemptedRestore else { return }
+        guard !hasAttemptedRestore, appliedProjectID == nil, applyLifecycle == .idle else { return }
         guard let project = rememberedProject() else { return }
         hasAttemptedRestore = true
         if settings.lastAppliedProjectID == nil {

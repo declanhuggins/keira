@@ -5,8 +5,15 @@ import Foundation
 /// waiting selection. Preflight and post-apply work remain cancellable.
 @MainActor
 final class SceneApplyHandoff {
+    struct Request {
+        let project: WallpaperProject
+        let remember: Bool
+        let generation = UUID()
+    }
+
     private var latest: Task<Void, Never>?
     private var rendering: Task<Void, Never>?
+    private var issued: Request?
     private var deadline: Task<Void, Never>?
 
     func submit(_ operation: @escaping @MainActor () async -> Void) {
@@ -25,15 +32,33 @@ final class SceneApplyHandoff {
         }
     }
 
-    func withProvider(_ apply: @MainActor () async throws -> Void) async throws {
+    /// B is already rendering, C is queued, and the user returns to B.
+    /// Restore B's ownership of the eventual result and withdraw C's timeout.
+    func reselectIssued(_ project: WallpaperProject, remember: Bool) -> Request? {
+        guard let issued, issued.project == project, issued.remember == remember,
+              let rendering, !rendering.isCancelled else { return nil }
+        if latest != rendering { latest?.cancel() }
+        latest = rendering
+        deadline?.cancel()
+        deadline = nil
+        return issued
+    }
+
+    func withProvider(_ request: Request, _ apply: @MainActor () async throws -> Void) async throws {
         try Task.checkCancellation()
         rendering = latest
+        issued = request
         defer {
+            issued = nil
             deadline?.cancel()
             deadline = nil
             rendering = nil
         }
         try await apply()
+    }
+
+    func invalidateIssuedRequest() {
+        issued = nil
     }
 
     func cancel() {

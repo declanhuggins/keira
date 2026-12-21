@@ -4,6 +4,25 @@ import XCTest
 @testable import Keira
 
 final class AnimatedProjectPreviewTests: XCTestCase {
+    func testFallbackRequestExpiresWhenTheSameProjectGetsArtworkOrChangesSource() throws {
+        let root = URL(fileURLWithPath: "/tmp/project", isDirectory: true)
+        func request(kind: WallpaperKind = .video, entry: String = "first.mov",
+                     preview: URL? = nil) -> ProjectPreviewFallbackRequestID? {
+            let project = WallpaperProject(
+                id: "same", directoryURL: root, title: "Same", kind: kind,
+                entryURL: root.appendingPathComponent(entry), previewURL: preview
+            )
+            return ProjectPreviewFallbackRequestID(project: project, contentRevision: 1)
+        }
+
+        let pending = try XCTUnwrap(request())
+        XCTAssertEqual(pending, request())
+        XCTAssertNil(request(preview: root.appendingPathComponent("preview.gif")))
+        XCTAssertNil(request(kind: .image, entry: "still.jpg"))
+        XCTAssertNotEqual(pending, request(entry: "second.mov"))
+        XCTAssertNotEqual(pending, request(kind: .web))
+    }
+
     func testGIFPreviewUsesAnimatedPresentationPathCaseInsensitively() {
         XCTAssertTrue(
             ProjectPreviewAnimationPolicy.supportsAnimation(
@@ -51,6 +70,43 @@ final class AnimatedProjectPreviewTests: XCTestCase {
         XCTAssertEqual(imageView.frame.origin.x, -64, accuracy: 0.5)
         XCTAssertEqual(imageView.frame.size.width, 256, accuracy: 0.5)
         XCTAssertEqual(imageView.frame.size.height, 128, accuracy: 0.5)
+    }
+
+    @MainActor
+    func testWideStillDoesNotMoveTheAnimatedPreviewOutsideItsViewport() throws {
+        let url = try makeGIF(width: 640, height: 320)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let project = WallpaperProject(id: "wide", directoryURL: url.deletingLastPathComponent(),
+                                       title: "Wide", kind: .scene, previewURL: url)
+        let continuity = ProjectPreviewContinuity()
+        continuity.retain(try makeImage(color: .blue, width: 120, height: 480),
+                          sourceURL: url.deletingLastPathComponent().appendingPathComponent("previous.png"),
+                          quality: .high)
+        let policy = ProjectPreviewLoadingPolicy(
+            permitsHighResolution: true, permitsAnimatedMount: true, pausesAnimatedPlayback: false,
+            mountsAnimatedPreviewSynchronously: true, animatedMountDelayMilliseconds: 0
+        )
+        let host = NSHostingView(rootView: ProjectPreview(
+            project: project, retentionPolicy: .pinned, loadingPolicy: policy, continuity: continuity
+        ).frame(width: 200, height: 200))
+        host.frame = CGRect(x: 0, y: 0, width: 200, height: 200)
+        host.layoutSubtreeIfNeeded()
+        let preview = try XCTUnwrap(firstDescendant(of: CrossfadingAnimatedProjectPreviewView.self, in: host))
+        XCTAssertEqual(preview.convert(preview.bounds, to: host), host.bounds)
+        let image = try XCTUnwrap(firstDescendant(of: AnimatedProjectPreviewImageView.self, in: preview))
+        XCTAssertEqual(image.convert(image.bounds, to: host), CGRect(x: -100, y: 0, width: 400, height: 200))
+    }
+
+    @MainActor
+    func testFailedGIFReplacementClearsTheOutgoingAnimation() throws {
+        let first = try makeGIF()
+        defer { try? FileManager.default.removeItem(at: first) }
+        let preview = CrossfadingAnimatedProjectPreviewView()
+        preview.setSourceURL(first, kind: .scene, animated: false)
+        XCTAssertEqual(preview.sourceURL, first)
+        preview.setSourceURL(first.appendingPathExtension("missing.gif"), kind: .scene, animated: true)
+        XCTAssertNil(preview.sourceURL)
+        XCTAssertTrue(preview.subviews.isEmpty)
     }
 
     @MainActor

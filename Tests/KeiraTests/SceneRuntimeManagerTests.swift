@@ -1159,6 +1159,100 @@ final class SceneRuntimeManagerTests: XCTestCase {
         }
     }
 
+    func testRapidSelectionKeepsOnlyTheLatestSceneAndReusesAnIssuedSwitch() async throws {
+        try await withTemporaryDirectory { home in
+            let suite = "Keira.SceneBrowsing.\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let launches = home.appendingPathComponent("launches.log")
+            let commands = home.appendingPathComponent("commands.log")
+            let gate = home.appendingPathComponent("allow-switch")
+            let first = try makeSceneProject(in: home, directoryName: "first")
+            let second = try makeSceneProject(in: home, directoryName: "second")
+            let third = try makeSceneProject(in: home, directoryName: "third")
+            let app = try makeProviderApplication(
+                in: home, marked: true,
+                behavior: ProviderBehavior(launchLogURL: launches, liveProjectSwitchCommandLogURL: commands,
+                                           liveProjectSwitchReadinessGateURL: gate)
+            )
+            let manager = SceneRuntimeManager(locator: SceneRuntimeLocator(homeDirectory: home))
+            let settings = UserSettings(defaults: defaults)
+            settings.showsMatureContent = true
+            settings.enablesExperimentalSceneRuntime = true
+            settings.sceneRuntimeApplicationPath = app.path
+            settings.sceneAssetsDirectoryPath = try makeAssets(in: home).path
+            settings.displayMode = .primaryDisplay
+            settings.appliesWallpaperOnSelection = true
+            settings.syncScreenSaver = false
+            settings.syncSystemWallpaper = false
+            let store = WallpaperStore(
+                settings: settings,
+                screenSaverHandoff: ScreenSaverHandoffWriter(fileURL: home.appendingPathComponent("handoff.json")),
+                playbackMonitor: PlaybackPolicyMonitor(applicationSnapshotProvider: { .empty },
+                                                       audioActivityProvider: { false }),
+                sceneRuntime: SceneRuntimeCoordinator(primary: manager),
+                startsAutomatically: false,
+                propertyPersistence: WallpaperPropertyPersistence(fileURL: home.appendingPathComponent("properties.json")),
+                presentationPersistence: WallpaperPresentationPersistence(fileURL: home.appendingPathComponent("presentation.json")),
+                applicationRulesPersistence: ApplicationRulesPersistence(fileURL: home.appendingPathComponent("rules.json")),
+                favoritesPersistence: WallpaperFavoritesPersistence(fileURL: home.appendingPathComponent("favorites.json")),
+                hiddenPersistence: WallpaperHiddenPersistence(fileURL: home.appendingPathComponent("hidden.json")),
+                playlistPersistence: PlaylistPersistence(fileURL: home.appendingPathComponent("playlists.json"))
+            )
+            defer {
+                store.clearWallpaper()
+                terminateFixtureProcesses(recordedIn: launches)
+            }
+            @MainActor func switches() -> [String] {
+                commandLog(at: commands).split(separator: "\n").compactMap {
+                    try? JSONDecoder().decode(LiveProjectSwitchCommand.self, from: Data($0.utf8)).projectManifestPath
+                }
+            }
+            store.selectFromPlaylist(project: first)
+            try await waitUntil("initial wallpaper") { store.appliedProjectID == first.id }
+            store.selectFromPlaylist(project: second)
+            try await waitUntil("switch issued") { switches().count == 1 }
+            store.selectFromPlaylist(project: third)
+            store.selectFromPlaylist(project: second)
+            store.applyFromPlaylistDoubleClick(second)
+            try writeUTF8("", to: gate)
+            try await waitUntil("second wallpaper") { store.appliedProjectID == second.id }
+            XCTAssertEqual(switches(), [second.directoryURL.appendingPathComponent("project.json").path])
+
+            try FileManager.default.removeItem(at: gate)
+            store.selectFromPlaylist(project: third)
+            try await waitUntil("next switch issued") { switches().last?.contains("/third/") == true }
+            store.selectFromPlaylist(project: second)
+            XCTAssertEqual(store.applyingSceneProjectID, second.id)
+            try writeUTF8("", to: gate)
+            try await waitUntil("returned to second wallpaper") { !store.isApplyingScene }
+            XCTAssertEqual(store.applyLifecycle, .active(projectID: second.id))
+            XCTAssertEqual(manager.configuredProjectID, second.id)
+            XCTAssertEqual(settings.lastAppliedProjectID, second.id)
+            XCTAssertEqual(launchRecords(at: launches).count, 1)
+
+            // Return to a previously visited wallpaper whose manifest has
+            // disappeared while the switch to the third wallpaper is in flight.
+            try FileManager.default.removeItem(at: gate)
+            let previousCount = switches().count
+            store.selectFromPlaylist(project: third)
+            try await waitUntil("switch before failed selection") { switches().count > previousCount }
+            store.selectFromPlaylist(project: first)
+            XCTAssertEqual(store.applyingSceneProjectID, first.id)
+            try FileManager.default.removeItem(at: first.directoryURL.appendingPathComponent("project.json"))
+            try writeUTF8("", to: gate)
+            try await waitUntil("invalid replacement rejected") { !store.isApplyingScene }
+            guard case .failed(let projectID, _) = store.applyLifecycle else {
+                return XCTFail("Missing manifest should fail the queued switch")
+            }
+            XCTAssertEqual(projectID, first.id)
+            XCTAssertEqual(store.appliedProjectID, third.id)
+            XCTAssertEqual(settings.lastAppliedProjectID, third.id)
+            XCTAssertEqual(manager.configuredProjectID, third.id)
+            XCTAssertEqual(launchRecords(at: launches).count, 1)
+        }
+    }
+
     func testMenuMuteTogglesUseLiveCommandsWithoutReloadingScene() async throws {
         try await withTemporaryDirectory { home in
             let suite = "Keira.MenuMute.\(UUID().uuidString)"

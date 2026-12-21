@@ -25,6 +25,26 @@ final class DesktopWindowController {
     private var defaultPlaybackAction: PlaybackPolicyAction = .play
     private var displayPlaybackActions: [CGDirectDisplayID: PlaybackPolicyAction] = [:]
     private var batteryRenderLimits: BatteryRenderLimits?
+    /// AppKit also posts screen notifications when the wallpaper targets
+    /// haven't moved. Recreating the windows in that case restarts playback.
+    private struct Output: Equatable {
+        let id: CGDirectDisplayID?
+        let stableID: String?
+        let frame: CGRect
+        let scale: CGFloat
+        let refreshRate: Int
+        let primary: Bool
+    }
+
+    private static func currentOutputs() -> [Output] {
+        NSScreen.screens.enumerated().map { index, screen in
+            Output(id: screen.directDisplayID, stableID: screen.stableDisplayIdentifier,
+                   frame: screen.frame, scale: screen.backingScaleFactor,
+                   refreshRate: screen.maximumFramesPerSecond, primary: index == 0)
+        }.sorted { ($0.id ?? 0) < ($1.id ?? 0) }
+    }
+
+    private var outputs = DesktopWindowController.currentOutputs()
     private var screenObserver: NSObjectProtocol?
     private var interactionMonitor: Any?
     private var lastForwardedMoveTime: TimeInterval = 0
@@ -45,6 +65,9 @@ final class DesktopWindowController {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
+                let outputs = Self.currentOutputs()
+                guard outputs != self.outputs else { return }
+                self.outputs = outputs
                 self.rebuildWindows()
                 self.onScreenParametersChanged?()
             }
@@ -557,7 +580,9 @@ final class DesktopWindowController {
         window.projectID = target.wallpaper.project.id
         window.userMuted = target.wallpaper.muted
         window.renderSettings = renderSettings(for: target.wallpaper)
-        window.setFrame(target.frame, display: true)
+        if window.frame != target.frame {
+            window.setFrame(target.frame, display: false, animate: false)
+        }
         // Finder's desktop/icon surface sits above the wallpaper window, so
         // making this window mouse-active does not reliably deliver events.
         // Keep it passive and mirror desktop events through the global monitor.
@@ -570,6 +595,7 @@ final class DesktopWindowController {
         if action == .mute {
             window.rendererHost.setMuted(true)
         }
+        window.contentView?.layoutSubtreeIfNeeded()
         presentWindow(window)
         windows[target.displayID] = window
     }
@@ -725,6 +751,7 @@ final class DesktopWindowController {
             defer: false,
             screen: screen
         )
+        window.animationBehavior = .none
         window.backgroundColor = .black
         window.isOpaque = true
         window.hasShadow = false

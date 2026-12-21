@@ -67,15 +67,17 @@ struct DesktopScenePreparation {
         guard let image = image(for: key), let screen = NSScreen.screens.first,
               screen.directDisplayID == key.display.runtimeDisplayID else { return nil }
         let window = NSWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.animationBehavior = .none
         window.isReleasedWhenClosed = false
         window.hasShadow = false
         window.ignoresMouseEvents = true
         window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)) + 2)
         window.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
-        let view = NSImageView()
+        let view = NSImageView(frame: CGRect(origin: .zero, size: screen.frame.size))
         view.image = NSImage(cgImage: image, size: screen.frame.size)
         view.imageScaling = .scaleAxesIndependently
         window.contentView = view
+        view.layoutSubtreeIfNeeded()
         window.orderFront(nil)
         return window
     }

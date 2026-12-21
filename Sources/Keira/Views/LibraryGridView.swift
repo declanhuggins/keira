@@ -1573,7 +1573,12 @@ struct ProjectPreview: View {
   let playsAnimatedPreview: Bool
   let continuity: ProjectPreviewContinuity?
   @State private var previewState: ProgressiveProjectPreviewState<CGImage>
-  @State private var resolvedPreviewURL: URL?
+  @State private var fallback: (request: ProjectPreviewFallbackRequestID, url: URL?)?
+
+  private var resolvedPreviewURL: URL? {
+    if let url = Self.immediatePreviewURL(for: project) { return url }
+    return fallback?.request == fallbackRequestID ? fallback?.url : nil
+  }
   @State private var mountedAnimatedPreviewRequest: ProjectPreviewRequestID?
 
   init(
@@ -1618,7 +1623,6 @@ struct ProjectPreview: View {
         retainedURL: startsFromContinuity ? continuitySnapshot?.sourceURL : nil
       )
     )
-    _resolvedPreviewURL = State(initialValue: initialPreviewURL)
     let mountsInitialAnimation =
       loadingPolicy.mountsAnimatedPreviewSynchronously
       && playsAnimatedPreview
@@ -1629,15 +1633,18 @@ struct ProjectPreview: View {
   }
 
   var body: some View {
-    ZStack {
-      Color(nsColor: .windowBackgroundColor)
-
+    // Aspect-fill artwork can be much larger than the proposed viewport.
+    // Size each layer from the viewport independently so an outgoing portrait
+    // can never enlarge or reposition an incoming landscape (including GIFs).
+    Color(nsColor: .windowBackgroundColor)
+    .overlay {
       if previewLayerPlan.rendersPlaceholder {
         Image(systemName: project.kind.systemImage)
           .font(.system(size: 42, weight: .light))
           .foregroundStyle(.secondary)
       }
-
+    }
+    .overlay {
       if let preview = transitionStaticPreview {
         // Keep the outgoing thumbnail fully opaque. Fading both sides of a
         // dissolve exposes the wallpaper-kind placeholder between them,
@@ -1645,9 +1652,10 @@ struct ProjectPreview: View {
         Image(decorative: preview.image, scale: 1)
           .resizable()
           .aspectRatio(contentMode: .fill)
-          .id(preview.sourceURL)
+          .transition(.identity)
       }
-
+    }
+    .overlay {
       if previewLayerPlan.rendersSwiftUIStill,
         let preview = retainedStaticPreview
       {
@@ -1659,9 +1667,11 @@ struct ProjectPreview: View {
           .resizable()
           .aspectRatio(contentMode: .fill)
           .id(preview.sourceURL)
-          .transition(.opacity)
+          .transition(.asymmetric(insertion: .opacity, removal: .identity))
       }
-
+    }
+    .animation(.easeOut(duration: 0.14), value: retainedStaticPreview?.sourceURL)
+    .overlay {
       if previewLayerPlan.rendersAnimatedOverlay,
         let animatedPreviewURL
       {
@@ -1674,7 +1684,6 @@ struct ProjectPreview: View {
       }
     }
     .clipped()
-    .animation(.easeOut(duration: 0.14), value: retainedStaticPreview?.sourceURL)
     .task(id: staticTransitionRequestID) {
       guard transitionStaticPreview != nil else { return }
       do {
@@ -1686,28 +1695,16 @@ struct ProjectPreview: View {
       previewState.completeTransition(for: requestID)
     }
     .task(id: fallbackRequestID) {
-      guard requiresResolvedFallback else {
-        resolvedPreviewURL = Self.immediatePreviewURL(for: project)
-        return
-      }
-
+      guard let request = fallbackRequestID else { return }
       let fallbackURL = await ProjectStillPreviewResolver.shared.previewURL(for: project)
       guard !Task.isCancelled else { return }
-      resolvedPreviewURL = fallbackURL
-      if fallbackURL == nil {
-        previewState.begin(
-          ProjectPreviewRequestID(url: nil, contentRevision: contentRevision),
-          cachedImage: nil,
-          cachedQuality: nil
-        )
-      }
+      // A late failure belongs to this source only. Let the current loading
+      // task decide when to clear the outgoing still.
+      fallback = (request, fallbackURL)
     }
     .task(id: loadingRequestID, priority: retentionPolicy == .pinned ? .userInitiated : .medium) {
-      // A project without an authored preview may still resolve a generated
-      // representative frame. Preserve the prior inspector image while that
-      // asynchronous lookup is pending; the resolver explicitly clears it if
-      // the project truly has no usable preview.
-      guard resolvedPreviewURL != nil || !requiresResolvedFallback else { return }
+      // A pending lookup and a completed miss both have a nil URL.
+      guard !isResolvingFallback else { return }
       let request = requestID
       let memoryHit = resolvedPreviewURL.flatMap {
         Self.cachedImage(for: $0, retentionPolicy: retentionPolicy)
@@ -1779,6 +1776,8 @@ struct ProjectPreview: View {
       // During a scroll, GIF cards use the cheap index-zero thumbnail until
       // the one scroll-level grace period permits their staggered AppKit mount.
       if isAnimatedPreview {
+        guard !Task.isCancelled else { return }
+        if previewState.quality(for: request) == nil { previewState.fail(request) }
         return
       }
 
@@ -1843,6 +1842,7 @@ struct ProjectPreview: View {
   private var loadingRequestID: ProjectPreviewLoadingID {
     ProjectPreviewLoadingID(
       request: requestID,
+      isResolvingFallback: isResolvingFallback,
       playsAnimatedPreview: playsAnimatedPreview,
       permitsHighResolution: loadingPolicy.permitsHighResolution
     )
@@ -1864,16 +1864,13 @@ struct ProjectPreview: View {
     )
   }
 
-  private var fallbackRequestID: ProjectPreviewFallbackRequestID {
-    ProjectPreviewFallbackRequestID(
-      projectID: project.id,
-      contentRevision: contentRevision
-    )
+  private var fallbackRequestID: ProjectPreviewFallbackRequestID? {
+    ProjectPreviewFallbackRequestID(project: project, contentRevision: contentRevision)
   }
 
-  private var requiresResolvedFallback: Bool {
-    project.previewURL == nil
-      && !(project.kind == .image && project.entryURL != nil)
+  private var isResolvingFallback: Bool {
+    guard let request = fallbackRequestID else { return false }
+    return fallback?.request != request
   }
 
   /// The progressive loader deliberately retains the previous decoded image
@@ -1941,6 +1938,7 @@ struct ProjectPreview: View {
 
 private struct ProjectPreviewLoadingID: Hashable {
   let request: ProjectPreviewRequestID
+  let isResolvingFallback: Bool
   let playsAnimatedPreview: Bool
   let permitsHighResolution: Bool
 }
@@ -1957,9 +1955,21 @@ private struct ProjectPreviewStaticTransitionID: Hashable {
   let transitionURL: URL?
 }
 
-private struct ProjectPreviewFallbackRequestID: Hashable {
+struct ProjectPreviewFallbackRequestID: Hashable {
   let projectID: String
+  let kind: WallpaperKind
+  let directoryURL: URL
+  let entryURL: URL?
   let contentRevision: UInt64
+
+  init?(project: WallpaperProject, contentRevision: UInt64) {
+    guard project.previewURL == nil, project.kind != .image || project.entryURL == nil else { return nil }
+    projectID = project.id
+    kind = project.kind
+    directoryURL = project.directoryURL
+    entryURL = project.entryURL
+    self.contentRevision = contentRevision
+  }
 }
 
 actor ProjectStillPreviewResolver {
@@ -2104,7 +2114,11 @@ final class CrossfadingAnimatedProjectPreviewView: NSView {
       kind: kind,
       staticImage: staticImage
     )
-    guard incoming.hasImage else { return }
+    guard incoming.hasImage else {
+      // A failed GIF must not keep playing the previous project's artwork.
+      stopAnimating()
+      return
+    }
     incoming.setAnimatedPlaybackPaused(animatedPlaybackIsPaused)
 
     transitionGeneration += 1
@@ -2123,6 +2137,7 @@ final class CrossfadingAnimatedProjectPreviewView: NSView {
     incoming.frame = bounds
     incoming.autoresizingMask = [.width, .height]
     addSubview(incoming)
+    incoming.layoutSubtreeIfNeeded()
 
     currentPreview = incoming
     self.sourceURL = sourceURL

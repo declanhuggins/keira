@@ -8,8 +8,10 @@ final class SceneApplyStateTests: XCTestCase {
         let handoff = SceneApplyHandoff()
         let (stream, events) = AsyncStream<String>.makeStream()
         let (gate, release) = AsyncStream<Void>.makeStream()
+        let project = WallpaperProject(id: "issued", directoryURL: FileManager.default.temporaryDirectory,
+                                       title: "Issued", kind: .scene)
         handoff.submit {
-            try? await handoff.withProvider {
+            try? await handoff.withProvider(.init(project: project, remember: true)) {
                 events.yield("issued")
                 for await _ in gate { break }
                 events.yield(Task.isCancelled ? "cancelled" : "ready")
