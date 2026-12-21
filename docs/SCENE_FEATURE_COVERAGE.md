@@ -1,0 +1,47 @@
+# Scene playback coverage
+
+This map compares the in-tree macOS player with the [Wallpaper Engine editor overview](https://docs.wallpaperengine.io/en/scene/overview.html) and [SceneScript reference](https://docs.wallpaperengine.io/en/scene/scenescript/reference.html). It describes playback of exported projects. A scene can load, animate and still differ from the Windows recording.
+
+**Supported** means the specific behavior in the row has an implementation and tests. **Partial** identifies limits within a feature family. **Unsupported** means the player has no implementation for that operation. A saved value can keep a layer visible while its script or interaction is missing.
+
+## Editor features in exported scenes
+
+| Feature | Status | What plays and where coverage ends |
+| --- | --- | --- |
+| [Image and text layers](https://docs.wallpaperengine.io/en/scene/assets/overview.html) | Supported | Local images, animated textures, parent transforms, opacity, tint, numbered layer blends and dynamic labels. Private font loading and fallback have [size and layout limits](../KeiraRenderer/README.md). Glyph outlines can differ across platforms. |
+| [Effects](https://docs.wallpaperengine.io/en/scene/effects/overview.html) and compositions | Partial | Masks, selected distortion, blur, color and light effects, limited framebuffer reads and acyclic layer references. A leading composition can scroll a contiguous group of flat image children. Arbitrary nested effect stacks and render targets remain gaps. |
+| [Parallax](https://docs.wallpaperengine.io/en/scene/parallax/depthparallax.html) | Partial | Camera displacement and shake, smoothed pointer input, masked flat planes and bounded depth tracing. Check displacements and occlusion at several cursor positions. |
+| [User properties](https://docs.wallpaperengine.io/en/scene/userproperties/overview.html) | Partial | Project defaults, named overrides, literal option conditions, typed script controls and live updates. Numeric-looking combo strings can lose their type. File pickers, texture variants and shortcut behavior need separate checks. |
+| [Timelines](https://docs.wallpaperengine.io/en/scene/timeline/introduction.html) and [paths](https://docs.wallpaperengine.io/en/scene/paths/introduction.html) | Partial | Per-channel keys, single, loop, mirror and local-time playback. Children can follow a parent path and align to its tangent. Linked tracks, automatic curves and exported path layouts need verification. Path deformation and arbitrary path targets are unsupported. |
+| [Particle systems](https://docs.wallpaperengine.io/en/scene/particles/introduction.html) | Partial | Instanced sprites, emitters, child systems, trails, ropes, pointer and spectrum response. Birth timing under saturation, child history, unusual operator combinations and 3D occlusion can differ. |
+| [Puppets](https://docs.wallpaperengine.io/en/scene/puppet-warp/introduction.html) and [3D models](https://docs.wallpaperengine.io/en/scene/models/introduction.html) | Partial | Selected mesh and rig layouts, skinned clips, attachments, perspective, depth and camera shots. General animation state machines, inverse kinematics and physics simulation are outside the verified set. |
+| [Lighting](https://docs.wallpaperengine.io/en/scene/lighting/introduction.html) and [shader programs](https://docs.wallpaperengine.io/en/scene/shader/overview.html) | Partial | Selected material layouts, lights, projected shadows, reflections, SDR and HDR bloom and tone mapping. The renderer uses fixed Metal programs and a bounded fragment evaluator. General GLSL, arbitrary vertex programs and hardware HDR output are unsupported. |
+| [Audio visualization](https://docs.wallpaperengine.io/en/scene/audiovisualizer/overview.html), sound and movies | Partial | Local soundtracks, selected video textures on the scene clock and optional host spectrum input. Spatial sound, scripted playback control and broad codec support remain gaps. |
+| Editor tools and device integration | Unsupported | Project creation, image preparation, rig editing, publishing, editor drawing helpers and RGB hardware output are outside the player. |
+
+## SceneScript
+
+Script evaluation requires explicit permission. The [bounded Swift interpreter](../KeiraRenderer/SCENESCRIPT.md) runs property bindings. The provider can retain serialized values when scripts are disabled or for selected unsupported bindings. A skipped binding counts as a fallback. Unrecognized syntax, invalid values and exhausted budgets can still reject a project or frame.
+
+| API family | Status | Player behavior |
+| --- | --- | --- |
+| Binding events | Supported | `init`, `update`, `applyUserProperties` and `resizeScreen` run on supported bindings. Rewinding resets script state. |
+| [Engine](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/IEngine.html) and settings | Partial | Runtime, frame delta, local time of day, screen and canvas sizes, desktop and orientation checks, user properties and a limited current-property animation. Timers, dynamic asset registration and general animation handles are unsupported. |
+| Script properties and shared state | Partial | Literal slider, checkbox, color, text and combo declarations. Named `shared` values commit with a successful frame. Persistent `localStorage` and the scripting console are unavailable. |
+| [Input](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/IInput.html) | Supported | Scripts can sample screen and world cursor positions. Missing input defaults to the center. |
+| [Cursor events](https://docs.wallpaperengine.io/en/scene/scenescript/reference/event/cursor.html) | Partial | `cursorEnter`, `cursorMove` and `cursorLeave` use the rectangular bounds of ordinary 2D images and text, including transparent pixels. [Layer `solid`](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/IImageLayer.html) can disable events. [Event positions](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/CursorEvent.html) use world and top-left local coordinates. [Hover tests](../KeiraRenderer/Tests/SceneDrawingTests/SceneScriptCursorTests.swift) cover movement and loss of input. Button state, clicks, capture, model and bone hit boxes are unsupported. |
+| Audio buffers | Supported | Top-level registration exposes 16, 32 or 64 bands per channel. Bands stay silent without separate host audio permission. |
+| [Media events](https://docs.wallpaperengine.io/en/scene/scenescript/reference/event/media.html) | Unsupported | Scene scripts receive no playback status, track details, thumbnail or timeline notifications. Album art and title layers can retain saved content. |
+| [Scene](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/IScene.html) and layer objects | Partial | `thisLayer` and `thisObject` access the current property. Cross-layer lookup, creation and mutation are unavailable. There are no general runtime handles for materials, textures, animations, particle instances, camera paths, models, lights, sounds or videos. |
+| Other callbacks | Unsupported | Destruction, general settings changes, animation markers, camera events and editor drawing have no handlers. |
+| Language and value types | Partial | Local functions, bounded counted loops, conditionals, assignments, selected strings, dates, math and Vec2–Vec4 operations. General ECMAScript, matrix objects, dynamic evaluation, host file access and network access are unavailable. |
+| Built-in modules | Supported | Namespace imports support [WEMath](https://docs.wallpaperengine.io/en/scene/scenescript/reference/module/WEMath.html) angle constants, mixing and smooth steps, and [WEColor](https://docs.wallpaperengine.io/en/scene/scenescript/reference/module/WEColor.html) RGB scaling and HSV conversion. [WEVector](https://docs.wallpaperengine.io/en/scene/scenescript/reference/module/WEVector.html) converts degrees and 2D directions. External module loading is unsupported. |
+
+## Verification backlog
+
+1. **Separate live behavior from saved output.** Record skipped bindings by feature. Test user edits, a resize and a rewind. For clock-driven scenes, match the local day, time zone and day/night interval before comparing frames.
+2. **Check motion and frame cost together.** Compare identical packages at the same dimensions, warmup, timestamps, pointer path and audio state. Inspect masks, composition seams, blur, bloom, particle births and puppet motion. For 120 Hz, measure frame intervals against 8.33 ms and report slow frames separately from averages.
+3. **Extend interaction coverage.** Check button handling and pointer capture, then verify read-only layer access, animation markers and permission-aware media updates. Exercise missing inputs, failed frames and rollback.
+4. **Expand asset coverage with fixtures.** Pair unfamiliar material, rig, particle and path layouts with minimal generated tests and matched desktop captures. Keep private recordings outside source control.
+
+Implementation evidence includes the [event parser](../KeiraRenderer/Sources/SceneDrawing/SceneScriptParser.swift), [evaluator](../KeiraRenderer/Sources/SceneDrawing/SceneScriptEvaluator.swift), [binding fallback rules](../KeiraRenderer/Sources/SceneDrawing/SceneValues.swift), [language tests](../KeiraRenderer/Tests/SceneDrawingTests/SceneScriptLanguageTests.swift), [runtime tests](../KeiraRenderer/Tests/SceneDrawingTests/SceneScriptTests.swift) and [renderer checks and comparison procedure](SCENE_RENDERER_COMPONENT.md).

@@ -76,6 +76,18 @@ final class SceneImageMaterialTests: XCTestCase {
         XCTAssertEqual(try pixel(load("clear.png"), at: 1), [0, 0, 0, 255])
     }
 
+    func testImageReflectionVariantRequiresMapOrExplicitStrength() throws {
+        try requireMeshOutput()
+        func reflectivity(maps: [Any], values: Object = [:]) throws -> Double? {
+            _ = try scene("genericimage4", maps: maps, flags: ["LIGHTING": 1, "REFLECTION": 1], parameters: values)
+            let archive = try SceneArchive(manifestURL: directory.appendingPathComponent("scene.json"))
+            return try SceneResources(archive).material("surface.json", bindings: Bindings([:])).reflectivity
+        }
+        XCTAssertEqual(try reflectivity(maps: ["red.png"]), 0)
+        XCTAssertEqual(try reflectivity(maps: ["red.png", NSNull(), "blue.png"]), 1)
+        XCTAssertEqual(try reflectivity(maps: ["red.png"], values: ["reflectivity": 0.5]), 0.5)
+    }
+
     func testLitBackgroundDoesNotReflectTheEmptyCanvas() throws {
         try requireMeshOutput()
         func load(_ enabled: Bool) throws -> SceneComposition {
@@ -278,6 +290,31 @@ final class SceneImageMaterialTests: XCTestCase {
         let pass: Object = ["constantshadervalues": values, "combos": combos, "textures": textures]
         let effect: Object = ["file": "effects/\(name)/effect.json", "passes": [pass]]
         return try scene("genericimage", maps: ["split.png"], flags: [:], parameters: [:], effects: [effect])
+    }
+
+    func testCompositionScrollMovesDescendantsAndWrapsWithinTheParent() throws {
+        let pass: Object = ["shader": "composelayer", "textures": ["_rt_FullFrameBuffer"]]
+        try JSONSerialization.data(withJSONObject: ["passes": [pass]])
+            .write(to: directory.appendingPathComponent("group.json"))
+        let effect: Object = ["file": "effects/scroll/effect.json",
+                              "passes": [["constantshadervalues": ["speedx": 0.5, "speedy": 0]]]]
+        let group: Object = ["id": 1, "image": "group.json", "size": "16 24", "effects": [effect]]
+        let band: Object = ["id": 2, "parent": 1, "image": "split.png", "size": "16 24"]
+        let marker: Object = ["parent": 2, "image": "white.png", "size": "2 24", "origin": "-7 0"]
+        let fixed: Object = ["image": "red.png", "size": "2 24", "origin": "23 12"]
+        let general: Object = ["orthogonalprojection": ["width": 24, "height": 24], "clearcolor": "0 1 0"]
+        let url = directory.appendingPathComponent("scene.json")
+        try JSONSerialization.data(withJSONObject: ["objects": [group, band, marker, fixed], "general": general])
+            .write(to: url)
+        let scene = try SceneComposition(archive: SceneArchive(manifestURL: url))
+        XCTAssertEqual(try pixel(scene, x: 5), [255, 255, 255, 255])
+        // One second at 0.5 moves the group left by a quarter width.
+        XCTAssertEqual(try pixel(scene, at: 1, x: 5), [255, 0, 0, 255])
+        XCTAssertEqual(try pixel(scene, at: 1, x: 10), [0, 0, 255, 255])
+        XCTAssertEqual(try pixel(scene, at: 1, x: 17), [255, 255, 255, 255])
+        XCTAssertEqual(try pixel(scene, at: 1, x: 1), [0, 255, 0, 255])
+        XCTAssertEqual(try pixel(scene, at: 1, x: 23), [255, 0, 0, 255])
+        XCTAssertEqual(try pixel(scene, at: 4, x: 5), [255, 255, 255, 255])
     }
 
     func testRG88ShakeHonorsNeutralDirectionAndIndependentChannels() throws {

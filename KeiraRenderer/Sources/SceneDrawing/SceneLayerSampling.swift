@@ -36,6 +36,16 @@ final class SceneLayerSampling {
         return true
     }
 
+    /// Same cost as place() with a single level of reduction. The Metal
+    /// compositor can interpolate those samples in the destination tile.
+    func reserveHalfLevel(_ size: CGSize, clip: CGRect, fractional: Bool) -> Bool {
+        let half = Self.nextSize(size)
+        let pixels = half.width * half.height + (fractional ? clip.width * clip.height : 0)
+        guard pixels <= CGFloat(available) else { return false }
+        available -= Int(pixels)
+        return true
+    }
+
     func place(_ source: CIImage, by transform: CGAffineTransform, croppedTo output: CGRect,
                pageSize: CGSize? = nil) -> CIImage {
         func direct() -> CIImage { source.placed(by: transform, croppedTo: output) }

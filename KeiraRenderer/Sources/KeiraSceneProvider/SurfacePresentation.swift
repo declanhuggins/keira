@@ -6,7 +6,7 @@ import Metal
 /// Keep the shared display surface on the same tracked Metal queue as scene
 /// drawing. On devices without shared textures, use CI's IOSurface renderer.
 struct SurfacePresentation {
-    private let texture: MTLTexture
+    let texture: MTLTexture
     private let bounds: CGRect
 
     init?(device: MTLDevice, surface: IOSurfaceRef) {

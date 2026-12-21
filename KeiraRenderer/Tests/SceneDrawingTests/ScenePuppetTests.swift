@@ -53,7 +53,7 @@ private struct PuppetFixture {
     }
 
     init(version: Int = 13, mode: String = "loop", rotate: Bool = false, channels: Int = 0,
-         path: String = "materials/triangle.json", attachments: [String] = []) {
+         path: String = "materials/triangle.json", attachments: [String] = [], quad: Bool = false) {
         let rig = version != 4
         text(String(format: "MDLV%04d", version))
         word(rig ? 0x01800009 : 9)
@@ -63,11 +63,12 @@ private struct PuppetFixture {
         word(channels)
         if version >= 17 { floats([0, 0, 0, 4, 4, 0]) }
         if version >= 16 { word(version >= 17 ? 0x0180000f : 0x01800009) }
-        word(3 * (version >= 17 ? 80 : rig ? 52 : 20))
+        let points = quad ? 4 : 3
+        word(points * (version >= 17 ? 80 : rig ? 52 : 20))
         vertexStart = data.count
-        for i in 0..<3 {
-            let x: Float = i == 1 ? 4 : 0
-            let y: Float = i == 2 ? 4 : 0
+        for i in 0..<points {
+            let x: Float = i.isMultiple(of: 2) ? 0 : 4
+            let y: Float = i >= 2 ? 4 : 0
             floats([x, y, 0])
             if version >= 17 { floats([0, 0, 1, 1, 0, 0, 1]) }
             if rig {
@@ -75,14 +76,15 @@ private struct PuppetFixture {
                 word(1)
                 word(0)
                 word(0)
-                let weight: Float = i == 2 ? 0.5 : Float(i)
+                let weight: Float = i == 2 ? 0.5 : Float(min(i, 1))
                 floats([1 - weight, weight, 0, 0])
             }
             floats([x / 4, 1 - y / 4])
         }
-        word(6)
+        word(quad ? 12 : 6)
         indexStart = data.count
         data.append(contentsOf: [0, 0, 1, 0, 2, 0])
+        if quad { data.append(contentsOf: [2, 0, 1, 0, 3, 0]) }
         guard rig else { return }
         if version >= 21 {
             data.append(contentsOf: [0, 1])
@@ -292,6 +294,39 @@ final class ScenePuppetTests: XCTestCase {
         draw.posedVertices = nil
         draw.vertexRange = 0..<6
         XCTAssertThrowsError(try sample(draw))
+    }
+
+    func testIndexedPuppetMatchesExpandedAnimationAndRejectsWrongPoseSize() throws {
+        try requireMeshOutput()
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Requires Metal") }
+        let model = try puppet(PuppetFixture(version: 16, mode: "single", channels: 4, quad: true))
+        let indexed = try MeshPass(meshes: [model.mesh], puppets: [model])
+        let expanded = try MeshPass(meshes: [model.mesh])
+        let bounds = CGRect(x: 0, y: 0, width: 32, height: 32)
+        let context = CIContext(mtlDevice: device)
+        let red = CIImage(color: .red).cropped(to: bounds)
+        var draw = MeshDraw(index: 0, transform: simd_float4x4(diagonal: SIMD4(3, 3, 1, 1)),
+                            perspective: false, color: red, normals: nil, emissive: nil, lighting: false,
+                            roughness: 0, metalness: 0, emission: 0, reflection: 0, castsShadow: false)
+        func pixels(_ pass: MeshPass) throws -> [UInt8] {
+            let image = try pass.render([draw], size: bounds.size, lights: [], background: red,
+                                        ambient: .white, focalLength: 100)
+            var bytes = [UInt8](repeating: 0, count: 32 * 32 * 4)
+            context.render(image, toBitmap: &bytes, rowBytes: 32 * 4, bounds: bounds, format: .RGBA8, colorSpace: nil)
+            return bytes
+        }
+        for time in [0.5, 0.125, 0.875] {
+            let pose = try model.pose(at: time)
+            draw.posedVertices = try model.vertices(in: pose)
+            XCTAssertEqual(draw.posedVertices?.count, 6)
+            let reference = try pixels(expanded)
+            XCTAssertTrue(reference.contains(where: { $0 > 0 }))
+            draw.posedVertices = try model.vertices(in: pose, indexed: true)
+            XCTAssertEqual(draw.posedVertices?.count, 4)
+            XCTAssertEqual(try pixels(indexed), reference)
+        }
+        draw.posedVertices = model.mesh.vertices
+        XCTAssertThrowsError(try pixels(indexed))
     }
 
     func testStaticMaterialRangesSkinSelectionAndSecondaryUVLighting() throws {

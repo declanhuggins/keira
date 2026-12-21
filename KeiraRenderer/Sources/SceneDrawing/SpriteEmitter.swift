@@ -127,7 +127,7 @@ struct SpriteSystem {
     func draw(_ source: CIImage, time: Double, transform: CGAffineTransform,
               blend: Blend, canvas: inout CIImage, pointer: CGPoint? = nil,
               spectrum: [Float] = [], wind: CGSize = .zero, budget: ParticleFrameBudget = ParticleFrameBudget(),
-              sink: ParticleSink? = nil, instance: UInt64 = 0, inherited: ParticleAppearance? = nil,
+              batch: SpriteBatch? = nil, sink: ParticleSink? = nil, instance: UInt64 = 0, inherited: ParticleAppearance? = nil,
               world: WorldParticleProjection? = nil, moteDepth: SIMD2<Double> = SIMD2(0, 1),
               moteSink: MoteSink? = nil, sheet: SpriteSequence.Draw? = nil) throws -> Bool {
         guard time.isFinite, (0...1e12).contains(time) else { throw SceneDrawingError.invalid("particle time") }
@@ -146,14 +146,14 @@ struct SpriteSystem {
                 if try emitter.draw(source, time: time, transform: transform, spriteScale: material.spriteScale,
                                     blend: blend, canvas: &canvas, trail: nil, rope: nil, pointer: local,
                                     instance: instance, appearance: appearance, events: &none, spectrum: spectrum,
-                                    wind: localWind, budget: budget, sink: sink, world: world) {
+                                    wind: localWind, budget: budget, batch: batch, sink: sink, world: world) {
                     drew = true
                 }
             }
             if try emitter.draw(source, time: time, transform: transform, spriteScale: material.spriteScale,
                                 blend: blend, canvas: &canvas, trail: trail, rope: rope, pointer: local,
                                 instance: instance, appearance: appearance, events: &events, spectrum: spectrum,
-                                wind: localWind, budget: budget, sink: sink, world: world,
+                                wind: localWind, budget: budget, batch: batch, sink: sink, world: world,
                                 mote: material.mote, moteDepth: moteDepth, moteSink: moteSink, sheet: sheet) {
                 drew = true
             }
@@ -166,7 +166,8 @@ struct SpriteSystem {
         for child in children {
             if try child.draw(events: events, time: time, transform: transform, canvas: &canvas,
                               pointer: pointer, spectrum: spectrum, wind: wind,
-                              instance: instance, appearance: childAppearance, budget: budget, sink: sink, world: world) {
+                              instance: instance, appearance: childAppearance, budget: budget,
+                              batch: batch, sink: sink, world: world) {
                 drew = true
             }
         }
@@ -225,7 +226,18 @@ private struct SpriteEmitter {
         // Color endpoints describe one gradient. Independent channel draws
         // would introduce new hues even between two shades of gray.
         func sampleColor(_ random: inout ParticleRandom) -> Vector {
-            low + (high - low) * pow(random.next(), exponent)
+            let draw = random.next()
+            return low + (high - low) * (exponent == 1 ? draw : pow(draw, exponent))
+        }
+
+        // Preserve the three-draw stream of a vector initializer without
+        // computing unused powers for scalar properties.
+        func scalar(_ random: inout ParticleRandom, lane: Int = 0) -> Double {
+            let first = random.next()
+            _ = random.next()
+            let last = random.next()
+            let draw = lane == 0 ? first : last
+            return low[lane] + (high[lane] - low[lane]) * (exponent == 1 ? draw : pow(draw, exponent))
         }
 
         func sample(_ random: inout ParticleRandom) -> Vector {
@@ -238,6 +250,7 @@ private struct SpriteEmitter {
     }
 
     let capacity: Int
+    private let identity = ParticleBursts.Identity()
     private let sphere: Bool
     private let birthPeriod: Int?
     private let poolCycle: Double?
@@ -441,7 +454,7 @@ private struct SpriteEmitter {
               rope: ParticleRope?, pointer: Vector?,
               instance: UInt64, appearance: ParticleAppearance, events: inout ParticleEvents,
               spectrum: [Float], wind: Vector,
-              budget: ParticleFrameBudget, sink: ParticleSink?, world: WorldParticleProjection?,
+              budget: ParticleFrameBudget, batch: SpriteBatch?, sink: ParticleSink?, world: WorldParticleProjection?,
               mote: MoteProgram? = nil, moteDepth: SIMD2<Double> = SIMD2(0, 1),
               moteSink: MoteSink? = nil, sheet: SpriteSequence.Draw? = nil) throws -> Bool {
         guard clockScale > 0 else { return false }
@@ -471,6 +484,8 @@ private struct SpriteEmitter {
         }
         let births = ParticleBirths(attempts: attempts, burst: burst, capacity: capacity, period: birthPeriod)
         let output = canvas.extent
+        let extent = source.extent
+        let ropeSink = rope == nil ? nil : batch?.append ?? sink
         let opacityMultiplier = appearance.opacity
         let sizeMultiplier = appearance.size
         guard sizeMultiplier.isFinite, sizeMultiplier <= 1000 else { throw SceneDrawingError.budget("particle size") }
@@ -515,6 +530,22 @@ private struct SpriteEmitter {
         let movement = 1 + 16 * forces.count + fields.count + vortices.count + oscillators.count + remapWork
         let effort = 1 + (rope?.steps ?? 1) * movement
         try budget.simulate(ranks.count, work: effort)
+        // All live particles in an instantaneous burst have the same
+        // age. Integrate drag once when the trajectory is ballistic.
+        let ballistic = gravity != nil && forces.isEmpty && remaps.isEmpty && vortices.isEmpty
+            && fields.isEmpty && oscillators.isEmpty && rope == nil
+        let burstTravel = ballistic && burst > 0 && elapsed < maximumLifetime
+            ? ParticleTravel(age: elapsed, drag: drag) : nil
+        // A ballistic child may emit thousands of particles on a single
+        // event. Reuse only their launch conditions. Always recompute age,
+        // wind, transforms, appearance, visibility and budget charges.
+        let cache = burstTravel != nil && rate == 0 && !events.enabled && world == nil && mote == nil &&
+            sequence == nil && gusts.isEmpty && first == 0 && ParticleBursts.sizes.contains(ranks.count)
+            ? batch?.bursts : nil
+        let prior = cache?.samples(for: identity, instance: instance)
+        let record = cache != nil && prior == nil && elapsed < min(lifetime.low.x, lifetime.high.x) * lifetimeMultiplier
+        var launches = [ParticleBursts.Launch]()
+        if record { launches.reserveCapacity(ranks.count) }
         for rank in ranks {
             // Stable in-pool ordering avoids a blend-order change on every
             // rejected emission attempt while a saturated emitter is full.
@@ -523,7 +554,8 @@ private struct SpriteEmitter {
             var start = birthTime(birth)
             var key = ((UInt64(birth) &+ seed) &* 0x9E3779B97F4A7C15) ^ instance
             var random = ParticleRandom(state: key)
-            let lifetime = lifetime.sample(&random).x * lifetimeMultiplier
+            let launch = prior?[rank]
+            let lifetime = launch?.lifetime ?? lifetime.scalar(&random) * lifetimeMultiplier
             if renewSlots {
                 // Every slot fills before the shortest lifetime can end.
                 // Keep its sampled lifetime stable and seek directly to the
@@ -545,57 +577,69 @@ private struct SpriteEmitter {
             guard elapsedAge >= 0, lifetime > 0, alive || events.needsHistory else { continue }
             let age = min(elapsedAge, lifetime)
             let progress = age / lifetime
-            var position = distance.sample(&random)
-            let heading: Vector
-            if sphere {
-                // The cone narrows around positive X. Preserve the sampled
-                // heading even at zero radius so a point emitter can spray.
-                let draw = random.next()
-                let angle = cone == 0 ? 2 * .pi * draw : .pi * (2 * draw - 1) * (1 - cone)
-                var direction = Vector(cos(angle), sin(angle), 0, 0)
-                if (world != nil || mote != nil) && directions.z != 0 {
-                    // A full sphere has uniform polar height. A two-axis
-                    // emitter stays on its authored disk.
-                    if directions.x != 0 && directions.y != 0 {
-                        let height = 2 * random.next() - 1
-                        let ring = sqrt(max(0, 1 - height * height))
-                        direction = Vector(direction.x * ring, direction.y * ring, height, 0)
-                        let inner = distance.low.x, outer = distance.high.x
-                        if outer > inner, inner >= 0 {
-                            let t = (position.x - inner) / (outer - inner)
-                            position.x = cbrt(inner * inner * inner * (1 - t) + outer * outer * outer * t)
-                        }
-                    } else {
-                        direction.z = directions.x == 0 ? direction.x : direction.y
-                    }
-                }
-                direction *= directions
-                if sign.x != 0 { direction.x = abs(direction.x) * sign.x }
-                if sign.y != 0 { direction.y = abs(direction.y) * sign.y }
-                if sign.z != 0 { direction.z = abs(direction.z) * sign.z }
-                heading = direction
-                position = direction * position.x
-            } else {
-                position *= directions
-                if sign.x != 0 { position.x = abs(position.x) * sign.x }
-                if sign.y != 0 { position.y = abs(position.y) * sign.y }
-                if world != nil, sign.z != 0 { position.z = abs(position.z) * sign.z }
-                heading = position
-            }
-            let sequenceSpeed = sequence?.apply(birth: birth, pointer: pointer,
-                                                position: &position, random: &motion) ?? .zero
-            if let cursor = rope?.cursor {
-                guard let anchor = cursor.position(at: start) else { continue }
-                position += anchor
-            }
-            let spawn = position + offset
+            var position: Vector
+            let spawn: Vector
             var speed = Vector.zero
-            if gravity != nil {
-                let planar = hypot(heading.x, heading.y)
-                let unit = heading / max(0.0001, world == nil ? planar : hypot(planar, heading.z))
-                speed = velocity.sample(&random) + unit * radialSpeed.sample(&random).x + sequenceSpeed
-                for gust in gusts { speed += gust.sample(birth: start, random: &motion) }
-                speed *= speedMultiplier
+            if let launch {
+                spawn = Vector(launch.position.x, launch.position.y, 0, 0)
+                speed = Vector(launch.velocity.x, launch.velocity.y, 0, 0)
+                random.state = launch.random
+            } else {
+                position = distance.sample(&random)
+                let heading: Vector
+                if sphere {
+                    // The cone narrows around positive X. Preserve the sampled
+                    // heading even at zero radius so a point emitter can spray.
+                    let draw = random.next()
+                    let angle = cone == 0 ? 2 * .pi * draw : .pi * (2 * draw - 1) * (1 - cone)
+                    var direction = Vector(cos(angle), sin(angle), 0, 0)
+                    if (world != nil || mote != nil) && directions.z != 0 {
+                        // A full sphere has uniform polar height. A two-axis
+                        // emitter stays on its authored disk.
+                        if directions.x != 0 && directions.y != 0 {
+                            let height = 2 * random.next() - 1
+                            let ring = sqrt(max(0, 1 - height * height))
+                            direction = Vector(direction.x * ring, direction.y * ring, height, 0)
+                            let inner = distance.low.x, outer = distance.high.x
+                            if outer > inner, inner >= 0 {
+                                let t = (position.x - inner) / (outer - inner)
+                                position.x = cbrt(inner * inner * inner * (1 - t) + outer * outer * outer * t)
+                            }
+                        } else {
+                            direction.z = directions.x == 0 ? direction.x : direction.y
+                        }
+                    }
+                    direction *= directions
+                    if sign.x != 0 { direction.x = abs(direction.x) * sign.x }
+                    if sign.y != 0 { direction.y = abs(direction.y) * sign.y }
+                    if sign.z != 0 { direction.z = abs(direction.z) * sign.z }
+                    heading = direction
+                    position = direction * position.x
+                } else {
+                    position *= directions
+                    if sign.x != 0 { position.x = abs(position.x) * sign.x }
+                    if sign.y != 0 { position.y = abs(position.y) * sign.y }
+                    if world != nil, sign.z != 0 { position.z = abs(position.z) * sign.z }
+                    heading = position
+                }
+                let sequenceSpeed = sequence?.apply(birth: birth, pointer: pointer,
+                                                    position: &position, random: &motion) ?? .zero
+                if let cursor = rope?.cursor {
+                    guard let anchor = cursor.position(at: start) else { continue }
+                    position += anchor
+                }
+                spawn = position + offset
+                if gravity != nil {
+                    let planar = hypot(heading.x, heading.y)
+                    let unit = heading / max(0.0001, world == nil ? planar : hypot(planar, heading.z))
+                    speed = velocity.sample(&random) + unit * radialSpeed.scalar(&random) + sequenceSpeed
+                    for gust in gusts { speed += gust.sample(birth: start, random: &motion) }
+                    speed *= speedMultiplier
+                }
+                if record {
+                    launches.append(.init(position: SIMD2(spawn.x, spawn.y), velocity: SIMD2(speed.x, speed.y),
+                                          random: random.state, lifetime: lifetime))
+                }
             }
             func state(at age: Double) -> (point: Vector, speed: Vector, modulation: ParticleModulation) {
                 var rng = motion
@@ -634,27 +678,34 @@ private struct SpriteEmitter {
                 }
                 return (point + modulation.offset, current, modulation)
             }
-            let latest = state(at: age)
-            position = latest.point
-            let current = latest.speed, modulation = latest.modulation
+            let current: Vector
+            let modulation: ParticleModulation
+            if let travel = burstTravel, let gravity, birth < burst, alive {
+                let acceleration = gravity + wind
+                position = spawn + (speed * travel.velocity + acceleration * travel.acceleration)
+                current = speed * travel.damping + acceleration * travel.velocity
+                modulation = ParticleModulation()
+            } else {
+                (position, current, modulation) = state(at: age)
+            }
             if events.enabled {
                 guard events.samples.count < SpriteBatch.window else { throw SceneDrawingError.budget("particle events") }
                 events.samples.append(.init(key: key, spawn: spawn, position: position,
                                             age: elapsedAge, lifetime: lifetime, alive: alive))
             }
             guard alive else { continue }
-            let diameter = size.sample(&random).x * sizeMultiplier * modulation.size * (sizeChange?.at(progress).x ?? 1)
+            let diameter = size.scalar(&random) * sizeMultiplier * modulation.size * (sizeChange?.at(progress).x ?? 1)
             guard diameter > 0 else { continue }
             guard diameter <= 65_536, abs(position.x) < 16_777_216, abs(position.y) < 16_777_216 else {
                 throw SceneDrawingError.budget("particle geometry")
             }
-            var angle = rotation.sample(&random).z
-            let angularVelocity = spin.sample(&random).z
+            var angle = rotation.scalar(&random, lane: 2)
+            let angularVelocity = spin.scalar(&random, lane: 2)
             if let angularForce {
                 let turn = ParticleTravel(age: age, drag: angularDrag)
                 angle += angularVelocity * turn.velocity + angularForce * turn.acceleration
             }
-            var alpha = opacity.sample(&random).x * opacityMultiplier * modulation.alpha * (alphaChange?.at(progress).x ?? 1)
+            var alpha = opacity.scalar(&random) * opacityMultiplier * modulation.alpha * (alphaChange?.at(progress).x ?? 1)
             if progress < fadeIn { alpha *= progress / fadeIn }
             if progress > fadeOut { alpha *= (1 - progress) / (1 - fadeOut) }
             let tint = color.sampleColor(&random) * colorMultiplier * (colorChange?.at(progress) ?? .white)
@@ -670,7 +721,7 @@ private struct SpriteEmitter {
                         path.append(.init(position: point, width: width, tint: tint, alpha: alpha))
                     }
                     if try rope.draw(path, image: source, transform: transform, blend: blend,
-                                     canvas: &canvas, sink: sink) { drawn = true }
+                                     canvas: &canvas, sink: ropeSink) { drawn = true }
                 } else {
                     guard knots.count < SpriteBatch.window else { throw SceneDrawingError.budget("rope knots") }
                     knots.append(.init(position: position, width: width, tint: tint, alpha: max(0, alpha)))
@@ -686,21 +737,39 @@ private struct SpriteEmitter {
                 center = visible.placement
                 tangent = visible.velocity
             } else {
-                center = transform.translatedBy(x: position.x, y: position.y)
+                center = CGAffineTransform(a: transform.a, b: transform.b, c: transform.c, d: transform.d,
+                    tx: transform.tx + (transform.a * position.x + transform.c * position.y),
+                    ty: transform.ty + (transform.b * position.x + transform.d * position.y))
                 tangent = CGPoint(x: current.x, y: current.y)
             }
-            let scale = diameter * spriteScale / source.extent.width
+            let scale = diameter * spriteScale / extent.width
             var stretch = 1.0
+            let radians = angle * .pi / 180
+            var cosine = radians == 0 ? 1 : cos(radians)
+            var sine = radians == 0 ? 0 : sin(radians)
             if let trail {
                 let speed = hypot(tangent.x, tangent.y)
                 stretch = trail.stretch(at: speed)
-                if speed > 1e-6 { angle += atan2(-tangent.x, tangent.y) * 180 / .pi }
+                if speed > 1e-6 {
+                    // The normalized velocity is the trail's local Y axis.
+                    // Combine it with the random spin without atan2.
+                    let x = tangent.x / speed, y = tangent.y / speed
+                    (cosine, sine) = (cosine * y + sine * x, sine * y - cosine * x)
+                }
             }
             guard stretch > 0 else { continue }
-            let placement = center
-                .rotated(by: angle * .pi / 180).scaledBy(x: scale, y: scale * stretch)
-                .translatedBy(x: -source.extent.midX, y: -source.extent.midY)
-            let bounds = source.extent.applying(placement)
+            let a = (center.a * cosine + center.c * sine) * scale
+            let b = (center.b * cosine + center.d * sine) * scale
+            let c = (center.c * cosine - center.a * sine) * scale * stretch
+            let d = (center.d * cosine - center.b * sine) * scale * stretch
+            let placement = CGAffineTransform(a: a, b: b, c: c, d: d,
+                tx: center.tx - (a * extent.midX + c * extent.midY),
+                ty: center.ty - (b * extent.midX + d * extent.midY))
+            if let batch, mote == nil, sheet == nil {
+                if try batch.appendSprite(source, extent, placement, tint, alpha, blend) { drawn = true }
+                continue
+            }
+            let bounds = extent.applying(placement)
             guard bounds.intersects(output) else { continue }
             guard bounds.width < 16_777_216, bounds.height < 16_777_216 else {
                 throw SceneDrawingError.budget("particle coverage")
@@ -720,8 +789,11 @@ private struct SpriteEmitter {
             }
             drawn = true
         }
+        if record, launches.count == ranks.count {
+            cache?.remember(launches, for: identity, instance: instance)
+        }
         if let rope, !knots.isEmpty {
-            return try rope.draw(knots, image: source, transform: transform, blend: blend, canvas: &canvas, sink: sink)
+            return try rope.draw(knots, image: source, transform: transform, blend: blend, canvas: &canvas, sink: ropeSink)
         }
         return drawn
     }

@@ -396,7 +396,12 @@ final class SceneResources {
             .clamped(to: 0...1)
         if genericImage || parameters["reflectivity"] != nil || flags["REFLECTION"] != nil {
             let enabled = try bindings.scalar(flags, "REFLECTION", parameters["reflectivity"] == nil ? 0 : 1)
-            result.reflectivity = try enabled == 0 ? 0 : bindings.scalar(parameters, "reflectivity", 1).clamped(to: 0...64)
+            // Some image exports enable the reflection variant on every
+            // layer even when there is no reflection channel or material
+            // strength. Only an actual packed map implies full reflectivity.
+            let mapped = textures.indices.contains(2) && (textures[2] as? String)?.isEmpty == false
+            let fallback = genericImage && !mapped ? 0.0 : 1.0
+            result.reflectivity = try enabled == 0 ? 0 : bindings.scalar(parameters, "reflectivity", fallback).clamped(to: 0...64)
         }
         result.specularTint = try bindings.vector(parameters, "speculartint", .white)
         result.emissiveColor = try bindings.vector(parameters, "emissivecolor", .white)
@@ -428,6 +433,7 @@ struct Texture {
     let first: CIImage
     private(set) var wrapped: CIImage?
     private(set) var texFormat: Int?
+    private(set) var normalizedArtwork = false
     private(set) var repeatsAtEdges = false
     private(set) var nearestSampling = false
     private(set) var pageSize: CGSize?
@@ -467,6 +473,13 @@ struct Texture {
         let images = decoded.images, samples = decoded.frames
         guard let base = images.first, images.count <= 256, samples.count <= 4096 else {
             throw SceneDrawingError.budget("texture atlas")
+        }
+        // Raw TEX pixel decoders use DeviceRGB or DeviceGray. A
+        // color-managed wide-gamut image or floating-point source must
+        // still take the half-float upload path.
+        if let space = base.colorSpace, base.bitsPerComponent == 8 {
+            normalizedArtwork = space.name == CGColorSpace.sRGB || space == CGColorSpaceCreateDeviceRGB()
+                || space == CGColorSpaceCreateDeviceGray()
         }
         for image in images {
             guard image.height > 0, image.bytesPerRow <= remaining / image.height else {

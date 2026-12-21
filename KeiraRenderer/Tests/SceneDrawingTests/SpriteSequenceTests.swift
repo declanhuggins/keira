@@ -77,6 +77,27 @@ final class SpriteSequenceTests: XCTestCase {
         }
     }
 
+    func testDirectSpriteAttachmentRequiresExclusiveCanvasAndNoRefraction() throws {
+        let stream = try SceneCommands()
+        let pass = try SpritePass(stream: stream)
+        let sprite = CIImage(color: .white).cropped(to: pixel)
+        let background = CIImage(color: .black).cropped(to: pixel)
+        func draw(_ input: CIImage, strength: Double = 0) throws -> CIImage {
+            let batch = pass.batch(pixel, over: input, normalMap: nil, refraction: strength, budget: ParticleFrameBudget())
+            try batch.append(sprite, .identity, .white, 0.5, .normal)
+            return try pass.draw(batch, over: input, normalMap: nil, refraction: strength)
+        }
+        try stream.frame {
+            let first = try draw(background)
+            let texture = try XCTUnwrap(stream.texture(for: first))
+            let second = try draw(first)
+            XCTAssertNil(stream.texture(for: first))
+            XCTAssertTrue(stream.texture(for: second) === texture)
+            let refracted = try draw(second, strength: 0.5)
+            XCTAssertFalse(try XCTUnwrap(stream.texture(for: refracted)) === texture)
+        }
+    }
+
     func testMaskTilesShareDrawAndUploadWithoutNeighborBleed() throws {
         let frames = frames()
         let sequence = try XCTUnwrap(SpriteSequence(frames, spec: [:], bindings: Bindings([:]), coverage: true))

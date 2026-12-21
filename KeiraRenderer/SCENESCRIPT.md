@@ -32,8 +32,10 @@ on the selected layers still run, including clock, date and language changes.
 The provider can retain a serialized value for an unsupported cursor or
 media callback, layer lookup, texture animation lookup or string replacement
 on selected layer and effect properties. This requires an explicit saved value.
-A color that reads vector components exclusively from those skipped writers
-can also retain its saved tint. Particle instance rate uses the saved rate
+A tint that reads vector components only from skipped writers or directly
+forwards a missing color can retain its saved value. A text queue that
+depends entirely on missing media labels can also retain saved text. A
+live writer or a script-defined alternate value keeps the binding active. Particle instance rate uses the saved rate
 to keep births reproducible on a seek. These substitutions leave property
 overrides intact and count toward the reported skipped bindings. Budget
 violations, general syntax errors and runtime failures still fail playback.
@@ -44,8 +46,9 @@ The renderer parses source once into a Swift expression tree. It exposes
 specific math and vector operations, local variables, per-script globals,
 conditionals, assignments, counted loops and script-local functions. A script
 can read and write its own bound property through `thisLayer` or `thisObject`.
-The interpreter has no JavaScript engine, JIT, dynamic function calls, imports,
-file access, network, dynamic code evaluation or object reflection. Unsupported
+The interpreter has no JavaScript engine, JIT, dynamic function calls,
+external module loader, file access, network, dynamic code evaluation or
+object reflection. Unsupported
 syntax fails during loading. Invalid operations and nonfinite property results
 fail the frame before publishing any of that frame’s script values.
 
@@ -87,8 +90,11 @@ fail the frame before publishing any of that frame’s script values.
   one clock reading per frame.
 - [Pointer coordinates](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/IInput.html)
   use a top-left screen origin and a bottom-left world origin with centered
-  aspect fill. Missing input uses the center. Click events, drag capture and
-  per-layer hit testing are unavailable.
+  aspect fill. Missing input uses the center for position queries without
+  synthesizing hover events. The [cursor handlers](https://docs.wallpaperengine.io/en/scene/scenescript/reference/event/cursor.html)
+  `cursorEnter`, `cursorMove` and `cursorLeave` use rectangular 2D image and
+  text bounds, including transparent pixels. Turning off `solid` suppresses
+  hits. Buttons, drag capture and model or bone hits remain unsupported.
 - A top-level `engine.registerAudioBuffers` declaration requests
   [audio bands](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/AudioBuffers.html).
   The interpreter only receives host-provided values. Without separate audio
@@ -96,6 +102,17 @@ fail the frame before publishing any of that frame’s script values.
   left followed by right. Adjacent bins are averaged for 16 or 32 bands.
 
 ## Functions, loops and values
+
+- Namespace imports resolve to three fixed Swift implementations. [WEMath](https://docs.wallpaperengine.io/en/scene/scenescript/reference/module/WEMath.html)
+  provides angle conversion constants, mixing and smooth steps. [WEColor](https://docs.wallpaperengine.io/en/scene/scenescript/reference/module/WEColor.html)
+  converts between RGB and HSV and scales RGB between normalized and byte
+  ranges. [WEVector](https://docs.wallpaperengine.io/en/scene/scenescript/reference/module/WEVector.html)
+  converts degrees to a 2D direction and back. The zero vector yields zero
+  degrees. Imports cannot resolve paths, URLs or other module names.
+- Bounded literal lists support selected `forEach` callbacks. The interpreter
+  also handles assignment expressions, text indexing, `typeof` and a limited
+  `instanceof String` check. See the [feature map](../docs/SCENE_FEATURE_COVERAGE.md)
+  for remaining API gaps.
 
 - Direct calls can refer to a named, non-exported, top-level function declared
   anywhere in the same script. The [resize event guide](https://docs.wallpaperengine.io/en/scene/scenescript/reference/event/resizeScreen.html)

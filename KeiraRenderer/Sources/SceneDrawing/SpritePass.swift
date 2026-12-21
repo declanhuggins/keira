@@ -50,6 +50,7 @@ final class SpriteBatch {
     private let budget: ParticleFrameBudget
     private var sourcePixels = 0.0
     let bounds: CGRect
+    var bursts: ParticleBursts?
     fileprivate var flush: ((SpriteBatch) throws -> MTLTexture)?
     fileprivate var intermediate: MTLTexture?
     fileprivate var firstTexture: CIImage?
@@ -77,15 +78,37 @@ final class SpriteBatch {
     func appendTile(_ image: CIImage, _ matrix: CGAffineTransform, _ tint: Vector,
                     _ opacity: Double, _ blend: Blend, page: CIImage, tile: SIMD4<Float>,
                     edges: SIMD2<Float> = .zero) throws {
+        _ = try appendSprite(image, image.extent, matrix, tint, opacity, blend, page: page, tile: tile, edges: edges)
+    }
+
+    /// The emitter knows the source extent for the entire run. Clip once
+    /// here and charge the same integral overlap to the shared budget.
+    func appendSprite(_ image: CIImage, _ extent: CGRect, _ matrix: CGAffineTransform,
+                      _ tint: Vector, _ opacity: Double, _ blend: Blend, page atlas: CIImage? = nil,
+                      tile: SIMD4<Float> = SIMD4(0, 0, 1, 1), edges: SIMD2<Float> = .zero) throws -> Bool {
+        let page = atlas ?? image
         let add: Bool
         switch blend {
         case .normal: add = false
         case .filter("CIAdditionCompositing"): add = true
         default: throw SceneDrawingError.unsupported("instanced particle blend")
         }
-        let overlap = image.extent.applying(matrix).intersection(bounds)
-        guard !overlap.isEmpty else { return }
-        guard [matrix.a, matrix.b, matrix.c, matrix.d, matrix.tx, matrix.ty].allSatisfy({ abs($0) < 16_777_216 })
+        let width = extent.width, height = extent.height
+        let x0 = matrix.tx + matrix.a * extent.minX + matrix.c * extent.minY
+        let y0 = matrix.ty + matrix.b * extent.minX + matrix.d * extent.minY
+        let ax = matrix.a * width, ay = matrix.b * width
+        let bx = matrix.c * height, by = matrix.d * height
+        let right = min(bounds.maxX, x0 + max(0, ax) + max(0, bx))
+        let left = max(bounds.minX, x0 + min(0, ax) + min(0, bx))
+        let top = min(bounds.maxY, y0 + max(0, ay) + max(0, by))
+        let bottom = max(bounds.minY, y0 + min(0, ay) + min(0, by))
+        guard right > left, top > bottom else { return false }
+        guard abs(ax) + abs(bx) < 16_777_216, abs(ay) + abs(by) < 16_777_216 else {
+            throw SceneDrawingError.budget("particle coverage")
+        }
+        guard abs(matrix.a) < 16_777_216, abs(matrix.b) < 16_777_216,
+              abs(matrix.c) < 16_777_216, abs(matrix.d) < 16_777_216,
+              abs(matrix.tx) < 16_777_216, abs(matrix.ty) < 16_777_216
         else { throw SceneDrawingError.budget("particle geometry") }
         // Flush only when a new visible sprite is ready to be appended.
         // The caller can always finish the last nonempty window normally.
@@ -101,19 +124,19 @@ final class SpriteBatch {
             startsRun = true
         }
         if firstTexture == nil { firstTexture = page }
-        try budget.draw(area: overlap.integral.width * overlap.integral.height, startsRun: startsRun)
+        let fill = (ceil(right) - floor(left)) * (ceil(top) - floor(bottom))
+        try budget.draw(area: fill, startsRun: startsRun)
         if startsRun {
             sourcePixels += area
             runs.append(Run(source: page, additive: add, immutable: page === immutableSource, start: instances.count))
         }
-        let size = image.extent.size
-        let axes = SIMD4(Float(matrix.a * size.width), Float(matrix.b * size.width),
-                         Float(matrix.c * size.height), Float(matrix.d * size.height))
+        let axes = SIMD4(Float(ax), Float(ay), Float(bx), Float(by))
         let pos = SIMD4(Float(matrix.tx), Float(matrix.ty), edges.x, edges.y)
         let maxOpacity = edges.y > 0 ? 32.0 : 1.0
         let color = SIMD4(Float(tint.x.clamped(to: 0...32)), Float(tint.y.clamped(to: 0...32)),
                           Float(tint.z.clamped(to: 0...32)), Float(opacity.clamped(to: 0...maxOpacity)))
         instances.append(Instance(axes: axes, placement: pos, color: color, tile: tile))
+        return true
     }
 }
 
@@ -127,6 +150,7 @@ final class SpritePass {
     private var uploads = [ObjectIdentifier: (CIImage, MTLTexture)]()
     private(set) var cachedBytes = 0
     private var uploadGeneration = 0
+    private let bursts = ParticleBursts()
 
     init(stream: SceneCommands? = nil) throws {
         let stream = try stream ?? SceneCommands()
@@ -153,6 +177,7 @@ final class SpritePass {
     func batch(_ bounds: CGRect, over background: CIImage, normalMap: CIImage?, refraction: Double,
                budget: ParticleFrameBudget) -> SpriteBatch {
         let result = SpriteBatch(bounds, budget: budget)
+        result.bursts = bursts
         result.flush = { [self] page in
             try drawPage(page, over: background, normalMap: normalMap, refraction: refraction)
         }
@@ -171,6 +196,7 @@ final class SpritePass {
         guard let image = CIImage(mtlTexture: output, options: [.colorSpace: space]) else {
             throw SceneDrawingError.invalid("particle output")
         }
+        stream.registerCanvas(image, texture: output)
         return image
     }
 
@@ -187,9 +213,19 @@ final class SpritePass {
         var sampled = [ObjectIdentifier: MTLTexture]()
         var staged = [(CIImage, MTLTexture)]()
         var stagedBytes = 0
-        // Later pages load and blend into the same private attachment.
-        // Account for it even when no new background upload is needed.
-        var pixels = batch.intermediate.map { $0.width * $0.height } ?? 0
+        // Reuse a sole-owner render target only when no sprite, normal
+        // map or refraction pass needs to sample its earlier contents.
+        var target = batch.intermediate
+        if target == nil, refraction == 0, normalMap !== background,
+           !batch.runs.contains(where: { $0.source === background }),
+           background.extent == batch.bounds, let previous = stream.takeCanvas(background),
+           previous.pixelFormat == .rgba16Float, previous.usage.contains([.renderTarget, .shaderRead]),
+           CGFloat(previous.width) == batch.bounds.width, CGFloat(previous.height) == batch.bounds.height,
+           previous.width * previous.height <= 33_554_432 {
+            target = previous
+        }
+        // Retained attachments still count against the per-pass budget.
+        var pixels = target.map { $0.width * $0.height } ?? 0
         var reused = pixels
         func upload(_ image: CIImage, copy: Bool = false, immutable: Bool = false) throws -> MTLTexture {
             let key = ObjectIdentifier(image)
@@ -200,6 +236,12 @@ final class SpritePass {
             pixels += Int(rect.width * rect.height)
             guard pixels <= 50_331_648 else { throw SceneDrawingError.budget("sprite surface memory") }
             if immutable, let (_, texture) = uploads[key] {
+                reused += texture.width * texture.height
+                sampled[key] = texture
+                return texture
+            }
+            if !copy, let texture = stream.texture(for: image), texture.usage.contains(.shaderRead),
+               CGFloat(texture.width) == rect.width, CGFloat(texture.height) == rect.height {
                 reused += texture.width * texture.height
                 sampled[key] = texture
                 return texture
@@ -220,7 +262,7 @@ final class SpritePass {
             if !copy { sampled[key] = tex }
             return tex
         }
-        let output = try batch.intermediate ?? upload(background, copy: true)
+        let output = try target ?? upload(background, copy: true)
         let textures = try batch.runs.map { try upload($0.source, immutable: $0.immutable) }
         let backdrop = try refraction != 0 ? upload(background) : textures[0]
         let normals = try normalMap.map { try upload($0) } ?? textures[0]

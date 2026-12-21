@@ -91,6 +91,7 @@ final class Playback {
     private let window: NSWindow?
     private var surface: IOSurfaceRef?
     private var surfaceOutput: SurfacePresentation?
+    private lazy var metalPresentation = MetalPresentation(device: queue.device)
     private var clock = SceneFrameClock()
     private var timer: Timer?
     private var displayLink: CADisplayLink?
@@ -261,50 +262,57 @@ final class Playback {
         tick(presentationTime: link.targetTimestamp)
     }
 
-    private func image(consumingQueue: MTLCommandQueue? = nil) throws -> CIImage {
+    private func frame(consumingQueue: MTLCommandQueue?) throws -> SceneFrames.Frame {
         if config.interaction {
             let mouse = NSEvent.mouseLocation
             pointer = CGPoint(x: (mouse.x - screenRect.minX) / screenRect.width,
                               y: (screenRect.maxY - mouse.y) / screenRect.height)
         }
-        return try frames.image(at: clock.seconds, bounds: bounds, scale: budget.scale,
+        return try frames.frame(at: clock.seconds, bounds: bounds, scale: budget.scale,
                                 pointer: pointer, spectrum: spectrum, consumingQueue: consumingQueue)
     }
 
-    private func present(_ makeImage: @autoclosure () throws -> CIImage,
-                         on target: IOSurfaceRef? = nil, streaming: Bool = false) throws {
-        if !streaming {
-            desktopFrames.waitUntilIdle()
-            if let surface = target ?? surface {
-                gpu.render(try makeImage(), to: surface, bounds: bounds, colorSpace: color)
-                return
-            }
-        }
-        guard layer != nil || surfaceOutput != nil else { return }
-        let drawable = layer?.nextDrawable()
-        if layer != nil && drawable == nil {
-            // The compositor can temporarily withdraw the drawable
-            // pool during a display transition. Retry on the next tick.
-            if streaming { return }
-            throw ProviderError.frame
-        }
-        // Acquire a destination first. A dropped drawable must not enqueue
-        // unconsumed scene work outside the desktop's two-frame bound.
-        let image = try makeImage()
-        guard let buffer = queue.makeCommandBuffer() else { throw ProviderError.frame }
-        if let drawable {
-            gpu.render(image, to: drawable.texture, commandBuffer: buffer, bounds: bounds, colorSpace: color)
-            buffer.present(drawable)
-        } else if let surfaceOutput {
-            surfaceOutput.encode(image, using: gpu, color: color, buffer: buffer)
-        }
-        if streaming {
-            try desktopFrames.submit(buffer)
+    private func image() throws -> CIImage {
+        try frames.image(for: frame(consumingQueue: nil), bounds: bounds)
+    }
+
+    private func present(_ makeImage: @autoclosure () throws -> CIImage, on target: IOSurfaceRef? = nil) throws {
+        desktopFrames.waitUntilIdle()
+        if let surface = target ?? surface {
+            gpu.render(try makeImage(), to: surface, bounds: bounds, colorSpace: color)
             return
         }
+        guard let layer else { return }
+        guard let drawable = layer.nextDrawable() else { throw ProviderError.frame }
+        let image = try makeImage()
+        guard let buffer = queue.makeCommandBuffer() else { throw ProviderError.frame }
+        gpu.render(image, to: drawable.texture, commandBuffer: buffer, bounds: bounds, colorSpace: color)
+        buffer.present(drawable)
         buffer.commit()
         buffer.waitUntilCompleted()
         guard buffer.status == .completed else { throw ProviderError.frame }
+    }
+
+    private func stream() throws {
+        // Acquire the destination before requesting a temporary canvas. The
+        // compositor can withdraw drawables during a display transition.
+        let drawable = layer?.nextDrawable()
+        guard let output = drawable?.texture ?? surfaceOutput?.texture else { return }
+        let frame = try frame(consumingQueue: queue)
+        guard let buffer = queue.makeCommandBuffer() else { throw ProviderError.frame }
+        let input = frames.canPresentDirectly(frame, bounds: bounds)
+            ? frames.composition.presentationTexture(for: frame.source) : nil
+        let rendered = input.flatMap { metalPresentation?.encode(input: $0, output: output, buffer: buffer) }
+        if rendered != true {
+            let image = try frames.image(for: frame, bounds: bounds)
+            if let surfaceOutput {
+                surfaceOutput.encode(image, using: gpu, color: color, buffer: buffer)
+            } else {
+                gpu.render(image, to: output, commandBuffer: buffer, bounds: bounds, colorSpace: color)
+            }
+        }
+        if let drawable { buffer.present(drawable) }
+        try desktopFrames.submit(buffer)
     }
 
     private func tick(presentationTime: Double? = nil) {
@@ -320,7 +328,8 @@ final class Playback {
             // accepted tick advances through any missed display intervals.
             if !paused { clock.advance(to: presentationTime ?? now, rate: config.rate) }
             try autoreleasepool {
-                try present(image(consumingQueue: streaming ? queue : nil), streaming: streaming)
+                if streaming { try stream() }
+                else { try present(image()) }
             }
             budget.observe(CACurrentMediaTime() - now)
             needsFrame = false

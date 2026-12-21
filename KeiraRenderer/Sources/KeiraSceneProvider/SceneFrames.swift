@@ -50,8 +50,20 @@ final class SceneFrames {
 
     func mute(_ muted: Bool) { config.muted = muted }
 
+    struct Frame {
+        let source: CIImage
+        let inputSize: CGSize
+        let outputSize: CGSize
+    }
+
     func image(at seconds: Double, bounds: CGRect, scale: Double, pointer: CGPoint?,
                spectrum: [Float], consumingQueue: MTLCommandQueue? = nil) throws -> CIImage {
+        try image(for: frame(at: seconds, bounds: bounds, scale: scale, pointer: pointer,
+                             spectrum: spectrum, consumingQueue: consumingQueue), bounds: bounds)
+    }
+
+    func frame(at seconds: Double, bounds: CGRect, scale: Double, pointer: CGPoint?,
+               spectrum: [Float], consumingQueue: MTLCommandQueue?) throws -> Frame {
         let canvas = composition.canvasSize
         let fit = min(bounds.width / canvas.width, bounds.height / canvas.height)
         let fitted = CGSize(width: max(1, (canvas.width * fit).rounded()),
@@ -60,9 +72,23 @@ final class SceneFrames {
         let target = config.scaling == 2 || stretch ? bounds.size : fitted
         let extent = CGSize(width: max(1, (target.width * scale).rounded()),
                             height: max(1, (target.height * scale).rounded()))
-        var image = try composition.frame(at: seconds, size: extent, pointer: pointer, spectrum: spectrum,
-                                          screenSize: bounds.size, stretch: stretch, consumingQueue: consumingQueue)
-        let output = config.scaling == 1 ? target : bounds.size
+        let image = try composition.frame(at: seconds, size: extent, pointer: pointer, spectrum: spectrum,
+                                         screenSize: bounds.size, stretch: stretch, consumingQueue: consumingQueue)
+        return Frame(source: image, inputSize: extent, outputSize: config.scaling == 1 ? target : bounds.size)
+    }
+
+    /// Only the final full-viewport SDR copy and upscale can skip the CI graph.
+    /// Native surfaces owned by the extension may already have host-side framing.
+    func canPresentDirectly(_ frame: Frame, bounds: CGRect) -> Bool {
+        !composition.requiresLinearColor && frame.outputSize == bounds.size &&
+            frame.source.extent == CGRect(origin: .zero, size: frame.inputSize) &&
+            filters.isEmpty && tint == nil &&
+            ((config.session != nil && !config.framePixels) || config.transform(in: bounds.size).isIdentity)
+    }
+
+    func image(for frame: Frame, bounds: CGRect) throws -> CIImage {
+        var image = frame.source
+        let output = frame.outputSize, extent = frame.inputSize
         if output != extent {
             let sx = output.width / extent.width
             let sy = output.height / extent.height

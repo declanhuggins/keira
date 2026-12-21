@@ -12,6 +12,7 @@ struct SceneBloom {
     private let tint: Track
     private let scatter: Double
     private let levels: Int
+    private let glow = MetalBloom()
 
     init(_ general: Object, bindings: Bindings) throws {
         hdr = try bindings.scalar(general, "bloomhdr") != 0
@@ -26,6 +27,18 @@ struct SceneBloom {
     }
 
     var isStatic: Bool { intensity.isConstant && threshold.isConstant && tint.isConstant }
+
+    func apply(_ image: CIImage, time: Double, linearSource: Bool, stream: SceneCommands?) throws -> CIImage {
+        if enabled, !hdr, !linearSource, let stream, stream.hasOrderedConsumer, let canvas = stream.texture(for: image) {
+            let strength = intensity.at(time).x.clamped(to: 0...8)
+            guard strength > 0 else { return image }
+            if let result = try glow.apply(canvas, stream: stream, tint: tint.at(time) * strength,
+                                           cutoff: threshold.at(time).x.clamped(to: 0...1)) {
+                return result
+            }
+        }
+        return apply(image, time: time, linearSource: linearSource)
+    }
 
     func apply(_ image: CIImage, time: Double, linearSource: Bool = false) -> CIImage {
         if !hdr {

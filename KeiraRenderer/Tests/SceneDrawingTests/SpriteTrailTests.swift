@@ -35,6 +35,76 @@ final class SpriteTrailTests: XCTestCase {
         XCTAssertEqual(try render(system, time: 1, pointer: CGPoint(x: 60, y: 40)), reference)
     }
 
+    func testBatchedBurstPreservesBallisticMotionAndTrailSpin() throws {
+        let system = try fixture(renderer: ["name": "spritetrail", "length": 1, "maxlength": 4],
+                                 speed: 12, rise: 16, drag: 0.25, spin: 31, count: 9)
+        let source = system.material.texture.first
+        let bounds = CGRect(x: 0, y: 0, width: 160, height: 160)
+        var canvas = CIImage(color: .black).cropped(to: bounds)
+        let transform = CGAffineTransform(translationX: 80, y: 80).rotated(by: 0.25).scaledBy(x: -1, y: 1.2)
+        let travel = (1 - exp(-0.25)) / 0.25
+        let expected = transform.translatedBy(x: 12 * travel, y: 16 * travel)
+            .rotated(by: 31 * .pi / 180 + atan2(-12, 16))
+            .scaledBy(x: 1, y: 4)
+            .translatedBy(x: -4, y: -4)
+        let batch = SpriteBatch(bounds)
+        XCTAssertTrue(try system.draw(source, time: 1, transform: transform, blend: .normal,
+                                      canvas: &canvas, batch: batch))
+        XCTAssertEqual(batch.instances.count, 9)
+        XCTAssertEqual(batch.runs.count, 1)
+        for sprite in batch.instances {
+            XCTAssertEqual(sprite.axes.x, Float(8 * expected.a), accuracy: 1e-5)
+            XCTAssertEqual(sprite.axes.y, Float(8 * expected.b), accuracy: 1e-5)
+            XCTAssertEqual(sprite.axes.z, Float(8 * expected.c), accuracy: 1e-5)
+            XCTAssertEqual(sprite.axes.w, Float(8 * expected.d), accuracy: 1e-5)
+            XCTAssertEqual(sprite.placement.x, Float(expected.tx), accuracy: 1e-5)
+            XCTAssertEqual(sprite.placement.y, Float(expected.ty), accuracy: 1e-5)
+        }
+        XCTAssertFalse(try system.draw(source, time: 1, transform: transform.translatedBy(x: 500, y: 0),
+                                       blend: .normal, canvas: &canvas, batch: batch))
+        XCTAssertEqual(batch.instances.count, 9)
+    }
+
+    func testBurstCacheRecomputesWindAppearanceAndFrameBudgets() throws {
+        let system = try fixture(renderer: ["name": "spritetrail", "length": 0.2, "maxlength": 4],
+                                 speed: 12, rise: 16, drag: 0.25, spin: 31, count: 512, spray: true)
+        let source = system.material.texture.first
+        let bounds = CGRect(x: 0, y: 0, width: 300, height: 300)
+        let cache = ParticleBursts()
+        func sample(_ time: Double, instance: UInt64, cache: ParticleBursts?,
+                    budget: ParticleFrameBudget = ParticleFrameBudget()) throws -> [SpriteBatch.Instance] {
+            var canvas = CIImage(color: .black).cropped(to: bounds)
+            let batch = SpriteBatch(bounds, budget: budget)
+            batch.bursts = cache
+            let appearance = ParticleAppearance(size: 1 + time / 4, opacity: 0.4,
+                                                tint: Vector(time / 3, 1, 0.5, 1))
+            _ = try system.draw(source, time: time, transform: CGAffineTransform(translationX: 120, y: 120),
+                                blend: .normal, canvas: &canvas, wind: CGSize(width: 10 * time, height: -4),
+                                budget: budget, batch: batch, instance: instance, inherited: appearance)
+            return batch.instances
+        }
+        let first = try sample(0.1, instance: 1, cache: cache)
+        XCTAssertEqual(first.count, 512)
+        XCTAssertEqual(cache.count, 512)
+        let other = try sample(0.1, instance: 2, cache: cache)
+        XCTAssertNotEqual(first.first?.placement, other.first?.placement)
+        XCTAssertEqual(cache.count, 1024)
+        for time in [1.9, 0.35, 0.1] {
+            let warm = try sample(time, instance: 1, cache: cache)
+            let cold = try sample(time, instance: 1, cache: nil)
+            XCTAssertEqual(warm.count, cold.count)
+            for (a, b) in zip(warm, cold) {
+                XCTAssertEqual(a.axes, b.axes)
+                XCTAssertEqual(a.placement, b.placement)
+                XCTAssertEqual(a.color, b.color)
+            }
+        }
+        XCTAssertEqual(cache.count, 1024)
+        let exhausted = ParticleFrameBudget()
+        try exhausted.simulate(65_536, work: 1)
+        XCTAssertThrowsError(try sample(0.1, instance: 1, cache: cache, budget: exhausted))
+    }
+
     func testRepulsionAndInvalidPointReferences() throws {
         let bindings = try Bindings([:])
         let spec: Object = ["controlpoint": [["id": 3, "offset": "25 0 0"] as Object]]
@@ -45,23 +115,29 @@ final class SpriteTrailTests: XCTestCase {
         XCTAssertThrowsError(try ParticleAttraction(["threshold": -1], system: spec, bindings: bindings))
     }
 
-    private func fixture(renderer: Object, speed: Double = 0, attraction: Double? = nil) throws -> SpriteSystem {
+    private func fixture(renderer: Object, speed: Double = 0, rise: Double = 0, drag: Double = 0,
+                         spin: Double = 0, count: Int = 1, spray: Bool = false,
+                         attraction: Double? = nil) throws -> SpriteSystem {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let image = CIImage(color: .red).cropped(to: CGRect(x: 0, y: 0, width: 8, height: 8))
         try context.writePNGRepresentation(of: image, to: directory.appending(path: "stamp.png"), format: .RGBA8,
                                            colorSpace: XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)))
-        var operators: [Object] = [["name": "movement"]]
+        var operators: [Object] = [["name": "movement", "drag": drag]]
         if let attraction {
             operators.append(["name": "controlpointattract", "controlpoint": 1, "threshold": 100, "scale": attraction])
         }
+        let emission: Object = spray
+            ? ["name": "sphererandom", "instantaneous": count, "rate": 0, "distancemax": 10, "speedmax": 20]
+            : ["name": "boxrandom", "instantaneous": count, "rate": 0]
         let setup: Object = [
             "renderer": [renderer], "material": "stamp.png", "operator": operators,
             "controlpoint": [["id": 1, "flags": 1]],
-            "emitter": [["name": "boxrandom", "instantaneous": 1, "rate": 0] as Object],
-            "initializer": [["name": "lifetimerandom", "min": 3] as Object,
-                            ["name": "velocityrandom", "min": "\(speed) 0 0"]]
+            "emitter": [emission],
+            "initializer": [["name": "lifetimerandom", "min": spray ? 1 : 3, "max": 3] as Object,
+                            ["name": "rotationrandom", "min": "0 0 \(spin)"],
+                            ["name": "velocityrandom", "min": "\(speed) \(rise) 0"]]
         ]
         let url = directory.appending(path: "layer.json")
         try JSONSerialization.data(withJSONObject: setup).write(to: url)

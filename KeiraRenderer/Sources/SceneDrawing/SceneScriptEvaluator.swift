@@ -31,6 +31,7 @@ struct ScriptState {
     var text: String?
     var randomState: UInt64
     var initialized = false
+    var hover: ScriptCursor?
     var globals = [String: ScriptVariable]()
 
     /// xorshift64* produces a repeatable sequence per binding. Staging the
@@ -113,6 +114,17 @@ final class ScriptEvaluator {
             if !frame.changed.isEmpty { try event(.applyUserProperties, argument: .namespace(.changes)) }
             if frame.resized { try event(.resizeScreen, argument: .size(frame.size)) }
         }
+        if let layer = slot.cursorLayer {
+            let hit = frame.cursorHits[layer]
+            if let hit, hit.inside {
+                if state.hover == nil { try event(.cursorEnter, argument: .cursor(hit)) }
+                if state.hover?.world != hit.world { try event(.cursorMove, argument: .cursor(hit)) }
+                state.hover = hit
+            } else if let previous = state.hover {
+                try event(.cursorLeave, argument: .cursor(hit ?? previous))
+                state.hover = nil
+            }
+        }
         try event(.update, argument: current, writesProperty: true)
         return state
     }
@@ -147,6 +159,16 @@ final class ScriptEvaluator {
                 try assign(name, field: field, operation: operation, rhs: rhs)
             case .invoke(let expression):
                 _ = try evaluate(expression)
+            case .forEach(let name, let item, let index, let body):
+                guard case .labels(let labels) = try evaluate(.variable(name)) else { throw Value.invalid }
+                for (offset, text) in labels.enumerated() {
+                    try frame.budget.step()
+                    var scope = [item: ScriptVariable(value: .text(text), constant: false)]
+                    if let index { scope[index] = ScriptVariable(value: .number(Double(offset)), constant: false) }
+                    scopes.append(scope)
+                    defer { scopes.removeLast() }
+                    _ = try execute(body)
+                }
             case .countedLoop(let name, let start, let condition, let delta, let body):
                 if let result = try loop(name, start: start, condition: condition, delta: delta, body: body) {
                     return result
@@ -226,9 +248,19 @@ final class ScriptEvaluator {
             default: throw SceneDrawingError.unsupported("SceneScript identifier")
             }
         case .member(let base, let name): return try member(evaluate(base), name)
+        case .store(let name, let field, let expression):
+            let rhs = try evaluate(expression)
+            try assign(name, field: field, operation: "=", rhs: rhs)
+            return rhs
         case .index(let base, let key):
             let value = try evaluate(base), index = try evaluate(key)
             if case .text(let name) = index { return try member(value, name) }
+            if case .text(let text) = value {
+                guard let offset = try Int(exactly: index.scalar()), offset >= 0,
+                      offset < text.utf16.count else { return .undefined }
+                let unit = text.utf16[text.utf16.index(text.utf16.startIndex, offsetBy: offset)]
+                return .text(String(decoding: [unit], as: UTF16.self))
+            }
             if case .labels(let labels) = value {
                 guard let index = try Int(exactly: index.scalar()), labels.indices.contains(index) else {
                     throw Value.invalid
@@ -245,6 +277,16 @@ final class ScriptEvaluator {
         case .unary(let op, let expression):
             let value = try evaluate(expression)
             if op == "!" { return .boolean(!value.truthy) }
+            if op == "instanceof String" { return .boolean(false) }
+            if op == "typeof" {
+                switch value {
+                case .text: return .text("string")
+                case .number: return .text("number")
+                case .boolean: return .text("boolean")
+                case .undefined: return .text("undefined")
+                default: return .text("object")
+                }
+            }
             return try .number((op == "-" ? -1 : 1) * value.scalar())
         case .binary(let op, let left, let right):
             let first = try evaluate(left)
@@ -260,9 +302,16 @@ final class ScriptEvaluator {
 
     private func member(_ base: Value, _ field: String) throws -> Value {
         switch base {
+        case .cursor(let cursor):
+            if field == "worldPosition" { return .vector(cursor.world, 3) }
+            if field == "localPosition" { return .vector(cursor.local, 3) }
+            if field == "hitBox" { return .undefined }
         case .namespace(.math):
             if field == "PI" { return .number(.pi) }
             if field == "E" { return .number(exp(1.0)) }
+        case .namespace(.weMath):
+            if field == "deg2rad" { return .number(.pi / 180) }
+            if field == "rad2deg" { return .number(180 / .pi) }
         case .namespace(.input):
             if field == "cursorWorldPosition" { return .vector(frame.worldPosition, 3) }
             if field == "cursorScreenPosition" { return .vector(frame.screenPosition, 2) }
@@ -320,6 +369,9 @@ final class ScriptEvaluator {
         switch receiver {
         case .namespace(.math) where method == .random && args.isEmpty: return .number(state.random())
         case .namespace(.math): return try Value.math(method, args)
+        case .namespace(.weMath): return try Value.weMath(method, args)
+        case .namespace(.weColor): return try Value.weColor(method, args)
+        case .namespace(.weVector): return try Value.weVector(method, args)
         case .namespace(.vec3) where method == .fromSpherical: return try Value.fromSpherical(args)
         case .namespace(.user), .namespace(.changes):
             guard method == .hasOwnProperty, args.count == 1, case .text(let key) = args[0] else {

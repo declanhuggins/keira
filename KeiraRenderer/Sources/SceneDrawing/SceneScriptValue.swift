@@ -5,7 +5,7 @@ import Foundation
 /// Values never reference arbitrary objects. A namespace names a fixed set of
 /// fields and an audio handle contains only a resolution and side.
 enum ScriptValue: Equatable {
-    enum Namespace { case engine, input, math, date, user, changes, layer, controls, vec3, shared }
+    enum Namespace { case engine, input, math, weMath, weColor, weVector, date, user, changes, layer, controls, vec3, shared }
     enum Channel: String { case left, right, average }
 
     case undefined
@@ -13,6 +13,7 @@ enum ScriptValue: Equatable {
     case boolean(Bool)
     case text(String)
     case vector(Vector, Int)
+    case cursor(ScriptCursor)
     case namespace(Namespace)
     case audio(Int)
     case bands(Int, Channel)

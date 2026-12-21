@@ -129,9 +129,11 @@ func document(_ data: Data, limit: Int, sceneScriptEnabled: Bool = false,
 private struct SavedScriptBindings {
     private var unsupported = Set<String>()
     private var missingTint = Set<String>()
+    private var missingText = Set<String>()
 
     init(sources: Set<String>) throws {
         var skippedWrites = Set<String>()
+        var mediaWrites = Set<String>()
         var liveWrites = Set<String>()
         for source in sources {
             let callback = source.contains(#/\bexport\s+function\s+(?:media\w+|cursor\w+)\s*\(/#)
@@ -146,21 +148,54 @@ private struct SavedScriptBindings {
                 }
             }
             for match in source.matches(of: #/\bshared\.(\w+)\s*=(?!=)/#) {
-                if unsupported.contains(source) { skippedWrites.insert(String(match.1)) }
-                else { liveWrites.insert(String(match.1)) }
+                if unsupported.contains(source) {
+                    skippedWrites.insert(String(match.1))
+                    if source.contains(#/\bexport\s+function\s+media\w+\s*\(/#) {
+                        mediaWrites.insert(String(match.1))
+                    }
+                } else { liveWrites.insert(String(match.1)) }
             }
         }
         // Keep ordinary reads of missing keys live, including explicit defaults.
-        // Only a vector component access with no remaining producer needs
-        // a saved tint. Enforce normal parse limits before replacing it.
+        // Enforce normal parse limits before replacing dependent bindings.
         let missing = skippedWrites.subtracting(liveWrites)
         guard !missing.isEmpty else { return }
-        for source in sources where !unsupported.contains(source) {
-            guard source.contains(#/\bshared\.\w+\.[xyzw]\b/#) else { continue }
-            let reads = source.matches(of: #/\bshared\.(\w+)/#)
-            guard reads.allSatisfy({ missing.contains(String($0.1)) }) else { continue }
-            _ = try SceneScriptProgram(source)
-            missingTint.insert(source)
+        for source in sources where !unsupported.contains(source) && source.contains("shared") {
+            let program = try SceneScriptProgram(source)
+            let reads = program.sharedReads
+            guard !reads.isEmpty, reads.isSubset(of: missing) else { continue }
+            if source.contains(#/\bshared\.\w+\.[xyzw]\b/#) { missingTint.insert(source) }
+            guard reads.count == 1, let key = reads.first, mediaWrites.contains(key) else { continue }
+            if Self.forwardsColor(program, key: key) { missingTint.insert(source) }
+            if Self.queuesText(program, key: key) { missingText.insert(source) }
+        }
+    }
+
+    private static func forwardsColor(_ program: SceneScriptProgram, key: String) -> Bool {
+        guard let setup = program.handlers[.applyUserProperties]?.body, setup.count == 1,
+              case .assign(let target, "color", "=", .member(.variable("shared"), key)) = setup[0],
+              target == "thisObject" || target == "thisLayer",
+              let update = program.handlers[.update]?.body, update.count == 1,
+              case .result(.member(.variable("shared"), key)) = update[0] else { return false }
+        return true
+    }
+
+    // A typewriter starts with a blank string and enqueues a media label
+    // only after a string type check. Preserve scripts with an else branch,
+    // a nonempty initial label or a separate fallback return value.
+    private static func queuesText(_ program: SceneScriptProgram, key: String) -> Bool {
+        guard let initBody = program.handlers[.initialize]?.body,
+              case .result(.literal(.text(""))) = initBody.last,
+              let update = program.handlers[.update], let parameter = update.parameters.first,
+              update.body.count >= 3, case .result(.variable(parameter)) = update.body.last,
+              case .declare(let local, .member(.variable("shared"), key), _) = update.body[0],
+              case .branch(let test, let yes, let no) = update.body[1], no.isEmpty, yes.count == 1,
+              case .assign(let queue, nil, "=", .variable(local)) = yes[0],
+              case .binary("||", .binary("===", .unary("typeof", .variable(local)), .literal(.text("string"))),
+                           .unary("instanceof String", .variable(local))) = test else { return false }
+        return program.globals.contains {
+            if case .declare(queue, .literal(.text("")), false) = $0 { return true }
+            return false
         }
     }
 
@@ -168,7 +203,8 @@ private struct SavedScriptBindings {
         for field in fields {
             guard var binding = object[field] as? Object, binding.present("value") != nil,
                   let source = binding["script"] as? String, !source.isEmpty else { continue }
-            guard unsupported.contains(source) || (field == "color" && missingTint.contains(source)) else { continue }
+            guard unsupported.contains(source) || (field == "color" && missingTint.contains(source)) ||
+                (field == "text" && missingText.contains(source)) else { continue }
             binding.removeValue(forKey: "script")
             object[field] = binding
             skipped()
@@ -305,6 +341,13 @@ struct Bindings {
     private let scripts: SceneScripts?
     private let clock: SceneWallClock
     var usesSpectrum: Bool { scripts?.usesSpectrum == true }
+    var cursorLayers: Set<Int> { scripts?.cursorLayers ?? [] }
+
+    func inLayer<T>(_ index: Int, _ read: () throws -> T) rethrows -> T {
+        scripts?.currentLayer = index
+        defer { scripts?.currentLayer = nil }
+        return try read()
+    }
 
     init(_ properties: [String: String], scalarControls: Set<String> = [],
          sceneScriptEnabled: Bool = false, previous: Bindings? = nil,
@@ -322,7 +365,17 @@ struct Bindings {
     func beginFrame(time: Double, canvas: CGSize, size: CGSize, pointer: CGPoint?, spectrum: [Float] = [],
                     date: Date? = nil) throws {
         clock.beginFrame(date: date)
-        try scripts?.advance(time: time, canvas: canvas, size: size, pointer: pointer, spectrum: spectrum, clock: clock)
+        // Hover geometry and script evaluation must share the same local
+        // date. When subscribed, defer evaluation until the graph has poses.
+        guard cursorLayers.isEmpty else { return }
+        try advanceScripts(time: time, canvas: canvas, size: size, pointer: pointer, spectrum: spectrum,
+                           cursorHits: [:])
+    }
+
+    func advanceScripts(time: Double, canvas: CGSize, size: CGSize, pointer: CGPoint?, spectrum: [Float],
+                        cursorHits: [Int: ScriptCursor]) throws {
+        try scripts?.advance(time: time, canvas: canvas, size: size, pointer: pointer, spectrum: spectrum,
+                             clock: clock, cursorHits: cursorHits)
     }
 
     func validateScripts(in scene: Object) throws {

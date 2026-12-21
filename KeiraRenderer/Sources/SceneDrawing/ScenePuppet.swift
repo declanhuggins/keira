@@ -116,7 +116,15 @@ final class ScenePuppet {
         try vertices(in: pose(at: time))
     }
 
-    func vertices(in pose: Pose) throws -> [MeshVertex] {
+    /// Rigged models have a single, validated triangle list. Keep the expanded
+    /// representation for sparse meshes where uploading unused vertices would
+    /// cost more, and avoid the reserved all-ones UInt16 index.
+    var indexedPose: (vertexCount: Int, indices: [UInt16])? {
+        guard !isStatic, vertices.count < indices.count, vertices.count <= Int(UInt16.max) else { return nil }
+        return (vertices.count, indices)
+    }
+
+    func vertices(in pose: Pose, indexed: Bool = false) throws -> [MeshVertex] {
         guard !layers.isEmpty else { return mesh.vertices }
         guard pose.world.count == bones.count, pose.opacity.count == bones.count else {
             throw SceneDrawingError.invalid("puppet pose")
@@ -128,8 +136,7 @@ final class ScenePuppet {
             return transform
         }
 
-        // Skin shared vertices once. Expand to triangles only for the fixed
-        // mesh pipeline. No bone indices reach a GPU buffer.
+        // Skin shared vertices once. No bone indices reach a GPU buffer.
         var projected: [MeshVertex] = []
         projected.reserveCapacity(vertices.count)
         for source in vertices {
@@ -155,6 +162,7 @@ final class ScenePuppet {
             result.normal.w = min(1, max(0, fade))
             projected.append(result)
         }
+        if indexed, indexedPose != nil { return projected }
         return indices.map { projected[Int($0)] }
     }
 }

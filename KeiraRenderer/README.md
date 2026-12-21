@@ -12,7 +12,7 @@ builds use Core Text. Run the scripted renderer tests to exercise both the
 hinted rasterizer and its fallback.
 
 - [SceneInput](Sources/SceneInput/) validates and reads projects, packages, local assets and textures.
-- [SceneDrawing](Sources/SceneDrawing/) evaluates layers at a specific time and composes a Core Image frame.
+- [SceneDrawing](Sources/SceneDrawing/) evaluates layers at a specific time and composes Metal and Core Image passes on one queue.
 - [KeiraSceneProvider](Sources/KeiraSceneProvider/) presents frames with Metal and implements Keira's host protocol. Fixed-size previews and exports run without an NSApplication.
 - [KeiraSceneCheck](Sources/KeiraSceneCheck/) samples explicit scene copies without starting a GUI. See [windowless scene checks](../docs/SCENE_RENDERER_COMPONENT.md#windowless-scene-checks).
 
@@ -110,6 +110,7 @@ up to 8 MiB of immutable metadata and accepts a single media payload.
 In-memory Ogg audio requires a local Vorbis decoder. The loader rejects
 chained and multiplexed streams. No external player or codec is fetched.
 
+See the [scene feature map](../docs/SCENE_FEATURE_COVERAGE.md) for supported exports and gaps.
 [SceneScript](SCENESCRIPT.md) remains opt-in. Windowless scene checks can
 use serialized property values for scripts in the scene and its materials.
 Render acceptance, frame-to-frame motion and visual agreement are separate

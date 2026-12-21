@@ -9,15 +9,23 @@ final class PlacedArtwork {
     private struct Entry {
         let source: CIImage
         let transform: CGAffineTransform
+        let modulation: Vector
+        let filtered: Bool
         let image: CIImage
+        let texture: MTLTexture
     }
 
     private var entries: [Int: Entry] = [:]
     private var generation = 0
     private(set) var bytes = 0
 
+    func texture(for image: CIImage, index: Int) -> MTLTexture? {
+        guard let entry = entries[index], entry.image === image else { return nil }
+        return entry.texture
+    }
+
     func place(_ input: CIImage, index: Int, transform: CGAffineTransform, source: CIImage,
-               renderer: SurfaceRenderer) throws -> CIImage {
+               renderer: SurfaceRenderer, modulation: Vector = .white, filtered: Bool = false) throws -> CIImage {
         let stream = renderer.stream
         if generation != stream.generation {
             entries.removeAll()
@@ -26,7 +34,8 @@ final class PlacedArtwork {
         }
         let bounds = input.extent
         if let saved = entries[index] {
-            guard saved.source === source, saved.transform == transform, saved.image.extent == bounds else {
+            guard saved.source === source, saved.transform == transform, saved.image.extent == bounds,
+                  saved.modulation == modulation, saved.filtered == filtered else {
                 return input
             }
             return saved.image
@@ -45,7 +54,8 @@ final class PlacedArtwork {
         renderer.context.render(input, to: texture, commandBuffer: buffer, bounds: bounds, colorSpace: renderer.space)
         try stream.submit(buffer, pixels: texture.width * texture.height)
         let result = image.transformed(by: CGAffineTransform(translationX: bounds.minX, y: bounds.minY))
-        entries[index] = Entry(source: source, transform: transform, image: result)
+        entries[index] = Entry(source: source, transform: transform, modulation: modulation,
+                               filtered: filtered, image: result, texture: texture)
         bytes += texture.allocatedSize
         return result
     }

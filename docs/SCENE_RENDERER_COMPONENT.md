@@ -37,7 +37,7 @@ always select the in-tree provider. See [licensing](../LICENSING.md).
 | Materials | Image layers, masks, acyclic layer inputs, masked distortion, temporal blur, selected Workshop layouts, limited multi-pass fragment programs, numeric shader variants, texture dimensions, material defaults and framebuffer reads | Custom vertex programs, general macros and functions, arbitrary GLSL, complex render targets |
 | Geometry | OBJ and inline triangles, selected MDLV surfaces, MDLS rigs, MDLA clips, skinned Puppet meshes, perspective, depth, lights, shadow projection, reflection and scattering controls, HDR tone mapping and bloom | Unseen model layouts, bone opacity semantics, exact deformation, physically based materials, hardware EDR and matching advanced light transport |
 | Media | Local movie textures with a scene clock, bounded media streams, authored sound including local FLAC and system-decoded Ogg Vorbis, rate, mute, pause and resume | Codec coverage, seeking under pressure, spatial sound and script-triggered playback |
-| Scripts | Opt-in [restricted interpreter and path controls](../KeiraRenderer/SCENESCRIPT.md), local functions, counted loops, vector math, project defaults and live overrides, time, pointer and audio inputs | General JavaScript, imports, cross-layer events, click handling and unsupported APIs |
+| Scripts | Opt-in [restricted interpreter and path controls](../KeiraRenderer/SCENESCRIPT.md), local functions, counted loops, vector math, project defaults and live overrides, time, 2D hover, audio inputs and three built-in modules | General JavaScript, arbitrary imports, cross-layer events, click handling and [other missing APIs](SCENE_FEATURE_COVERAGE.md) |
 | Display | Screen-paced animation, fixed render scales and adaptive scaling, dormant static scenes, preview, export and token-checked native IOSurface publication | Screen transitions, real Lock Screen attachment, sleep, HDR displays, quality settings across GPU families |
 | Protocol | Live project changes, rollback on rejected loads, property and presentation controls, volume, optional asynchronous first-frame PNGs, pause, parent exit and control-pipe EOF | Real project switching under pressure and cold-start measurements |
 
@@ -88,7 +88,18 @@ The caches exclude animated source images, video and framebuffer reads.
 Reduced-resolution 2D puppets use the chosen scale for intermediate filters.
 Unlit image puppets retain the surrounding SDR blending space. Multi-pass
 composition blur scales with the viewport. Eligible mesh batches restrict
-their render targets to the visible bounds.
+their render targets to the visible bounds. Animated puppets share their
+validated triangle indices and upload only distinct skinned vertices. A
+16 MiB pose buffer cache waits for GPU completion before reusing a slot.
+
+Apple GPUs can blend fitted SDR layers in one render pass. Unchanged
+attachments can continue through compatible sprite passes and SDR bloom.
+The ordered consumer can use a direct full-frame copy or Lanczos upscale to
+BGRA. A crop, host color adjustment or incompatible surface retains the
+ordinary presentation path. Core Image remains in use for decoding,
+unsupported graph operations, mixed layers, snapshots and HDR processing.
+The displayed frame rate also depends on the screen and host frame cap.
+An offscreen surface update measures throughput, not actual monitor refresh.
 
 The Swift renderer runs a restricted graph of operations for supported fragment
 programs. It never passes wallpaper text to a native compiler. Each fragment

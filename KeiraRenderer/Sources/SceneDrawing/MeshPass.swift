@@ -188,12 +188,22 @@ final class MeshPass {
     private let device: MTLDevice
     private let stream: SceneCommands
     private var uploadGeneration = 0
+    private(set) var colorAttachment: MTLTexture?
+    func releaseAttachment() { colorAttachment = nil }
     private let pipeline: MTLRenderPipelineState
     private let additivePipeline: MTLRenderPipelineState
     private let depth: MTLDepthStencilState
     private let readOnlyDepth: MTLDepthStencilState
     private let writeOnlyDepth: MTLDepthStencilState
-    private let geometry: [Int: MTLBuffer]
+    private struct Geometry {
+        // Animated indexed draws keep only their immutable triangle indices
+        // here. The skinned vertex data lives in a leased upload buffer.
+        let storage: MTLBuffer
+        let vertexCount: Int
+        let indexCount: Int?
+    }
+    private let geometry: [Int: Geometry]
+    private let poseBuffers = MeshPoseBuffers()
     private let imagePlanes: [CGSize?]
     // Only immutable packed maps and decoded stills are retained. Keep the source alive so
     // ObjectIdentifier cannot be reused for a different image.
@@ -230,7 +240,8 @@ final class MeshPass {
         return region
     }
 
-    init(meshes: [SceneMesh?], programs: Bool = false, stream: SceneCommands? = nil) throws {
+    init(meshes: [SceneMesh?], programs: Bool = false, stream: SceneCommands? = nil,
+         puppets: [ScenePuppet?] = []) throws {
         let stream = try stream ?? SceneCommands()
         self.stream = stream
         let queue = stream.queue, device = queue.device
@@ -273,15 +284,28 @@ final class MeshPass {
         test.depthCompareFunction = .always
         guard let write = device.makeDepthStencilState(descriptor: test) else { throw SceneDrawingError.invalid("depth write") }
         writeOnlyDepth = write
-        var geometry: [Int: MTLBuffer] = [:]
+        var geometry: [Int: Geometry] = [:]
         for (index, mesh) in meshes.enumerated() {
             guard let mesh else { continue }
+            if puppets.indices.contains(index), let pose = puppets[index]?.indexedPose {
+                guard pose.indices.count == mesh.vertices.count,
+                      pose.indices.allSatisfy({ Int($0) < pose.vertexCount }) else {
+                    throw SceneDrawingError.invalid("posed mesh topology")
+                }
+                guard let indices = device.makeBuffer(bytes: pose.indices,
+                                                      length: pose.indices.count * MemoryLayout<UInt16>.stride,
+                                                      options: .storageModeShared) else {
+                    throw SceneDrawingError.budget("mesh index buffers")
+                }
+                geometry[index] = Geometry(storage: indices, vertexCount: pose.vertexCount, indexCount: pose.indices.count)
+                continue
+            }
             let buffer = mesh.vertices.withUnsafeBytes { bytes -> MTLBuffer? in
                 guard let base = bytes.baseAddress else { return nil }
                 return device.makeBuffer(bytes: base, length: bytes.count, options: .storageModeShared)
             }
             guard let buffer else { throw SceneDrawingError.budget("mesh vertex buffers") }
-            geometry[index] = buffer
+            geometry[index] = Geometry(storage: buffer, vertexCount: mesh.vertices.count, indexCount: nil)
         }
         self.geometry = geometry
         imagePlanes = meshes.map { $0?.imagePlaneSize }
@@ -302,11 +326,12 @@ final class MeshPass {
         var poses: [Int: MTLBuffer] = [:]
         for draw in draws {
             guard let pose = draw.posedVertices else { continue }
-            guard let bind = geometry[draw.index], pose.count == bind.length / MemoryLayout<MeshVertex>.stride,
+            guard let bind = geometry[draw.index], pose.count == bind.vertexCount,
                   poses[draw.index] == nil else {
                 throw SceneDrawingError.invalid("posed mesh")
             }
-            guard let target = device.makeBuffer(length: bind.length, options: .storageModeShared) else {
+            let length = pose.count * MemoryLayout<MeshVertex>.stride
+            guard let target = poseBuffers.acquire(length: length, for: buffer) else {
                 throw SceneDrawingError.budget("posed mesh buffers")
             }
             pose.withUnsafeBytes { bytes in
@@ -314,6 +339,7 @@ final class MeshPass {
             }
             poses[draw.index] = target
         }
+        var reusedPixels = 0
         func texture(_ size: CGSize, _ format: MTLPixelFormat, _ usage: MTLTextureUsage,
                      mipmapped: Bool = false, transient: Bool = false) throws -> MTLTexture {
             let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: Int(size.width),
@@ -329,7 +355,7 @@ final class MeshPass {
                 if let texture = device.makeTexture(descriptor: descriptor) { return texture }
                 descriptor.mipmapLevelCount = 1
             }
-            guard let texture = transient ? stream.temporary(descriptor) : device.makeTexture(descriptor: descriptor) else {
+            guard let texture = transient ? stream.temporary(descriptor, reusing: &reusedPixels) : device.makeTexture(descriptor: descriptor) else {
                 throw SceneDrawingError.budget("Metal textures")
             }
             return texture
@@ -404,6 +430,7 @@ final class MeshPass {
             guard pixels <= Self.uploadLimit else { throw SceneDrawingError.budget("model texture samples") }
             let retain = channels || (camera == nil && !albedo && input.cgImage != nil)
             if retain, let map = maps[key] {
+                reusedPixels += key.width * key.height
                 cached[key] = map.texture
                 return map.texture
             }
@@ -462,6 +489,7 @@ final class MeshPass {
                 // Read the previous compute encoder's output directly. It
                 // already contains the fitted, premultiplied layer.
                 pixels += texture.width * texture.height
+                reusedPixels += texture.width * texture.height
                 guard pixels <= Self.uploadLimit else { throw SceneDrawingError.budget("model texture samples") }
                 return Array(repeating: texture, count: 5)
             }
@@ -490,10 +518,12 @@ final class MeshPass {
         var mirror: MTLTexture?
         func encode(_ draw: MeshDraw, textures: [MTLTexture], shadow: MeshLight?,
                     encoder: MTLRenderCommandEncoder, reflected: Bool) throws {
-            guard let vertices = draw.posedVertices == nil ? geometry[draw.index] : poses[draw.index] else {
+            guard let mesh = geometry[draw.index],
+                  let vertices = draw.posedVertices == nil && mesh.indexCount == nil ? mesh.storage : poses[draw.index]
+            else {
                 throw SceneDrawingError.invalid("missing mesh")
             }
-            let count = vertices.length / MemoryLayout<MeshVertex>.stride
+            let count = mesh.indexCount ?? mesh.vertexCount
             let range = draw.vertexRange ?? 0..<count
             guard range.lowerBound >= 0, range.upperBound <= count, !range.isEmpty,
                   range.lowerBound.isMultiple(of: 3), range.count.isMultiple(of: 3) else {
@@ -570,7 +600,13 @@ final class MeshPass {
                 encoder.setFragmentTexture(mirror, index: 1)
             }
             encoder.setFragmentTexture(reflection ?? textures[0], index: 5)
-            encoder.drawPrimitives(type: .triangle, vertexStart: range.lowerBound, vertexCount: range.count)
+            if mesh.indexCount != nil {
+                encoder.drawIndexedPrimitives(type: .triangle, indexCount: range.count, indexType: .uint16,
+                                              indexBuffer: mesh.storage,
+                                              indexBufferOffset: range.lowerBound * MemoryLayout<UInt16>.stride)
+            } else {
+                encoder.drawPrimitives(type: .triangle, vertexStart: range.lowerBound, vertexCount: range.count)
+            }
         }
         // Preserve layer order. Within each model draw opaque submeshes
         // before glass so the color behind a transparent front face exists.
@@ -631,7 +667,7 @@ final class MeshPass {
             try encodePass(descriptor, reflected: true)
         }
         try encodePass(pass, reflected: false)
-        try stream.submit(buffer, pixels: pixels + output.width * output.height)
+        try stream.submit(buffer, pixels: pixels + output.width * output.height - reusedPixels)
         guard let image = CIImage(mtlTexture: output, options: [.colorSpace: outputColor]) else {
             throw SceneDrawingError.invalid("Metal mesh output")
         }
@@ -639,6 +675,7 @@ final class MeshPass {
             maps.merge(pending) { old, _ in old }
             mapPixels += pendingPixels
         }
+        colorAttachment = encoded != nil ? output : nil
         if region.origin == .zero { return image }
         return image.transformed(by: CGAffineTransform(translationX: region.minX, y: region.minY))
     }

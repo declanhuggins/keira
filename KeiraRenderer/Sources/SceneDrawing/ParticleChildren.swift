@@ -73,7 +73,7 @@ struct ParticleChild {
     func draw(events: ParticleEvents, time: Double, transform: CGAffineTransform,
               canvas: inout CIImage, pointer: CGPoint?, spectrum: [Float], wind: CGSize,
               instance: UInt64, appearance: ParticleAppearance, budget: ParticleFrameBudget,
-              sink: ParticleSink?, world: WorldParticleProjection?) throws -> Bool {
+              batch: SpriteBatch?, sink: ParticleSink?, world: WorldParticleProjection?) throws -> Bool {
         guard instances > 0, probability > 0 else { return false }
         let material = system.material
         func render(at point: Vector, age: Double, key: UInt64, into canvas: inout CIImage) throws -> Bool {
@@ -82,9 +82,12 @@ struct ParticleChild {
             guard abs(matrix.a * matrix.d - matrix.b * matrix.c) > 1e-12 else { return false }
             let image = material.texture.frame(at: age)
                 .tint(material.tint * material.brightness, alpha: material.alpha)
+            let previous = batch?.immutableSource
+            batch?.immutableSource = material.texture.isAnimated ? nil : material.texture.first
+            defer { batch?.immutableSource = previous }
             return try system.draw(image, time: age, transform: matrix, blend: material.blend,
                                    canvas: &canvas, pointer: pointer, spectrum: spectrum, wind: wind,
-                                   budget: budget, sink: sink, instance: key, inherited: appearance,
+                                   budget: budget, batch: batch, sink: sink, instance: key, inherited: appearance,
                                    world: world?.child(offset: point.z + depth, scale: depthScale))
         }
         if mode == .independent {

@@ -375,6 +375,27 @@ extension WorkshopEffectTests {
         XCTAssertNotEqual(try render(1, quality: 0), baseline)
     }
 
+    func testDepthMaskKeepsPerspectiveWhenThereIsNoDepthMap() throws {
+        let resources = try fixture([:], images: [
+            "near.png": CIImage(color: .white).cropped(to: filterBox),
+            "far.png": CIImage(color: .black).cropped(to: filterBox)
+        ])
+        let stripe = CIImage(color: .red).cropped(to: CGRect(x: 0, y: 0, width: 12, height: 64))
+        let input = stripe.composited(over: CIImage(color: .black).cropped(to: filterBox))
+        func render(_ mask: String, _ pointer: CGPoint = .zero) throws -> [UInt8] {
+            let pass: Object = ["textures": [NSNull(), NSNull(), mask],
+                                "constantshadervalues": ["sens": 1, "scale": "1 1", "center": 1.5]]
+            let spec: Object = ["file": "effects/depthparallax/effect.json", "passes": [pass]]
+            let layer = try XCTUnwrap(LayerEffect(spec, bindings: Bindings([:]), resources: resources))
+            return try pixels(layer.apply(to: input, time: 0, canvas: input, pointer: pointer))
+        }
+        let far = try render("far.png")
+        XCTAssertEqual(far, try render("far.png", CGPoint(x: 0.9, y: 0.8)))
+        XCTAssertLessThan(far[9 * 4], 20)
+        XCTAssertGreaterThan(try render("near.png")[9 * 4], 220)
+        XCTAssertLessThan(try render("near.png")[11 * 4], 60)
+    }
+
     func testPerspectiveCropsToTopOriginDestinationQuad() throws {
         let settings: Object = ["point0": "0 0", "point1": "0.5 0", "point2": "0.5 0.5", "point3": "0 0.5"]
         let pass: Object = ["constantshadervalues": settings]

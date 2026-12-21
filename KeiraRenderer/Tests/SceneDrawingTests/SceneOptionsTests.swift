@@ -170,6 +170,56 @@ final class SceneOptionsTests: XCTestCase {
         XCTAssertThrowsError(try SceneOptions(Array(repeating: [:], count: 513), bindings: bindings))
     }
 
+    func testMissingMediaWritersOnlyReplaceDirectColorAndEmptyQueuedText() throws {
+        let media = """
+            export function mediaPropertiesChanged(event) {
+                shared.label = event.title;
+                shared.theme = event.color;
+            }
+            """
+        let writer: Object = ["visible": ["script": media, "value": true]]
+        let tint = """
+            export function applyUserProperties(p) { thisLayer.color = shared.theme; }
+            export function update(c) { return shared.theme; }
+            """
+        let queue = """
+            // A comment mentioning shared.anotherKey is not a dependency.
+            let next = "";
+            export function init() { return ""; }
+            export function update(caption) {
+                let title = shared.label;
+                if (typeof title === 'string' || title instanceof String) { next = title; }
+                caption = next.slice(0, caption.length + 1);
+                return caption;
+            }
+            """
+        func check(_ color: String, _ text: String, live: Bool = false) throws -> Int {
+            let reader: Object = ["color": ["script": color, "value": "1 0 0"],
+                                  "text": ["script": text, "value": "Unknown"]]
+            var objects = [writer, reader]
+            if live {
+                let source = """
+                    export function update(v) {
+                        shared.theme = new Vec3(0, 0, 1);
+                        shared.label = 'Ready';
+                        return v;
+                    }
+                    """
+                objects.append(["alpha": ["script": source, "value": 1]])
+            }
+            var skipped = 0
+            let data = try JSONSerialization.data(withJSONObject: ["objects": objects])
+            _ = try document(data, limit: 8_388_608, sceneScriptEnabled: true, onDisabledScript: { skipped += 1 })
+            return skipped
+        }
+        XCTAssertEqual(try check(tint, queue), 3)
+        XCTAssertEqual(try check(tint, queue, live: true), 1)
+        let defaultTint = tint.replacingOccurrences(of: "return shared.theme", with: "return shared.theme || c")
+        let defaultText = queue.replacingOccurrences(of: "next = title; }", with: "next = title; } else { next = 'Ready'; }")
+        XCTAssertEqual(try check(defaultTint, defaultText), 1)
+        XCTAssertThrowsError(try check(tint, queue + String(repeating: ";", count: 2048)))
+    }
+
     func testMediaCallbacksKeepIndependentUpdatesAndRejectUnknownTargets() throws {
         let media = "export function mediaThumbnailChanged(event) { shared.tint = event.primaryColor; }"
         let reader = "export function update() { return new Vec3(shared.tint.x, 0, 0); }"

@@ -19,6 +19,95 @@ final class SceneScriptLanguageTests: XCTestCase {
         return track.at(0)
     }
 
+    func testVectorModuleUsesDegreesAndHandlesZeroDirection() throws {
+        let direction = try render("""
+            import * as V from 'WEVector';
+            export function update(value) {
+                let down = V.angleVector2(630);
+                return new Vec3(down.y, V.vectorAngle2(down), V.vectorAngle2(new Vec2(0, 0)));
+            }
+            """)
+        XCTAssertEqual(direction.x, -1, accuracy: 1e-10)
+        XCTAssertEqual(direction.y, -90, accuracy: 1e-10)
+        XCTAssertEqual(direction.z, 0)
+        XCTAssertEqual(try render("""
+            import * as V from "WEVector";
+            export function update(value) { return V.vectorAngle2(new Vec2(-2, 2)); }
+            """, width: 1).x, 135, accuracy: 1e-10)
+        XCTAssertThrowsError(try render("""
+            import * as V from 'WEVector';
+            export function update(value) { return V.vectorAngle2(new Vec3(1)); }
+            """, width: 1))
+    }
+
+    func testOnlyBuiltInModulesCanBeImported() throws {
+        let result = try render("""
+            import * as Numbers from 'WEMath';
+            export function update(value) {
+                return new Vec3(Numbers.deg2rad * Numbers.rad2deg, Numbers.smoothStep(2, 0, 1), Numbers.mix(2, 6, 2));
+            }
+            """)
+        XCTAssertEqual(result.x, 1, accuracy: 1e-10)
+        XCTAssertEqual(result.y, 0.5)
+        XCTAssertEqual(result.z, 10)
+        let color = try render("""
+            import * as C from "WEColor";
+            export function update(value) {
+                let hsv = C.rgb2hsv(C.normalizeColor(new Vec3(30, 120, 15)));
+                hsv.x -= 1;
+                return C.expandColor(C.hsv2rgb(hsv));
+            }
+            """)
+        for (lane, expected) in [30.0, 120, 15].enumerated() {
+            XCTAssertEqual(color[lane], expected, accuracy: 1e-9)
+        }
+        for module in ["./WEMath", "Other", "https://example.invalid/module", "WEColor.js"] {
+            XCTAssertThrowsError(try SceneScriptProgram("""
+                import * as Numbers from '\(module)';
+                export function update(value) { return value; }
+                """))
+        }
+    }
+
+    func testConditionalStoresSelectOneBranchAndReturnTheAssignedValue() throws {
+        let source = """
+            let enabled = true;
+            export function update(value) {
+                enabled ? value = 7 : value = 1 / 0;
+                return value = value + 2;
+            }
+            """
+        XCTAssertEqual(try render(source, width: 1).x, 9)
+        XCTAssertThrowsError(try render("export function update(v) { return thisLayer.origin = 4; }"))
+        XCTAssertThrowsError(try render("export function update(v) { const fixed = 1; return fixed = 2; }"))
+    }
+
+    func testStringIndexAndLiteralArrayIterationStayBounded() throws {
+        let result = try render("""
+            let names = ["Sun", "Mon", "Tue"];
+            export function update(value) {
+                let total = 0;
+                names.forEach((label, index) => {
+                    if (typeof label === 'string' || label instanceof String) {
+                        total += label.length + index;
+                    }
+                });
+                return new Vec3(total, names[1][0] == 'M', typeof names[0][3] === 'undefined');
+            }
+            """)
+        XCTAssertEqual(result.x, 12)
+        XCTAssertEqual(result.y, 1)
+        XCTAssertEqual(result.z, 1)
+        XCTAssertThrowsError(try render("""
+            const list = [\(Array(repeating: "'a'", count: 32).joined(separator: ","))];
+            export function update(v) {
+                list.forEach((x) => { list.forEach((y) => { list.forEach((z) => { v = 1; }); }); });
+                return v;
+            }
+            """))
+        XCTAssertThrowsError(try SceneScriptProgram("export function update(v) { v.forEach(eval); }"))
+    }
+
     func testForwardReferencesHaveLexicalParametersAndCanUpdateGlobals() throws {
         let source = """
             const gain = 2;

@@ -293,6 +293,13 @@ struct LayerEffect {
         }
     }
 
+    var translatesComposition: Bool { following.isEmpty && surface?.translatesComposition == true }
+
+    func compositionPhase(at time: Double) -> CGPoint {
+        guard visible.at(time).x != 0, translatesComposition else { return .zero }
+        return surface?.scrollPhase(at: time) ?? .zero
+    }
+
     func scrollExtent(_ bounds: CGRect, time: Double) -> CGRect? {
         guard following.isEmpty, visible.at(time).x != 0 else { return nil }
         return surface?.scrollExtent(bounds, time: time)
@@ -301,7 +308,8 @@ struct LayerEffect {
     func apply(to input: CIImage, time: Double, canvas: CIImage, spectrum: [Float] = [],
                pointer: CGPoint = CGPoint(x: 0.5, y: 0.5), parallaxPointer: CGPoint? = nil,
                previousLayers: [Int: CIImage] = [:], target: CGRect? = nil, pointScroll: Bool = false,
-               artwork: CIImage? = nil, filtered: Bool = false, canvasScale: Double = 1) throws -> CIImage {
+               artwork: CIImage? = nil, filtered: Bool = false, sourceTint: Vector = .white,
+               normalized: Bool = false, canvasScale: Double = 1) throws -> CIImage {
         guard visible.at(time).x != 0 else { return input }
         if let filter {
             return try filter.apply(to: input, time: time, pointer: pointer, spectrum: spectrum, canvas: canvas,
@@ -316,7 +324,8 @@ struct LayerEffect {
         if let surface {
             return try surface.apply(to: input, time: time, spectrum: spectrum, pointer: pointer,
                                      parallaxPointer: parallaxPointer, previousLayers: previousLayers, following: following,
-                                     target: target, pointScroll: pointScroll, artwork: artwork, filtered: filtered)
+                                     target: target, pointScroll: pointScroll, artwork: artwork, filtered: filtered,
+                                     sourceTint: sourceTint, normalized: normalized)
         }
         let bounds = input.extent
         let value = amount.at(time).x

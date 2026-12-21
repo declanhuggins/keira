@@ -3,10 +3,17 @@
 import Foundation
 
 /// A closed property language. Call targets must be a built-in or a statically
-/// resolved function in this document. There is no dynamic dispatch, import
-/// mechanism, host object bridge or unrestricted iteration.
+/// resolved function in this document. Module names can only designate
+/// built-in namespaces. No load, dynamic dispatch or host bridge occurs.
 struct SceneScriptProgram {
-    enum Event: String { case initialize = "init", update, applyUserProperties, resizeScreen }
+    enum Event: String {
+        case initialize = "init", update, applyUserProperties, resizeScreen
+        case cursorEnter, cursorMove, cursorLeave
+    }
+
+    var usesCursorEvents: Bool {
+        handlers[.cursorEnter] != nil || handlers[.cursorMove] != nil || handlers[.cursorLeave] != nil
+    }
 
     struct Handler {
         let parameters: [String]
@@ -20,6 +27,7 @@ struct SceneScriptProgram {
         case branch(Expression, [Statement], [Statement])
         case block([Statement])
         case countedLoop(name: String, start: Expression, condition: Expression, delta: Int, body: [Statement])
+        case forEach(String, item: String, index: String?, body: [Statement])
         case invoke(Expression)
         case result(Expression?)
     }
@@ -48,10 +56,13 @@ struct SceneScriptProgram {
         case unary(String, Expression)
         case binary(String, Expression, Expression)
         case conditional(Expression, Expression, Expression)
+        case store(String, field: String?, Expression)
     }
 
     enum Method: String {
         case Vec2, Vec3, Vec4
+        case rgb2hsv, hsv2rgb, normalizeColor, expandColor
+        case angleVector2, vectorAngle2
         case sin, cos, tan, asin, acos, atan, atan2, abs, floor, ceil, round, sqrt, exp, log, pow, min, max, sign
         case isDesktopDevice, isMobileDevice, isWallpaper, isScreensaver, isPortrait, isLandscape, isRunningInEditor
         case registerAudioBuffers, hasOwnProperty, now
@@ -74,12 +85,14 @@ struct SceneScriptProgram {
     let globals: [Statement]
     let handlers: [Event: Handler]
     let helpers: [String: Handler]
+    let sharedReads: Set<String>
 
     init(_ source: String) throws {
         var parser = try Parser(source)
         (globals, handlers) = try parser.parse()
         controls = parser.controls
         helpers = parser.helpers
+        sharedReads = parser.sharedReads
     }
 }
 
@@ -90,6 +103,7 @@ private struct Parser {
 
     private(set) var controls = [String: ScriptValue]()
     private(set) var helpers = [String: Program.Handler]()
+    private(set) var sharedReads = Set<String>()
     private var currentFunction = ""
     private var dependencies = [String: Set<String>]()
     private var argumentCounts = [String: Int]()
@@ -99,7 +113,7 @@ private struct Parser {
     private static let syntax = SceneDrawingError.unsupported("this SceneScript syntax")
     private static let precedence = [
         "||": 1, "&&": 2, "==": 3, "!=": 3, "===": 3, "!==": 3,
-        "<": 4, ">": 4, "<=": 4, ">=": 4, "+": 5, "-": 5, "*": 6, "/": 6, "%": 6
+        "<": 4, ">": 4, "<=": 4, ">=": 4, "instanceof": 4, "+": 5, "-": 5, "*": 6, "/": 6, "%": 6
     ]
 
     /// Linear byte scanner. UTF-8 comments and quoted data are opaque, while
@@ -164,6 +178,7 @@ private struct Parser {
                     i += 1
                     if (b == 61 || b == 33) && peek() == 61 { i += 1 }
                 } else if b == peek() && "&|+-".utf8.contains(b) { i += 1 }
+                else if b == 61 && peek() == 62 { i += 1 }
             }
             guard i - start <= 256, result.count < 2048 else {
                 throw SceneDrawingError.budget("SceneScript tokens")
@@ -201,6 +216,22 @@ private struct Parser {
         if take("'use strict'") || take("\"use strict\"") { take(";") }
         while !token.isEmpty {
             if take(";") { continue }
+            if take("import") {
+                try require("*")
+                try require("as")
+                let name = try identifier()
+                try require("from")
+                let namespace: ScriptValue.Namespace
+                switch try quoted() {
+                case "WEMath": namespace = .weMath
+                case "WEColor": namespace = .weColor
+                case "WEVector": namespace = .weVector
+                default: throw Self.syntax
+                }
+                take(";")
+                globals.append(.declare(name, .literal(.namespace(namespace)), constant: true))
+                continue
+            }
             if isDeclaration {
                 globals.append(contentsOf: try declarations())
                 continue
@@ -294,6 +325,7 @@ private struct Parser {
             take(";")
             return .result(value)
         }
+        let start = index
         let name = try identifier()
         if take("(") {
             expressionNodes = 0
@@ -303,6 +335,26 @@ private struct Parser {
         }
         let field = try take(".") ? identifier() : nil
         if name == "engine" && field == "animate" { return try animation() }
+        if field == "forEach", take("(") {
+            try require("(")
+            let item = try identifier()
+            let offset = try take(",") ? identifier() : nil
+            guard offset != item else { throw Self.syntax }
+            try require(")")
+            try require("=>")
+            guard token == "{" else { throw Self.syntax }
+            let body = try block(depth + 1)
+            try require(")")
+            take(";")
+            return .forEach(name, item: item, index: offset, body: body)
+        }
+        if token == "?" {
+            index = start
+            let value = try expression()
+            guard case .conditional(_, .store, .store) = value else { throw Self.syntax }
+            take(";")
+            return .invoke(value)
+        }
         let operation = token
         guard ["=", "+=", "-=", "*=", "/=", "%=", "++", "--"].contains(operation) else {
             throw Self.syntax
@@ -333,7 +385,7 @@ private struct Parser {
         if take("(") {
             left = try parseExpression(0, depth: depth + 1)
             try require(")")
-        } else if take("-") || take("+") || take("!") {
+        } else if take("-") || take("+") || take("!") || take("typeof") {
             left = try .unary(first, parseExpression(7, depth: depth + 1))
         } else if let number = Double(first), number.isFinite {
             index += 1
@@ -365,6 +417,12 @@ private struct Parser {
             if take(".") {
                 try node()
                 let field = try identifier()
+                if case .variable("shared") = left { sharedReads.insert(field) }
+                // The provider supplies pointer coordinates only. Keep
+                // button-dependent hover handlers eligible for saved values.
+                if case .variable("input") = left, field == "cursorLeftDown" {
+                    throw SceneDrawingError.unsupported("SceneScript cursor buttons")
+                }
                 if take("(") {
                     guard let method = Program.Method(rawValue: field) else { throw Self.syntax }
                     left = try .call(left, method, arguments(depth + 1))
@@ -373,7 +431,12 @@ private struct Parser {
                 }
             } else if take("[") {
                 try node()
-                left = try .index(left, parseExpression(0, depth: depth + 1))
+                let key = try parseExpression(0, depth: depth + 1)
+                if case .variable("shared") = left {
+                    if case .literal(.text(let field)) = key { sharedReads.insert(field) }
+                    else { sharedReads.insert("") } // A dynamic key cannot prove a missing producer.
+                }
+                left = .index(left, key)
                 try require("]")
             } else { break }
         }
@@ -381,6 +444,13 @@ private struct Parser {
             try node()
             let operation = token
             index += 1
+            if operation == "instanceof" {
+                // Only primitive strings are representable. The boxed
+                // String test is false, but still evaluates its operand.
+                try require("String")
+                left = .unary("instanceof String", left)
+                continue
+            }
             let right = try parseExpression(level + 1, depth: depth + 1)
             left = .binary(operation, left, right)
         }
@@ -389,6 +459,15 @@ private struct Parser {
             let yes = try parseExpression(0, depth: depth + 1)
             try require(":")
             left = try .conditional(left, yes, parseExpression(0, depth: depth + 1))
+        }
+        if minimum == 0 && take("=") {
+            try node()
+            let rhs = try parseExpression(0, depth: depth + 1)
+            switch left {
+            case .variable(let name): return .store(name, field: nil, rhs)
+            case .member(.variable(let name), let field): return .store(name, field: field, rhs)
+            default: throw Self.syntax
+            }
         }
         return left
     }

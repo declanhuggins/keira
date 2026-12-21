@@ -44,6 +44,7 @@ final class SceneScriptBinding {
     let width: Int
     let initialState: ScriptState
     let timeline: Track?
+    var cursorLayer: Int?
     var state: ScriptState
     var value: Vector { state.value }
 
@@ -85,6 +86,8 @@ final class SceneScriptBinding {
 /// copy state by value, so a failed graph replacement cannot affect playback.
 final class SceneScripts {
     private var bindings: [SceneScriptBinding] = []
+    var currentLayer: Int?
+    private(set) var cursorLayers = Set<Int>()
     var usesSpectrum: Bool { bindings.contains { $0.program.usesSpectrum } }
     private var previousBindings: [SceneScriptBinding]
     private let properties: [String: ScriptValue]
@@ -118,6 +121,12 @@ final class SceneScripts {
         let slot = try SceneScriptBinding(source, field: field, base: base, width: width,
                                           previous: old, overrides: overrides, seed: UInt64(bindings.count + 1),
                                           text: text, timeline: timeline)
+        if slot.program.usesCursorEvents {
+            guard let layer = currentLayer else { throw SceneDrawingError.unsupported("cursor event without layer") }
+            slot.cursorLayer = layer
+            cursorLayers.insert(layer)
+            if old?.cursorLayer != layer { slot.state.hover = nil }
+        }
         bindings.append(slot)
         return slot
     }
@@ -143,7 +152,7 @@ final class SceneScripts {
     }
 
     func advance(time: Double, canvas: CGSize, size: CGSize, pointer: CGPoint?, spectrum: [Float],
-                 clock: SceneWallClock, budget: ScriptBudget? = nil) throws {
+                 clock: SceneWallClock, budget: ScriptBudget? = nil, cursorHits: [Int: ScriptCursor] = [:]) throws {
         guard !bindings.isEmpty else { return }
         guard spectrum.isEmpty || (spectrum.count == 128 && spectrum.allSatisfy(\.isFinite)) else {
             throw SceneDrawingError.invalid("SceneScript spectrum")
@@ -156,7 +165,8 @@ final class SceneScripts {
         let frame = ScriptFrame(time: time, delta: max(0, time - (lastTime ?? time)), canvas: canvas,
                                 size: size, pointer: pointer, spectrum: spectrum, properties: properties,
                                 changed: rewind ? properties : changed, resized: lastSize != nil && lastSize != size,
-                                clock: clock, shared: ScriptShared(rewind ? nil : shared), budget: budget)
+                                clock: clock, shared: ScriptShared(rewind ? nil : shared), budget: budget,
+                                cursorHits: cursorHits)
         // Publish all outputs together. Repeated track reads in the same draw
         // (including inherited poses) never invoke the script again.
         let states: [ScriptState]
@@ -207,6 +217,12 @@ final class ScriptShared {
     }
 }
 
+struct ScriptCursor: Equatable {
+    let world: Vector
+    let local: Vector
+    let inside: Bool
+}
+
 struct ScriptFrame {
     let time: Double
     let delta: Double
@@ -220,6 +236,7 @@ struct ScriptFrame {
     let clock: SceneWallClock
     let shared: ScriptShared
     let budget: ScriptBudget
+    var cursorHits: [Int: ScriptCursor] = [:]
 
     var screenPosition: Vector {
         let x = min(1, max(0, pointer?.x ?? 0.5))
