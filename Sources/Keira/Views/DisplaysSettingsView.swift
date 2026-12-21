@@ -79,8 +79,8 @@ struct DisplaysSettingsView: View {
         }
         .onChange(of: settings.displayMode) { store.displayModeSettingDidChange() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in
+            // DesktopWindowController owns playback changes even when Settings is closed.
             displays = ConnectedDisplayDescriptor.current
-            store.reconcileDisplayAssignments()
         }
     }
 
