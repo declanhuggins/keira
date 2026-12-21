@@ -5,7 +5,10 @@ import Foundation
 /// Values never reference arbitrary objects. A namespace names a fixed set of
 /// fields and an audio handle contains only a resolution and side.
 enum ScriptValue: Equatable {
-    enum Namespace { case engine, input, math, weMath, weColor, weVector, date, user, changes, scene, layer, controls, vec3, shared, array, media, propertyAnimation }
+    enum Namespace {
+        case engine, input, math, weMath, weColor, weVector, date, user, changes, scene, layer, controls, vec3
+        case shared, storage, array, media, propertyAnimation
+    }
     enum Channel: String { case left, right, average }
 
     case undefined
@@ -18,7 +21,10 @@ enum ScriptValue: Equatable {
     case vector(Vector, Int)
     case cursor(ScriptCursor)
     case layer(Int)
+    case effect(layer: Int, index: Int)
     case textureAnimation(Int)
+    case layerTimeline(ScriptTimelineKey)
+    case animationEvent(ScriptAnimationMarker)
     case timerHandle(UInt64)
     case namespace(Namespace)
     case audio(Int)
@@ -26,6 +32,7 @@ enum ScriptValue: Equatable {
     case timestamp(epochMilliseconds: Double, localMilliseconds: Int, calendar: DateComponents)
     case labels([String])
     case samples([Double])
+    case transform([Double])
     case arguments([ScriptValue])
 
     static let invalid = SceneDrawingError.invalid("SceneScript value")
@@ -101,6 +108,9 @@ enum ScriptValue: Equatable {
 
     func operation(_ op: String, _ rhs: Self) throws -> Self {
         switch op {
+        case "&": return .number(Double(try int32() & rhs.int32()))
+        case "|": return .number(Double(try int32() | rhs.int32()))
+        case "^": return .number(Double(try int32() ^ rhs.int32()))
         case "-", "<", "<=", ">", ">=":
             if case .timestamp(let epoch, _, _) = self { return try Self.number(epoch).operation(op, rhs) }
             if case .timestamp(let epoch, _, _) = rhs { return try operation(op, .number(epoch)) }
@@ -121,7 +131,7 @@ enum ScriptValue: Equatable {
         }
         if op == "==" || op == "!=" {
             let equal: Bool
-            if isText != rhs.isText, let x = numericComparison, let y = rhs.numericComparison {
+            if !(isText && rhs.isText), let x = numericComparison, let y = rhs.numericComparison {
                 equal = x == y
             } else { equal = self == rhs }
             return .boolean(op == "==" ? equal : !equal)
@@ -306,6 +316,18 @@ extension ScriptValue {
     private var isText: Bool {
         if case .text = self { return true }
         return false
+    }
+
+    /// JS bitwise operators truncate and wrap to 32 bits. Reduce before
+    /// converting so even the largest finite scene number stays in range.
+    private func int32() throws -> Int32 {
+        switch self {
+        case .undefined, .missingNumber: return 0
+        case .number, .boolean, .text:
+            guard let n = numericComparison, n.isFinite else { return 0 }
+            return Int32(truncatingIfNeeded: Int64(n.truncatingRemainder(dividingBy: 4_294_967_296)))
+        default: throw Self.invalid
+        }
     }
 
     private var numericComparison: Double? {

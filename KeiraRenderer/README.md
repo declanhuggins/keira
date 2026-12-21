@@ -59,11 +59,16 @@ An RGB image embedded in a TEX keeps its channel values even if it carries
 an ICC profile. Standalone images retain their normal color conversion.
 
 Point, spot and tube lights keep their scene-space reach when a flat
-camera zooms or stretches. Orthographic image lighting uses parallel
-view rays for exports with a separate perspective FOV override. Older
-exports retain a finite viewing distance. Spotlights inherit in-plane
-rotation and accept reversed or equal cone limits. Tube endpoints use
-local control points, with a centered span for size-only tubes.
+camera zooms or stretches. Lit image planes use Schlick-GGX masking
+for highlights at shallow angles. They use parallel view rays when
+the scene specifies a separate perspective FOV override. The original
+`genericimage2` lighting variant always uses parallel rays, takes the
+first four visible lights and approximates point falloff with a bounded
+inverse-square curve that fades to zero at the light radius. Other
+exports without the override retain a finite viewing distance.
+Spotlights inherit in-plane rotation and accept reversed or equal cone
+limits. Tube endpoints use local control points, with a centered span
+for size-only tubes.
 
 With volumetrics enabled, flat scenes add point and spot scattering once
 over the completed artwork, before bloom. A light-only scene requires a
@@ -72,9 +77,26 @@ eight positions per ray, limits its longest side to 2,048 pixels and
 shares a 16,777,216 light-pixel budget across up to 16 lights. The
 [light properties](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/ILightLayer.html)
 include `castvolumetrics`, `density`, `volumetricsscattering` and
-`volumetricsexponent`. The `castshadow` switch controls the existing
-projected mesh shadows. Scattering is approximate. Projected texture
-cookies, shadow maps and directional light volumes remain unsupported.
+`volumetricsexponent`. Scattering is approximate. Projected texture
+cookies and directional light volumes remain unsupported.
+
+With shadows enabled, the first shadow-casting directional light in a
+depth batch uses a fitted Metal depth map for lit mesh receivers. This
+includes elevated receivers and skinned casters. The pass tests coverage
+at 50%, stores the closest depth at 128–1,024 pixels per side and samples
+a 3×3 neighborhood. Occlusion attenuates that light's direct contribution.
+The backdrop still receives planar projected shadows. Point and spot
+projections use the light's range, falloff, zoom and cone. Those lights
+do not cast depth-mapped shadows onto other meshes. Additive and custom
+mesh programs do not contribute to the map. The host quality setting
+and authored `castshadow` switches both apply.
+
+The seven-control `lens_distorsion` layout uses a fixed Metal pass.
+It samples separate red, green and blue positions from the two radial
+coefficients, focus, zoom and center offset. The lens type selects
+aspect-correct or normalized coordinates. The optional mask uses its
+red channel and can be inverted. The older size-based lens layout
+still uses the Core Image approximation.
 
 Depth parallax uses a scalar focus plane and a smoothed pointer. Its higher
 quality modes trace at most 24 or 64 depth samples per pixel. Shine uses

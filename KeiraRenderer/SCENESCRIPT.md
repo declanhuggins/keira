@@ -10,14 +10,24 @@ It validates document complexity, script types, sizes and counts, then keeps
 only each scripted property's serialized value. Missing values use the
 property default. No script source is parsed or evaluated in this mode.
 Without the fallback handler, a nonempty inline `script` fails loading.
-When the provider requests saved values, cached files under `materials/`
-use that fallback even when scene scripts are enabled. Each material contributes once to the count, even if several
-layers use it. There is a separate scene-wide allowance of 64 disabled
-material bindings. The material loader never executes scripts. Other asset
-documents still reject them. An executable document allows at most 64 scripts, 16 KiB
-per script and 128 KiB of script text altogether.
+An executable document allows at most 64 scripts, 16 KiB per script and
+128 KiB of script text altogether.
 
-With saved values enabled, an export containing more than
+With SceneScript enabled, ordinary image layers can animate first-pass
+`constantshadervalues` color and alpha in generic image and supported
+scrolling tint materials under `materials/`. The renderer shares one
+binding per material path and field across all copies, including generated
+images. These bindings run with the scene's script budget. They can use
+`init`, `update`, `applyUserProperties`, the scene clock, math, editor
+controls and permitted audio samples. They cannot address a layer, handle
+input, start timers or access `shared` or `localStorage`. See the
+[material tests](Tests/SceneDrawingTests/SceneMaterialScriptTests.swift).
+The cache accepts at most 64 material scripts in total. When the provider
+requests saved values, unsupported material bindings keep their serialized
+value and contribute once to the disabled count. Other asset documents
+still reject scripts.
+
+With live scripts or saved values enabled, an export containing more than
 128 objects can be split by literal visibility choices. Keira validates
 each dormant option separately under the same script and layer limits.
 Ordinary graphs, including any ancestors of sound layers, must fit the
@@ -26,7 +36,7 @@ in the graph. The whole export is limited to 512 records, 64 dormant groups,
 8 MiB, 100,000 JSON nodes and 48 levels of nesting. Changing an option
 reselects from the original immutable bytes. A rejected edit leaves playback
 on the previous graph. The reported disabled count covers the selected graph
-and cached material bindings. With script permission, supported bindings
+and material bindings referenced by that graph. With script permission, supported bindings
 on the selected layers still run, including clock, date and language changes.
 
 Dense overlays have a separate controller and saved-value path. Consecutive references
@@ -43,8 +53,9 @@ A dense overlay can include one visibility controller larger than 16 KiB
 with both `init` and `update`. The controller and its property programs must
 all have saved values. With SceneScript enabled, a dedicated Swift parser
 compiles the whole group before any handler runs. Unsupported syntax or a
-binding outside the supported layer fields leaves the entire group on
-saved values. In that case a bounded scan can recover literal defaults from
+binding outside the supported layer fields rejects the group in strict
+mode. With saved values enabled, the group can keep its saved values
+and a bounded scan can recover literal defaults from
 the first initialization helper. With permission off, only serialized
 values are used.
 
@@ -97,12 +108,34 @@ an absent palette producer when the script does nothing except forward
 the same shared key in both `applyUserProperties` and `update`. A text queue
 that depends entirely on missing media labels can also retain saved text.
 A live writer or a script-defined alternate value keeps the binding active.
-Saved controls on disabled effect passes and the inactive SDR or HDR bloom
-branch count as skipped bindings. A property edit that activates a pass
-rebuilds its bindings. A direct `thisScene.createLayer()` call requires a
-mutable scene graph. When a saved binding is available at a supported site,
-Keira retains it and counts the skipped script. Dynamically created copies
-are absent.
+Scripts on hidden effect passes still evaluate and can publish shared
+values. The renderer excludes those passes from drawing and shader
+fusion until enabled. Both the SDR
+and HDR bloom strength and threshold scripts run when SceneScript is
+enabled. The active bloom mode selects which pair affects the image.
+Scene scripts can access `bloomstrength`, `bloomthreshold`, `bloomhdrstrength`,
+`bloomhdrthreshold` and `bloomtint` independently through `thisScene`.
+
+An image visibility script can create a fixed series of images during
+`init`. The renderer reserves the images when building the graph and
+executes the script with independent layer handles. The creation loop must
+start at one, increment by one, and stop before a literal or unshadowed
+global numeric `const` of at most 64. Each iteration calls
+`thisScene.createLayer('models/…json')` and
+`thisScene.sortLayer` at the original `getLayerIndex(thisLayer)`. Repeated
+insertion places the newest image behind earlier images. The loop may set
+fixed properties and append the handle to a bounded array. Subsequent
+loops can position, align, color and animate the images using live controls
+and spectrum samples. All images count toward the scene and drawing limits.
+Conditional allocation, runtime creation or destruction, and arbitrary
+cloning remain unsupported. With an explicit saved binding at a supported
+site, these scripts retain the saved value and count as skipped.
+
+A diagnostic `try` block can recover from reading a common property of a
+missing layer by literal name or ID. Its `catch` must contain only
+`console.error` with literal strings or the caught variable.
+No diagnostic text leaves the interpreter. Invalid values, malformed arguments, unsupported properties,
+and budget errors still propagate.
 
 Supported spectrum-driven particle rates integrate elapsed time with the
 authored starting rate for warmup. A scripted count changes the frequency
@@ -139,23 +172,54 @@ fail the frame before publishing any of that frame’s script values.
   undefined values. Scripts read earlier writes in binding order. The
   scene publishes the shared changes together with all property outputs,
   and discards them on a failed frame or rewind.
+- `localStorage.get(key)` and `localStorage.set(key, value)` expose a
+  separate in-memory namespace for the current scene session. Values
+  follow the same type and frame rules as `shared`. Missing keys return
+  `undefined`. A rewind or a fresh scene clears this storage. It never
+  reads or writes files.
 - [Scene lookups](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/IScene.html)
   support `thisScene.getLayer` by zero-based index or editor name, with a
   string ID as fallback. `getLayerByID`, `getLayerCount` and `enumerateLayers()`
-  use the selected graph. [Layer references](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/ILayer.html)
+  use the selected graph. A bounded `enumerateLayers().map(...).forEach(...)`
+  can select layers with `item.name.startsWith("prefix") ? item : null`.
+  The prefix is literal and case-sensitive. The loop visits up to 128
+  entries and preserves the indices of nonmatching entries.
+  [Layer references](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/ILayer.html)
   support `getParent()` chains, `getChildren()`, name and authored size.
+  `getTransformMatrix().m` returns the column-major world matrix built from
+  layer and parent origins, rotations and scales, including staged writes.
+  Entries 12 through 14 give the world position. Camera, parallax, path
+  following and puppet offsets are excluded.
   Missing references use the interpreter's undefined value. Layer references
   cannot escape through `shared`.
 - A controller can reveal another layer, move it or change its appearance.
-  Writable fields include `visible`, `alpha`, `brightness`, `color`, `origin`,
+  Writable fields include `visible`, `alpha` (also `opacity`), `brightness`, `color`, `origin`,
   `scale`, `angles` in degrees, `parallaxDepth` and static label text.
   The interpreter checks for assignments before hidden layers are culled.
+  A global alias assigned once from a literal layer name can target that
+  layer alone. Ambiguous aliases keep all potential targets writable.
   An assignment to an animated track lasts one tick. A static value lasts
   until another assignment, a changed base value, graph reselection or
-  rewind. Writes to a different property's own active script are unsupported.
+  rewind. An initializer can set a sibling's initial origin before that
+  sibling's origin script starts. For a timeline this sets only the first
+  sample. An already running script retains control of its own property.
   Reads see earlier staged writes, the latest committed script values
   and the current timeline samples. A failed tick discards all staged
   results. See the [controller tests](Tests/SceneDrawingTests/SceneScriptControllerTests.swift).
+- [Image layers](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/IImageLayer.html)
+  expose `getEffectCount()` and `getEffect(nameOrIndex)`. The zero-based
+  order includes initially hidden effects. Scripts can read an
+  [effect's](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/IEffect.html)
+  name and visibility, and change visibility when it has no competing
+  script. Visibility writes commit with the rest of the tick.
+- On the current puppet layer, `getBoneIndex(name)`, `getBoneCount()`
+  and `getBoneTransform(index)` expose the named skeleton and its world
+  transforms. `translation()` reads the position. Passing a vector to
+  `translation` produces a transform for `setBoneTransform`. Only the
+  translation is applied, for the current tick, before skinning.
+  `applyBonePhysicsImpulse` adds velocity to a bounded damped spring.
+  It approximates the response without solving authored constraints or
+  collisions. See the [puppet tests](Tests/SceneDrawingTests/ScenePuppetTests.swift).
 - [Light layers](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/ILightLayer.html)
   expose the light type and `ILightLayer.TYPE_*` constants. Controllers
   can change intensity, radius, exponent, tube control point, spot cone
@@ -182,7 +246,9 @@ fail the frame before publishing any of that frame’s script values.
   Each tick sends the last command for each of up to 16 validated layers.
   Playback still requires the host's desktop audio policy. `isPlaying()`
   reflects script intent and single-clip completion, independently of
-  host mute or pause. Previews do not grant audio output.
+  host mute or pause. Direct zero-argument transport commands targeting
+  a missing soundtrack have no player to control. Missing property reads
+  still fail. Previews do not grant audio output.
 - [Particle systems](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/IParticleSystem.html)
   accept the same transport calls. Pausing suppresses new births while
   existing particles age. The renderer keeps up to 128 pause intervals
@@ -209,7 +275,8 @@ fail the frame before publishing any of that frame’s script values.
   use playback time in milliseconds. `engine.setTimeout` accepts an optional
   delay and `engine.setInterval` requires a delay. A nonpositive interval
   returns an empty handle. Callbacks can be named zero-argument helpers or
-  `() => { ... }` blocks. Locals are captured by value. Call the variable
+  anonymous `function () { ... }` or `() => { ... }` blocks. Locals are
+  captured by value. Call the variable
   that received the timer handle to cancel it. Timers run before the next
   due update and coalesce missed intervals into one callback per tick.
   A rewind discards all timers. A failed frame rolls back timer changes.
@@ -247,8 +314,9 @@ fail the frame before publishing any of that frame’s script values.
   result are false and it cannot be published as a property.
   The provider reverses its fit rectangle, zoom,
   pan and horizontal flip before hit testing. Frames positioned by the
-  native extension skip the provider's free framing. Model and bone hits
-  remain unsupported.
+  native extension skip the provider's free framing. Image puppets with
+  bone controllers receive hits within the image rectangle. Per-bone
+  collision geometry and model picking remain unsupported.
 - A top-level `engine.registerAudioBuffers` declaration requests
   [audio bands](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/AudioBuffers.html).
   The interpreter only receives host-provided values. Without separate audio
@@ -263,6 +331,11 @@ fail the frame before publishing any of that frame’s script values.
   Redeclaring a parameter with `var` reuses the parameter. A declaration
   without an initializer preserves its value. `let` and `const` stay local
   to their block.
+- Bitwise `&`, `^` and `|` use signed 32-bit operands. This supports
+  boolean flags, inverted playback checks and integer percentage labels.
+  Loose equality compares numbers with booleans numerically. Strict
+  equality preserves the distinction. A script can use
+  `value.hasOwnProperty("x")` to distinguish a vector from a scalar.
 - Namespace imports resolve to three fixed Swift implementations. [WEMath](https://docs.wallpaperengine.io/en/scene/scenescript/reference/module/WEMath.html)
   provides angle conversion constants, mixing and smooth steps. [WEColor](https://docs.wallpaperengine.io/en/scene/scenescript/reference/module/WEColor.html)
   converts between RGB and HSV and scales RGB between normalized and byte
@@ -321,7 +394,7 @@ fail the frame before publishing any of that frame’s script values.
   timestamps ending in `Z` use UTC. Comparisons and subtraction use
   elapsed milliseconds. Text bindings accept a string or scalar
   return value. Clock formatting supports concatenation, `toString()`,
-  `slice()`, `substring()`, a first literal match with `replace()` and fixed
+  `slice()`, `substring()`, `trim()`, a first literal match with `replace()` and fixed
   literal arrays of up to 64 labels. The parser also recognizes
   `new Array(length)` immediately followed by a literal string assignment
   to each slot exactly once.
@@ -333,8 +406,13 @@ fail the frame before publishing any of that frame’s script values.
   assignments of `title`, `artist`, `albumTitle` and `albumArtist`.
   `mediaStatusChanged`, `mediaPlaybackChanged` and `mediaTimelineChanged`
   can cache scalar fields or drive visibility with playback comparisons.
-  This includes `MediaPlaybackEvent` constants and progress as position
-  divided by duration. A track without a known duration has no timeline.
+  Playback and timeline handlers can read position and duration. Metadata
+  handlers can read duration and reset cached progress on track changes.
+  These callbacks support `switch` on `MediaPlaybackEvent` constants,
+  checks against script controls, `Date.now()`, arithmetic, `Math.min`,
+  `Math.max` and calls to zero-argument helpers.
+  A track without a known duration has no timeline. See the
+  [interaction tests](Tests/SceneDrawingTests/SceneScriptInteractionTests.swift).
   The evaluator clears labels when metadata is removed. The same desktop
   opt-in applies. The host reads the player and sends validated data without
   granting scripts access to media controls.
@@ -354,12 +432,22 @@ fail the frame before publishing any of that frame’s script values.
   A media callback may trigger its own timeline and reset the opacity
   of an animated sibling property on the same layer. Playback visibility
   takes effect before these callbacks. Rewinding resets local clocks.
+- `layer.getAnimation(name)` controls a named, non-scripted layer property
+  timeline through `play()`, `pause()` and `stop()`. Puppet layers can
+  receive `animationEvent(event, value)` at named clip markers. The event
+  provides `name` and `frame`. Single, looping and mirrored clips with a
+  constant positive rate deliver crossed markers in order, including frame
+  zero. Each binding may handle up to 64 crossings per tick within the
+  shared instruction budget. Timeline and sound commands commit only
+  after the entire tick succeeds. See the
+  [animation tests](Tests/SceneDrawingTests/SceneScriptAnimationEventTests.swift).
 
 ## Resource limits
 
 Outside the dense controller path, each scene can run 64 script bindings and 128 KiB of source. A script can
 contain 16 KiB, 2,048 tokens and 32 editor controls. Text values are limited
-to 4,096 UTF-8 bytes. A scene can store 128 shared properties. Each timeline
+to 4,096 UTF-8 bytes. A scene can store 128 keys in total across `shared`
+and `localStorage`, each at most 256 UTF-8 bytes long. Each timeline
 can contain up to 4,096 keys across its channels. Parsing limits conditional
 nesting to 12 levels, expression nesting to 24, and each expression to 64
 nodes. Up to 32 helpers can each accept eight parameters. The longest call

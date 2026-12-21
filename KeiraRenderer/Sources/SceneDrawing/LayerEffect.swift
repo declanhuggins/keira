@@ -137,6 +137,7 @@ struct LayerEffect {
     /// one Metal dispatch. Keep reference reads, history, variable visibility,
     /// and neighbourhood filters as barriers in the original paint order.
     static func coalesce(_ effects: [LayerEffect]) -> [LayerEffect] {
+        let effects = effects.filter { !$0.visible.isConstant || $0.visible.at(0).x != 0 }
         var passes: [LayerEffect] = []
         guard let owner = effects.lazy.compactMap(\.surface).first(where: \.startsChain) else { return effects }
         for var effect in effects {
@@ -162,14 +163,15 @@ struct LayerEffect {
     }
 
     init?(_ original: Object, bindings: Bindings, resources: SceneResources, layerID: Int? = nil) throws {
-        visible = try bindings.track(original, "visible", .white)
+        visible = try bindings.effectVisibility(original)
         if visible.isConstant && visible.at(0).x == 0 {
-            for pass in original["passes"] as? [Object] ?? [] {
-                if let parameters = pass["constantshadervalues"] as? Object {
-                    try bindings.inactiveParameters(parameters)
-                }
-            }
-            return nil
+            // A disabled pass can still publish shared values. Bind its
+            // scripted parameters through the normal typed effect layout,
+            // without inserting a draw or merging it into a visible pass.
+            let parameters = (original["passes"] as? [Object] ?? []).compactMap { $0["constantshadervalues"] as? Object }
+            guard parameters.contains(where: { values in
+                values.values.contains { !(($0 as? Object)?["script"] as? String ?? "").isEmpty }
+            }) else { return nil }
         }
         let originalPath = try original.text("file")
         let stock = try StockEffectParameters.resolve(original, path: originalPath)

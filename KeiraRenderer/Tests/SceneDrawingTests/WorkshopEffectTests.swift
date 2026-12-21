@@ -1541,8 +1541,17 @@ extension WorkshopEffectTests {
         let result = try effect.apply(to: splitImage, time: 0, canvas: splitImage)
         XCTAssertFalse(pixels(result) == pixels(splitImage))
         pass["combos"] = ["TYPE": 1, "INVERT": 1]
+        XCTAssertNotNil(try normalized())
+        pass["combos"] = ["TYPE": 1, "INVERT": 2]
         XCTAssertNil(try normalized())
         pass["combos"] = ["TYPE": 2, "INVERT": 0]
+        XCTAssertNil(try normalized())
+        pass["combos"] = ["TYPE": 1]
+        pass["textures"] = nil
+        XCTAssertNotNil(try normalized())
+        pass["combos"] = ["TYPE": 0]
+        XCTAssertNotNil(try normalized())
+        pass["textures"] = ["other.png"]
         XCTAssertNil(try normalized())
         let depth: Object = ["1. strength/ distance": 1, "2. midlevel": 0, "3. normalize to center": 1,
                              "4. invert depth map": 0]

@@ -1671,6 +1671,7 @@ final class SurfaceRenderer {
     }
 
     \(MetalLayerFilters.source)
+    \(MetalWorkshopLens.source)
 
     \(SurfaceShimmer.source)
 
@@ -1694,7 +1695,10 @@ final class SurfaceRenderer {
         float2 aspect = float2(extent.y / extent.x,1);
         float2 shift = 0;
         float4 result = base;
-        if (mode == 40) {
+        if (mode == 41) {
+            result = workshopLens(source, uv, extent, u);
+            if (u[0].y != 0) weight = 1 - weight;
+        } else if (mode == 40) {
             result = projectedNoise(base, uv, map, direction, u);
             weight = 1;
         } else if (mode == 37) {

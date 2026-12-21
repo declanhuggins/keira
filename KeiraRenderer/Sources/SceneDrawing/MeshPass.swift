@@ -139,6 +139,13 @@ struct ImageMeshState {
 }
 
 struct MeshDraw {
+    enum ImageLighting: Float {
+        case off = 0
+        case finite = 1
+        case parallel = 2
+        case fourLights = 3
+    }
+
     let index: Int
     let transform: simd_float4x4
     let perspective: Bool
@@ -161,7 +168,7 @@ struct MeshDraw {
     var secondUV = false
     var additive = false
     var cameraShift: CGPoint = .zero
-    var imageLighting = false
+    var imageLighting: ImageLighting = .off
     var imageState: ImageMeshState?
     var tileColor = false
     var tileNormals = false
@@ -224,6 +231,8 @@ final class MeshPass {
         let projection: SIMD4<Float>
         var flags: SIMD4<Float>
         var shadow: SIMD4<Float> = .zero
+        var shadowClip = matrix_identity_float4x4
+        var shadowInfo: SIMD4<Float> = .zero
         var playback: SIMD4<Float> = .zero
         var modulation: SIMD4<Float> = .zero
         var sky: SIMD4<Float> = .zero
@@ -241,6 +250,9 @@ final class MeshPass {
     func releaseAttachment() { colorAttachment = nil }
     private let pipeline: MTLRenderPipelineState
     private let additivePipeline: MTLRenderPipelineState
+    private let shadowLibrary: MTLLibrary
+    private var shadowPipeline: MTLRenderPipelineState?
+    private let shadowBounds: [MeshShadowMap.Bounds?]
     private let depth: MTLDepthStencilState
     private let readOnlyDepth: MTLDepthStencilState
     private let writeOnlyDepth: MTLDepthStencilState
@@ -304,6 +316,8 @@ final class MeshPass {
         let source = Self.shader.replacingOccurrences(of: "/* MATERIALS */", with: fixed)
         let library = try device.makeLibrary(source: (programs ? "#define MESH_PROGRAMS 1\n" : "") + source, options: nil)
         let descriptor = MTLRenderPipelineDescriptor()
+        shadowLibrary = library
+        shadowBounds = meshes.map { $0.map(MeshShadowMap.Bounds.init) }
         descriptor.vertexFunction = library.makeFunction(name: "projectMesh")
         descriptor.fragmentFunction = library.makeFunction(name: "shadeSurface")
         descriptor.depthAttachmentPixelFormat = .depth32Float
@@ -363,7 +377,7 @@ final class MeshPass {
     func render(_ draws: [MeshDraw], size: CGSize, lights: [MeshLight], background: CIImage,
                 ambient: Vector, focalLength: Double, sampling: SceneLayerSampling = SceneLayerSampling(),
                 camera: SceneWorldCamera.View? = nil, time: Double = 0, spectrum: [Float] = [],
-                sky: Vector = .zero, displayBlending: Bool = false, parallelImageView: Bool = false) throws -> CIImage {
+                sky: Vector = .zero, displayBlending: Bool = false) throws -> CIImage {
         guard size.width.rounded() == size.width, size.height.rounded() == size.height,
               let buffer = stream.commandBuffer() else { throw SceneDrawingError.invalid("3D viewport") }
         if uploadGeneration != stream.generation {
@@ -586,8 +600,14 @@ final class MeshPass {
                                          directionAndCone: .zero, effects: .zero))
         }
         let exhausts = draws.filter { $0.program?.id == 6 }.prefix(3)
-        let shadowLights = lights.filter { $0.effects.x > 0 }
+        let shadowLights = lights.indices.filter { index in
+            let light = lights[index]
+            return light.effects.x > 0 && max(light.colorAndRange.x, light.colorAndRange.y, light.colorAndRange.z) > 0
+        }
         guard shadowLights.count <= 4 else { throw SceneDrawingError.budget("shadow lights") }
+        var shadowTexture: MTLTexture?
+        var shadowClip = matrix_identity_float4x4
+        var shadowInfo = SIMD4<Float>.zero
         var mirror: MTLTexture?
         func encode(_ draw: MeshDraw, textures: [MTLTexture], shadow: MeshLight?,
                     encoder: MTLRenderCommandEncoder, reflected: Bool) throws {
@@ -616,7 +636,7 @@ final class MeshPass {
                 specular: tint(draw.specularTint, mask: draw.mask != nil), emission: tint(draw.emissiveColor),
                 maps: SIMD4(draw.lightMap == nil ? 0 : 1, draw.detailInAlpha ? 1 : 0, draw.secondUV ? 1 : 0, draw.tileColor ? 1 : 0),
                 projection: SIMD4(Float(draw.cameraShift.x), Float(draw.cameraShift.y),
-                                  draw.imageLighting ? (parallelImageView ? 2 : 1) : 0, draw.tileNormals ? 1 : 0),
+                                  draw.imageLighting.rawValue, draw.tileNormals ? 1 : 0),
                 flags: SIMD4(draw.normalEncoding, draw.emissive == nil ? 0 : 1, 0, Float(draw.reflection))
             )
             if reflected, let y = mirrorPlane {
@@ -662,10 +682,17 @@ final class MeshPass {
             if let shadow {
                 uniforms.flags.z = shadow.effects.x
                 uniforms.shadow = shadow.positionAndKind
+                uniforms.lightColor = shadow.colorAndRange
+                uniforms.lightPosition = shadow.directionAndCone
+                uniforms.shadowInfo = SIMD4(shadow.effects.z, shadow.effects.w,
+                                             shadow.falloffAndScale.y, shadow.falloffAndScale.z)
                 if shadow.positionAndKind.w == 0 {
                     uniforms.shadow = shadow.directionAndCone
                     uniforms.shadow.w = 0
                 }
+            } else {
+                uniforms.shadowClip = shadowClip
+                uniforms.shadowInfo = shadowInfo
             }
             encoder.setVertexBuffer(vertices, offset: 0, index: 0)
             encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
@@ -675,6 +702,7 @@ final class MeshPass {
                 encoder.setFragmentTexture(mirror, index: 1)
             }
             encoder.setFragmentTexture(reflection ?? textures[0], index: 5)
+            encoder.setFragmentTexture(shadowTexture ?? textures[0], index: 6)
             if mesh.indexCount != nil {
                 encoder.drawIndexedPrimitives(type: .triangle, indexCount: range.count, indexType: .uint16,
                                               indexBuffer: mesh.storage,
@@ -682,6 +710,30 @@ final class MeshPass {
             } else {
                 encoder.drawPrimitives(type: .triangle, vertexStart: range.lowerBound, vertexCount: range.count)
             }
+        }
+        if draws.contains(where: { $0.lighting && $0.program == nil }),
+           let index = shadowLights.first(where: { lights[$0].positionAndKind.w == 0 }),
+           let map = MeshShadowMap(draws: draws, bounds: shadowBounds, light: lights[index], size: size) {
+            pixels += map.side * map.side
+            guard pixels <= Self.uploadLimit else { throw SceneDrawingError.budget("model texture samples") }
+            if shadowPipeline == nil { shadowPipeline = try MeshShadowMap.pipeline(device, shadowLibrary) }
+            let target = try texture(CGSize(width: map.side, height: map.side), .r16Float, [.renderTarget, .shaderRead])
+            let descriptor = MTLRenderPassDescriptor()
+            descriptor.colorAttachments[0].texture = target
+            descriptor.colorAttachments[0].loadAction = .clear
+            descriptor.colorAttachments[0].storeAction = .store
+            descriptor.colorAttachments[0].clearColor = MTLClearColorMake(1, 1, 1, 1)
+            guard let shadowPipeline, let encoder = buffer.makeRenderCommandEncoder(descriptor: descriptor) else {
+                throw SceneDrawingError.invalid("shadow map")
+            }
+            defer { encoder.endEncoding() }
+            shadowClip = map.clip
+            encoder.setRenderPipelineState(shadowPipeline)
+            for (draw, textures) in zip(draws, inputs) where draw.isShadowCaster {
+                try encode(draw, textures: textures, shadow: nil, encoder: encoder, reflected: false)
+            }
+            shadowTexture = target
+            shadowInfo = SIMD4(Float(index + 1), lights[index].effects.x, 1 / Float(map.side), map.bias)
         }
         // Preserve layer order. Within each model draw opaque submeshes
         // before glass so the color behind a transparent front face exists.
@@ -710,9 +762,9 @@ final class MeshPass {
                 encoder.setFragmentBytes(bytes.baseAddress!, length: bytes.count, index: 1)
             }
             if !reflected {
-                for light in shadowLights {
-                    for (draw, textures) in zip(draws, inputs) where draw.castsShadow {
-                        try encode(draw, textures: textures, shadow: light, encoder: encoder, reflected: false)
+                for index in shadowLights {
+                    for (draw, textures) in zip(draws, inputs) where draw.isShadowCaster {
+                        try encode(draw, textures: textures, shadow: lights[index], encoder: encoder, reflected: false)
                     }
                 }
             }
@@ -770,6 +822,8 @@ final class MeshPass {
     struct Params {
         float4x4 model, camera;
         float4 eye, viewport, ambient, surface, specular, emission, maps, projection, flags, shadow;
+        float4x4 shadowClip;
+        float4 shadowInfo;
         float time, program, displayOutput, unlitImage;
         float4 modulation, sky, lightPosition, lightColor;
         float spectrum[16];
@@ -786,13 +840,15 @@ final class MeshPass {
         float3 local;
         float4 extra;
     };
+    \(MeshShadowMap.shader)
     /* MATERIALS */
     vertex Raster projectMesh(uint id [[vertex_id]], device const Vertex *vertices [[buffer(0)]],
                               constant Params &p [[buffer(1)]]) {
         Vertex v = vertices[id];
         float3 world = (p.model * v.point).xyz;
         if (p.flags.z > 0) {
-            float3 light = p.shadow.w > 0 ? p.shadow.xyz - world : p.shadow.xyz;
+            float3 light = p.shadow.w > 0 ? p.shadow.xyz - (world - float3(p.projection.xy,0)) : p.shadow.xyz;
+            if (p.shadow.w == 0) light.xy /= p.shadowInfo.zw;
             if (light.z <= 0.0001 || world.z <= 0) return {float4(0,0,-1,1), world, v.normal.xyz, v.uv.xy, v.uv.zw, 0};
             world.xy -= light.xy * world.z / light.z;
             world.z = 0;
@@ -820,7 +876,8 @@ final class MeshPass {
                                  constant Light *lights [[buffer(1)]], texture2d<float> albedo [[texture(0)]],
                                  texture2d<float> normals [[texture(1)]], texture2d<float> emission [[texture(2)]],
                                  texture2d<float> mask [[texture(3)]], texture2d<float> lightMap [[texture(4)]],
-                                 texture2d<float> background [[texture(5)]]) {
+                                 texture2d<float> background [[texture(5)]],
+                                 texture2d<float> shadowDepth [[texture(6)]]) {
     #if MESH_PROGRAMS
         int code = int(p.program);
         if (code > 0) {
@@ -849,7 +906,23 @@ final class MeshPass {
         float opacity = (p.maps.y > 0 ? 1.0f : texel.a) * f.coverage;
         float detail = p.maps.y > 0 ? texel.a : 1.0f;
         if (opacity < 0.0001) discard_fragment();
-        if (p.flags.z > 0) return float4(0, 0, 0, opacity * p.flags.z);
+        if (p.flags.z > 0) {
+            float strength = p.flags.z;
+            if (p.shadow.w > 0) {
+                float3 delta = p.shadow.xyz - f.world;
+                delta.xy *= p.shadowInfo.zw;
+                float d = max(0.0001f, length(delta));
+                float range = saturate(1 - d / p.lightColor.w);
+                if (range == 0) discard_fragment();
+                strength *= pow(range, p.shadowInfo.x);
+                if (p.shadow.w == 2) {
+                    float alignment = dot(delta / d, p.lightPosition.xyz);
+                    strength *= p.shadowInfo.y > p.lightPosition.w ?
+                        smoothstep(p.lightPosition.w, p.shadowInfo.y, alignment) : step(p.lightPosition.w, alignment);
+                }
+            }
+            return float4(0, 0, 0, opacity * strength);
+        }
         if (p.displayOutput > 0 && p.program == 0) return float4(texel.rgb * f.coverage, opacity);
         float3 base = texel.rgb / max(texel.a, 0.0001);
         bool imageLight = p.projection.z > 0 && p.surface.w > 0;
@@ -882,8 +955,9 @@ final class MeshPass {
                 n = normalize(float3x3(tangent, bitangent, n) * local);
             }
         }
-        // Orthographic image layers use parallel viewing rays.
-        float3 view = imageLight && p.projection.z == 2 ? float3(0,0,1) : normalize(p.eye.xyz - f.world);
+        // The original four-light image material also uses a fixed view axis.
+        bool fourLights = imageLight && p.projection.z == 3;
+        float3 view = imageLight && p.projection.z >= 2 ? float3(0,0,1) : normalize(p.eye.xyz - f.world);
         float roughness = clamp(p.surface.x, 0.04, 1.0);
         float metalness = saturate(p.surface.y);
         float3 indirect = p.maps.x > 0 ? lightMap.sample(linearSampler, p.maps.z > 0 ? f.lightUV : f.uv).rgb
@@ -894,7 +968,8 @@ final class MeshPass {
         bool baked = p.eye.w > 0 && p.maps.x > 0 && p.ambient.w > 0 && p.surface.w > 0;
         float3 result = p.surface.w > 0 ? base * (baked ? p.ambient.rgb + metalness : indirect) : base;
         float3 ambientColor = result;
-        for (int i = 0; i < int(p.ambient.w) && p.surface.w > 0; ++i) {
+        int lightCount = fourLights ? min(4, int(p.ambient.w)) : int(p.ambient.w);
+        for (int i = 0; i < lightCount && p.surface.w > 0; ++i) {
             Light light = lights[i];
             float3 direction = light.directionCone.xyz;
             float weight = 1;
@@ -911,8 +986,17 @@ final class MeshPass {
                 }
                 float dist = max(length(delta), 0.0001);
                 direction = delta / dist;
-                float range = saturate(1 - dist / light.colorRange.w);
-                weight = range > 0 ? pow(range, light.effects.z) : 0;
+                float distanceRatio = dist / light.colorRange.w;
+                if (fourLights && light.positionKind.w == 1) {
+                    // The older point lights use radius-relative inverse square
+                    // attenuation. Smoothly window the range and bound the peak.
+                    float r2 = distanceRatio * distanceRatio;
+                    float window = saturate(1 - r2 * r2);
+                    weight = window * window / max(r2, 1.0f / 64.0f);
+                } else {
+                    float range = saturate(1 - distanceRatio);
+                    weight = range > 0 ? pow(range, light.effects.z) : 0;
+                }
                 if (light.positionKind.w == 2) weight *= lightCone(light, direction);
                 if (light.effects.y > 0) {
                     float3 ray = p.viewport.w > 0 ? view : float3(0,0,1);
@@ -920,20 +1004,23 @@ final class MeshPass {
                 }
             }
             float cosine = saturate(dot(direction, n));
+            if (i + 1 == int(p.shadowInfo.x) && cosine > 0) {
+                weight *= shadowVisibility(shadowDepth, f.world, cosine, p);
+            }
             float3 h = (view + direction) / max(length(view + direction), 0.0001f);
             float spec = pow(saturate(dot(n, h)), max(2.0f, 2.0f / (roughness * roughness) - 2.0f));
             float3 reflectance = mix(float3(0.04), base, metalness);
             float3 fresnel = reflectance + (1 - reflectance) * pow(1.0f - saturate(dot(view, h)), 5.0f);
             float3 diffuse = base * (1 - metalness);
             if (imageLight) {
-                // Lambert diffuse plus a normalized GGX lobe. Use the Smith
-                // visibility term to keep grazing point lights well behaved.
+                // Schlick-GGX masking for direct lights. Cancel both cosines
+                // analytically to keep the highlight finite at grazing angles.
                 float a2 = powr(roughness, 4.0f);
                 float nh = saturate(dot(n,h)), nv = saturate(dot(n,view));
                 float d = nh * nh * (a2 - 1) + 1;
-                float visibility = nv * sqrt(a2 + (1 - a2) * cosine * cosine)
-                                 + cosine * sqrt(a2 + (1 - a2) * nv * nv);
-                spec = a2 / max(2 * M_PI_F * d * d * visibility, 1e-8f);
+                float k = (roughness + 1) * (roughness + 1) * 0.125f;
+                float masking = (k + (1 - k) * nv) * (k + (1 - k) * cosine);
+                spec = a2 / max(4 * M_PI_F * d * d * masking, 1e-8f);
                 diffuse *= (1 - fresnel) / M_PI_F;
             }
             result += (diffuse + fresnel * spec * p.specular.rgb * detail) * light.colorRange.xyz * (cosine * weight);

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 import Foundation
+import simd
 
 struct ScriptVariable {
     var value: ScriptValue
@@ -8,6 +9,7 @@ struct ScriptVariable {
 }
 
 struct ScriptState {
+    var lastAnimationTime: Double?
     struct Timer {
         let id: UInt64
         var deadline: Double
@@ -76,6 +78,10 @@ final class ScriptEvaluator {
     private var state: ScriptState
     private var scopes = [[String: ScriptVariable]]()
     private var functionScope: Int?
+    private var generated = 0
+    private var reportingDepth = 0
+    private enum LookupError: Error { case missingLayer }
+    private var markerTime: Double?
 
     init(slot: SceneScriptBinding, frame: ScriptFrame, state: ScriptState) {
         self.slot = slot
@@ -124,6 +130,12 @@ final class ScriptEvaluator {
 
     func run() throws -> ScriptState {
         if let timeline = slot.timeline { state.value = state.timelineValue(timeline, time: frame.time) }
+        // A pending initialization overrides the first timeline sample.
+        // Subsequent ticks continue to sample the authored animation.
+        if slot.field == "origin", let index = slot.layer, frame.layers[index]?.origin?.owns(slot) == true {
+            frame.initialOrigins.pending.remove(index)
+            if let origin = frame.initialOrigins.values.removeValue(forKey: index) { state.value = origin }
+        }
         if let animation = state.animation {
             try frame.budget.step()
             state.value = animation.sample(frame.time)
@@ -135,6 +147,7 @@ final class ScriptEvaluator {
             try hoist(slot.program.globalScope.variables, into: &state.globals)
             _ = try execute(slot.program.globals)
             try event(.initialize, argument: current, writesProperty: true)
+            guard generated == (slot.program.layerCreation?.count ?? 0) else { throw Value.invalid }
             try event(.applyUserProperties, argument: .namespace(.changes))
             state.initialized = true
         } else {
@@ -160,6 +173,14 @@ final class ScriptEvaluator {
                current.position != previous?.position || current.duration != previous?.duration {
                 try event(.mediaTimelineChanged, argument: .namespace(.media))
             }
+        }
+        if slot.program.handlers[.animationEvent] != nil, let layer = slot.layer {
+            for (time, marker) in try frame.animations.events(layer: layer, after: state.lastAnimationTime, frame: frame) {
+                markerTime = time
+                try event(.animationEvent, argument: .animationEvent(marker), writesProperty: true)
+                markerTime = nil
+            }
+            state.lastAnimationTime = frame.time
         }
         if let layer = slot.cursorLayer { try cursorEvents(frame.cursorHits[layer]) }
         try event(.update, argument: current, writesProperty: true)
@@ -202,6 +223,9 @@ final class ScriptEvaluator {
         guard let handler = slot.program.handlers[event] else { return }
         var scope = [String: ScriptVariable]()
         if let name = handler.parameters.first { scope[name] = ScriptVariable(value: argument, constant: false) }
+        if event == .animationEvent, handler.parameters.count == 2 {
+            scope[handler.parameters[1]] = ScriptVariable(value: current, constant: false)
+        }
         if let result = try executeFunction(handler.function, parameters: scope), writesProperty, result != .undefined {
             try publish(result)
         }
@@ -260,10 +284,20 @@ final class ScriptEvaluator {
                 let rhs = try evaluate(expr)
                 try assign(name, field: field, operation: operation, rhs: rhs)
             case .assignLayer(let expression, let field, let operation, let rhs):
-                guard case .layer(let layer) = try evaluate(expression) else { throw Value.invalid }
-                try assignLayer(layer, field: field, operation: operation, rhs: evaluate(rhs))
+                switch try evaluate(expression) {
+                case .layer(let layer):
+                    try assignLayer(layer, field: field, operation: operation, rhs: evaluate(rhs))
+                case .effect(let layer, let index) where field == "visible" && operation == "=":
+                    try assignEffect(layer, index, value: evaluate(rhs))
+                default: throw Value.invalid
+                }
             case .appendNumber(let name, let expression):
-                let value = try evaluate(expression).scalar()
+                let item = try evaluate(expression)
+                if case .layer = item, slot.program.layerCreation != nil, !state.initialized {
+                    try appendLayer(name, item)
+                    continue
+                }
+                let value = try item.scalar()
                 try editNumbers(name) { values in
                     guard values.count < 64 else { throw SceneDrawingError.budget("SceneScript numeric array") }
                     values.append(value)
@@ -289,6 +323,17 @@ final class ScriptEvaluator {
                 guard let index = slot.layer else { throw Value.invalid }
                 _ = try frame.textures.update(index, method: nil, args: [evaluate(expression)], frame: frame)
             case .invoke(let expression):
+                // A controller may send a transport command to a soundtrack
+                // omitted from this export. There is no player to command.
+                // Keep missing property reads and invalid receivers strict.
+                if case .call(let lookup?, let method, let args) = expression,
+                   [.play, .pause, .stop].contains(method), args.isEmpty,
+                   case .call(.variable("thisScene")?, let query, _) = lookup,
+                   query == .getLayer || query == .getLayerByID {
+                    let target = try evaluate(lookup)
+                    if target != .undefined { _ = try call(target, method, []) }
+                    continue
+                }
                 _ = try evaluate(expression)
             case .restartInitializer:
                 // The parser has proved this setup consists of one delayed
@@ -297,9 +342,9 @@ final class ScriptEvaluator {
                 scopes = []
                 defer { scopes = caller }
                 try event(.initialize, argument: current)
-            case .forEach(let name, let item, let index, let body):
+            case .forEach(let collection, let prefix, let item, let index, let body):
                 let values: [Value]
-                switch try evaluate(.variable(name)) {
+                switch try evaluate(collection) {
                 case .labels(let labels): values = labels.map(Value.text)
                 case .samples(let numbers): values = numbers.map(Value.number)
                 case .arguments(let arguments): values = arguments
@@ -308,11 +353,23 @@ final class ScriptEvaluator {
                 guard values.count <= 128 else { throw SceneDrawingError.budget("SceneScript loop iterations") }
                 for (offset, value) in values.enumerated() {
                     try frame.budget.step()
+                    var value = value
+                    if let prefix {
+                        try frame.budget.step()
+                        guard case .text(let name) = try member(value, "name") else { throw Value.invalid }
+                        if !name.utf8.starts(with: prefix.utf8) { value = .undefined }
+                    }
                     var scope = [item: ScriptVariable(value: value, constant: false)]
                     if let index { scope[index] = ScriptVariable(value: .number(Double(offset)), constant: false) }
                     _ = try executeFunction(body, parameters: scope)
                 }
             case .countedLoop(let name, let functionScoped, let start, let condition, let delta, let body):
+                if let plan = slot.program.layerCreation,
+                   case .declare(_, .call(_, .createLayer, _)?, _)? = body.first {
+                    try materialize(plan)
+                    if functionScoped { try initializeVariable(name, to: .number(Double(plan.count + 1))) }
+                    continue
+                }
                 if let result = try loop(name, functionScoped: functionScoped, start: start, condition: condition,
                                          delta: delta, body: body) {
                     return result
@@ -321,6 +378,14 @@ final class ScriptEvaluator {
                 try animate(spec)
             case .block(let statements):
                 if let result = try executeBlock(statements) { return result }
+            case .reportingMissingLayer(let statements):
+                reportingDepth += 1
+                defer { reportingDepth -= 1 }
+                do {
+                    if let result = try executeBlock(statements) { return result }
+                } catch LookupError.missingLayer {
+                    try frame.budget.step()
+                }
             case .branch(let condition, let yes, let no):
                 let body = try evaluate(condition).truthy ? yes : no
                 if let result = try executeBlock(body) { return result }
@@ -351,6 +416,16 @@ final class ScriptEvaluator {
         return try execute(statements)
     }
 
+    /// Report only a missing result from a direct, well-formed name lookup.
+    /// Script errors, malformed inputs and budget failures always escape.
+    private func isNamedLayerRead(_ expression: Program.Expression, field: String) -> Bool {
+        guard case .call(.variable("thisScene")?, let method, let args) = expression,
+              method == .getLayer || method == .getLayerByID, args.count == 1,
+              case .literal(.text(let name)) = args[0], !name.isEmpty else { return false }
+        return ["name", "origin", "size", "scale", "angles", "visible", "color", "alpha", "opacity",
+                "brightness", "parallaxDepth", "alignment"].contains(field)
+    }
+
     private func selection(_ key: Value, _ clauses: [Program.Clause]) throws -> Value? {
         var start: Int?
         for (i, clause) in clauses.enumerated() {
@@ -379,6 +454,44 @@ final class ScriptEvaluator {
         scopes.indices.last { scopes[$0][name] != nil }
     }
 
+    private func appendLayer(_ name: String, _ item: Value) throws {
+        let index = local(name)
+        guard var variable = index.flatMap({ scopes[$0][name] }) ?? state.globals[name] else { throw Value.invalid }
+        var items: [Value]
+        switch variable.value {
+        case .labels(let list) where list.isEmpty: items = []
+        case .samples(let list) where list.isEmpty: items = []
+        case .arguments(let list) where list.count < 64: items = list
+        default: throw Value.invalid
+        }
+        items.append(item)
+        variable.value = .arguments(items)
+        if let index { scopes[index][name] = variable } else { state.globals[name] = variable }
+    }
+
+    /// The compiler proved the allocation count, insertion point, and
+    /// loop-invariant writes. Charge for each instance and property while
+    /// resolving handles in the original creation order.
+    private func materialize(_ plan: ScriptLayerPlan) throws {
+        guard !state.initialized, generated == 0, let owner = slot.layer,
+              try evaluate(.variable(plan.insertion)) == .number(Double(owner - plan.count)),
+              try evaluate(.variable("thisScene")) == .namespace(.scene) else { throw Value.invalid }
+        let writes = try plan.assignments.map { ($0.0, try evaluate($0.1)) }
+        for offset in 1...plan.count {
+            try frame.budget.step()
+            let index = owner - offset
+            for (field, value) in writes {
+                try frame.budget.step()
+                try assignLayer(index, field: field, operation: "=", rhs: value)
+            }
+            if let array = plan.array {
+                try frame.budget.step()
+                try appendLayer(array, .layer(index))
+            }
+        }
+        generated = plan.count
+    }
+
     /// Flat numeric storage belongs to the staged variable. Arrays do
     /// not alias across bindings, helper arguments or failed frames.
     private func editNumbers(_ name: String, _ edit: (inout [Double]) throws -> Void) throws {
@@ -395,12 +508,37 @@ final class ScriptEvaluator {
         if let index { scopes[index][name] = variable } else { state.globals[name] = variable }
     }
 
+    private func effect(_ layer: Int, _ index: Int) throws -> ScriptEffect {
+        guard let target = frame.layers[layer], target.effects.indices.contains(index) else { throw Value.invalid }
+        return target.effects[index]
+    }
+
+    private func assignEffect(_ layer: Int, _ index: Int, value: Value) throws {
+        let visible = try effect(layer, index).visible
+        if visible.owns(slot) { return try publish(value) }
+        guard let channel = visible.layerChannel else {
+            throw SceneDrawingError.unsupported("SceneScript effect assignment")
+        }
+        try frame.layerWrites.set(channel, value: value, unitScale: 1)
+    }
+
     private func assignLayer(_ index: Int, field: String, operation: String, rhs: Value) throws {
+        if field == "alignment", operation == "=", case .text(let alignment) = rhs {
+            guard ["center", "centre", "top", "bottom", "left", "right", "topleft", "topright",
+                   "bottomleft", "bottomright"].contains(alignment) else { throw Value.invalid }
+            frame.playback.imageAlignment[index] = alignment
+            return
+        }
+        let field = field == "opacity" ? "alpha" : field
         guard let layer = frame.layers[index] else { throw Value.invalid }
         let value = try operation == "=" ? rhs :
             member(.layer(index), field).operation(String(operation.prefix(1)), rhs).checked()
         if index == slot.layer, field == slot.field {
             try publish(value)
+        } else if field == "origin", !state.initialized, frame.initialOrigins.pending.contains(index) {
+            let origin = try value.expanded(3)
+            guard (0..<3).allSatisfy({ origin[$0].isFinite && abs(origin[$0]) <= 10_000_000 }) else { throw Value.invalid }
+            frame.initialOrigins.values[index] = origin
         } else {
             try layer.assign(field, value: value, frame: frame)
         }
@@ -449,6 +587,9 @@ final class ScriptEvaluator {
             throw Value.invalid
         }
         if let field {
+            if case .effect(let layer, let index) = variable.value, field == "visible", operation == "=" {
+                return try assignEffect(layer, index, value: rhs)
+            }
             if case .layer(let layer) = variable.value {
                 return try assignLayer(layer, field: field, operation: operation, rhs: rhs)
             }
@@ -479,6 +620,7 @@ final class ScriptEvaluator {
             if let global = state.globals[name] { return global.value }
             switch name {
             case "shared": return .namespace(.shared)
+            case "localStorage": return .namespace(.storage)
             case "Math": return .namespace(.math)
             case "Array": return .namespace(.array)
             case "Vec3": return .namespace(.vec3)
@@ -495,7 +637,12 @@ final class ScriptEvaluator {
             case "thisObject": return .namespace(.layer)
             default: throw SceneDrawingError.unsupported("SceneScript identifier")
             }
-        case .member(let base, let name): return try member(evaluate(base), name)
+        case .member(let base, let name):
+            let value = try evaluate(base)
+            if reportingDepth > 0, case .undefined = value, isNamedLayerRead(base, field: name) {
+                throw LookupError.missingLayer
+            }
+            return try member(value, name)
         case .store(let name, let field, let expression):
             let rhs = try evaluate(expression)
             try assign(name, field: field, operation: "=", rhs: rhs)
@@ -595,6 +742,9 @@ final class ScriptEvaluator {
 
     private func member(_ base: Value, _ field: String) throws -> Value {
         switch base {
+        case .animationEvent(let marker):
+            if field == "name" { return .text(marker.name) }
+            if field == "frame" { return .number(marker.frame) }
         case .cursor(let cursor):
             if field == "worldPosition" { return .vector(cursor.world, 3) }
             if field == "localPosition" { return .vector(cursor.local, 3) }
@@ -643,12 +793,24 @@ final class ScriptEvaluator {
         case .namespace(.layer):
             if field == slot.field { return current }
         case .layer(let index):
+            if field == "alignment", let value = frame.playback.imageAlignment[index] ?? frame.layers[index]?.imageAlignment {
+                return .text(value)
+            }
+            let field = field == "opacity" ? "alpha" : field
             if index == slot.layer, field == slot.field { return current }
+            if field == "origin", let value = frame.initialOrigins.values[index] { return .vector(value, 3) }
             if field == "visible", slot.program.usesMedia, let visible = frame.mediaWrites.visible[index] {
                 return .boolean(visible)
             }
             guard let layer = frame.layers[index] else { throw Value.invalid }
             return try layer.value(field, frame: frame).checked()
+        case .effect(let layer, let index):
+            let target = try effect(layer, index)
+            if field == "name" { return .text(target.name) }
+            if field == "visible" {
+                if target.visible.owns(slot) { return current }
+                return .boolean(frame.layerWrites.sample(target.visible, frame: frame).x != 0)
+            }
         case .textureAnimation(let index):
             if field == "rate" { return .number(frame.textures.rate(index)) }
             if field == "duration", let duration = frame.layers[index]?.frameEnds.last { return .number(duration) }
@@ -661,6 +823,8 @@ final class ScriptEvaluator {
             if field == "length" { return .number(Double(labels.count)) }
         case .samples(let values):
             if field == "length" { return .number(Double(values.count)) }
+        case .transform(let columns):
+            if field == "m" { return .samples(columns) }
         case .arguments(let args):
             if field == "length" { return .number(Double(args.count)) }
         case .bands(let resolution, _):
@@ -689,13 +853,36 @@ final class ScriptEvaluator {
             }
             return try Value.construct(method, args)
         }
+        if method == .hasOwnProperty, args.count == 1, case .text(let field) = args[0] {
+            switch receiver {
+            case .vector(_, let width): return .boolean((Value.component(field) ?? width) < width)
+            case .boolean, .number: return .boolean(false)
+            case .text(let text): return .boolean(field == "length" || Int(field).map { (0..<text.utf16.count).contains($0) } == true)
+            default: break
+            }
+        }
         switch receiver {
+        case .namespace(.storage):
+            guard case .text(let key)? = args.first, key.utf8.count <= 256 else { throw Value.invalid }
+            if method == .get, args.count == 1 { return frame.shared.stored(key) }
+            guard method == .set, args.count == 2 else { throw Value.invalid }
+            try frame.shared.set(key, args[1], inStorage: true)
+            return .undefined
         case .namespace(.array) where method == .isArray && args.count == 1:
             switch args[0] {
             case .samples, .arguments, .labels, .bands: return .boolean(true)
             default: return .boolean(false)
             }
-        case .namespace(.scene): return try frame.layers.query(method, args)
+        case .namespace(.scene):
+            // Repeated insertion before the owner at its original index
+            // gives the newly created layers reverse paint order.
+            if method == .getLayerIndex, args.count == 1, case .layer(let index) = args[0] {
+                if !state.initialized, let plan = slot.program.layerCreation, index == slot.layer {
+                    return .number(Double(index - plan.count + generated))
+                }
+                return .number(Double(index))
+            }
+            return try frame.layers.query(method, args)
         case .namespace(.layer) where method == .getAnimation && args.isEmpty:
             return slot.timeline == nil ? .undefined : .namespace(.propertyAnimation)
         case .namespace(.propertyAnimation) where args.isEmpty:
@@ -720,15 +907,40 @@ final class ScriptEvaluator {
                 frame.mediaWrites.alpha.removeValue(forKey: layer)
             }
             return .undefined
+        case .transform(var columns) where method == .translation && columns.count == 16:
+            if args.isEmpty { return .vector(Vector(columns[12], columns[13], columns[14], 0), 3) }
+            guard args.count == 1, case .vector(let position, 3) = args[0] else { throw Value.invalid }
+            for i in 0..<3 {
+                guard abs(position[i]) <= 10_000_000 else { throw Value.invalid }
+                columns[12 + i] = position[i]
+            }
+            return .transform(columns)
+        case .layer(let index) where [.getBoneIndex, .getBoneCount, .getBoneTransform,
+                                       .setBoneTransform, .applyBonePhysicsImpulse].contains(method):
+            guard index == slot.layer, let puppet = frame.layers[index]?.puppet else { throw Value.invalid }
+            return try frame.bones.invoke(layer: index, puppet: puppet, method: method,
+                                          args: args, frame: frame) { try layerMatrix(index) }
+        case .layer(let index) where method == .getEffect && args.count == 1:
+            guard let layer = frame.layers[index] else { throw Value.invalid }
+            return try layer.effect(args[0], layer: index)
+        case .layer(let index) where method == .getEffectCount && args.isEmpty:
+            guard let layer = frame.layers[index] else { throw Value.invalid }
+            return .number(Double(layer.effects.count))
         case .layer(let index) where method == .getParent && args.isEmpty:
             return frame.layers.reference(frame.layers[index]?.parent)
+        case .layer(let index) where method == .getTransformMatrix && args.isEmpty:
+            return try transformMatrix(index)
         case .layer(let index) where method == .getChildren && args.isEmpty:
             return frame.layers.children(of: index)
-        case .layer(let index) where method == .getAnimation && index == slot.layer:
-            guard let timeline = slot.timeline else { return .undefined }
-            if args.isEmpty || args == [.text(slot.field)] { return .namespace(.propertyAnimation) }
-            if let name = timeline.timelineName, args == [.text(name)] { return .namespace(.propertyAnimation) }
-            return .undefined
+        case .layer(let index) where method == .getAnimation:
+            if index == slot.layer, let timeline = slot.timeline {
+                if args.isEmpty || args == [.text(slot.field)] { return .namespace(.propertyAnimation) }
+                if let name = timeline.timelineName, args == [.text(name)] { return .namespace(.propertyAnimation) }
+            }
+            guard args.count == 1, case .text(let name) = args[0] else { return .undefined }
+            return frame.animations.lookup(.init(layer: index, name: name))
+        case .layerTimeline(let key) where args.isEmpty:
+            return try frame.animations.update(key, method: method, frame: frame, at: markerTime ?? frame.time)
         case .layer(let index) where method == .getTextureAnimation && args.isEmpty && index == slot.layer:
             return frame.layers[index]?.frameEnds.isEmpty == false ? .textureAnimation(index) : .undefined
         case .layer(let index) where args.isEmpty:
@@ -765,6 +977,8 @@ final class ScriptEvaluator {
             return try Value.slice(string, args, allowNegative: method == .slice)
         case .text(let string) where method == .replace:
             return try Value.replace(string, args)
+        case .text(let string) where method == .trim && args.isEmpty:
+            return .text(string.trimmingCharacters(in: .whitespacesAndNewlines))
         case .text, .number, .boolean:
             guard method == .toString, args.isEmpty else { throw Value.invalid }
             return try .text(receiver.string())
@@ -811,6 +1025,37 @@ final class ScriptEvaluator {
 }
 
 private extension ScriptEvaluator {
+    /// Resolve a column-major world matrix from the staged graph, before
+    /// camera or parallax offsets. Never ask other scripts to run on demand.
+    func transformMatrix(_ index: Int) throws -> Value {
+        let world = try layerMatrix(index)
+        return .transform((0..<16).map { world[$0 / 4][$0 % 4] })
+    }
+
+    func layerMatrix(_ index: Int) throws -> simd_double4x4 {
+        var next: Int? = index
+        var visited = Set<Int>()
+        var world = matrix_identity_double4x4
+        while let i = next {
+            try frame.budget.step()
+            guard visited.insert(i).inserted, let layer = frame.layers[i] else { throw Value.invalid }
+            let origin = try member(.layer(i), "origin").expanded(3)
+            let scale = try member(.layer(i), "scale").expanded(3)
+            let angles = try member(.layer(i), "angles").expanded(3) * (.pi / 180)
+            let x = simd_quatd(angle: angles.x, axis: SIMD3(1, 0, 0))
+            let y = simd_quatd(angle: angles.y, axis: SIMD3(0, 1, 0))
+            let z = simd_quatd(angle: angles.z, axis: SIMD3(0, 0, 1))
+            var local = simd_double4x4(z * y * x) * simd_double4x4(diagonal: SIMD4(scale.x, scale.y, scale.z, 1))
+            local.columns.3 = SIMD4(origin.x, origin.y, origin.z, 1)
+            world = local * world
+            next = layer.parent
+        }
+        for i in 0..<4 where !all(abs(world[i]) .<= 16_777_216) {
+            throw SceneDrawingError.budget("layer transform")
+        }
+        return world
+    }
+
     /// Run at most one callback per timer per accepted tick. Missed
     /// intervals advance the deadline without replaying unbounded work.
     func runTimers() throws {

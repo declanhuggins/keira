@@ -13,7 +13,7 @@ public final class SceneComposition {
     private let sceneScriptEnabled: Bool
     private var disabledSceneScripts: Int
     public var disabledScriptCount: Int {
-        disabledSceneScripts + resources.disabledMaterialScripts + graph.bindings.inactiveScriptCount
+        disabledSceneScripts + resources.materialScriptCount - graph.bindings.materialScriptCount
     }
     private let quality: SceneQuality
     private var graph: Graph
@@ -56,7 +56,8 @@ public final class SceneComposition {
                                reflections: reflections, volumetrics: volumetrics, instancedParticles: instancedParticles)
         self.sceneScriptEnabled = sceneScriptEnabled
         resources = SceneResources(archive, useSavedMaterials: useSavedScriptValues,
-                                   commandQueue: commandQueue)
+                                   commandQueue: commandQueue,
+                                   sceneScriptEnabled: sceneScriptEnabled)
         var skipped = 0
         let fallback: (() -> Void)? = useSavedScriptValues ? { skipped += 1 } : nil
         let values = archive.propertyDefaults.merging(properties) { _, chosen in chosen }
@@ -77,9 +78,10 @@ public final class SceneComposition {
         let bindings = try Bindings(values, scalarControls: resources.archive.scalarControls,
                                     sceneScriptEnabled: sceneScriptEnabled, previous: graph.bindings)
         var skipped = 0
+        let fallback: (() -> Void)? = bindings.useSavedScriptValues ? { skipped += 1 } : nil
         let selected = try optionSource.map {
             try document($0, limit: 8_388_608, sceneScriptEnabled: sceneScriptEnabled,
-                         selecting: bindings, onDisabledScript: { skipped += 1 })
+                         selecting: bindings, onDisabledScript: fallback)
         } ?? scene
         graph = try resources.withStagedCaches {
             try Graph(selected, resources: resources, quality: quality, bindings: bindings, selectable: optionSource != nil)
@@ -256,6 +258,7 @@ private struct Graph {
     private let scrollingBackground: (parent: Int, children: Set<Int>)?
 
     init(_ scene: Object, resources: SceneResources, quality: SceneQuality, bindings: Bindings, selectable: Bool) throws {
+        let scene = try bindings.expandingLayers(scene)
         let combinations = FragmentCombinations()
         resources.fragmentCombinations = combinations
         defer { resources.fragmentCombinations = nil }
@@ -321,7 +324,8 @@ private struct Graph {
                           canvas: camera, particleStream: streams[layers.count])
             }
             if bindings.cursorLayers.contains(layers.count), layer.isText || object["image"] != nil,
-               layer.mesh == nil, layer.particles == nil, !layer.perspective, layer.material?.readsCanvas == false {
+               layer.mesh == nil || layer.puppet?.scriptedBones == true,
+               layer.particles == nil, !layer.perspective, layer.material?.readsCanvas == false {
                 layer.acceptsCursor = try bindings.scalar(object, "solid", 1) != 0
             }
             // A single, unlit image at Z=0 has perspective divisor one.
@@ -603,11 +607,13 @@ private struct Graph {
                                brightness: layer.brightness, parallaxDepth: layer.depth,
                                light: layer.light?.scriptType, lightTracks: layer.light?.scriptTracks ?? [:],
                                soundVolume: volumes[index], startsSilent: audio.startsSilent(index),
-                               isParticle: layer.particles != nil)
+                               isParticle: layer.particles != nil, puppet: layer.puppet,
+                               imageAlignment: object["image"] == nil ? nil : object["alignment"] as? String ?? "center")
         }, sceneTracks: [
             "clearcolor": clear, "ambientcolor": ambient, "skylightcolor": skylight, "zoom": zoom,
             "camerashakeamplitude": shake, "camerashakespeed": frequency, "camerashakeroughness": roughness,
-            "bloomstrength": bloom.intensity, "bloomthreshold": bloom.threshold, "bloomtint": bloom.tint
+            "bloomstrength": bloom.standardStrength, "bloomthreshold": bloom.standardThreshold,
+            "bloomhdrstrength": bloom.hdrStrength, "bloomhdrthreshold": bloom.hdrThreshold, "bloomtint": bloom.tint
         ], sceneValues: [
             "bloom": .boolean(bloom.enabled), "clearenabled": .boolean(true),
             "camerashake": .boolean(shakeEnabled), "camerafade": .boolean((general["camerafade"] as? Bool) == true),
@@ -615,6 +621,7 @@ private struct Graph {
             "cameraparallaxdelay": .number(delay), "cameraparallaxmouseinfluence": .number(mouseInfluence)
         ])
         try bindings.validateScripts(in: scene)
+        try resources.validateMaterialScripts(bindings)
     }
 
     // Adjustable compositions own a rectangle in the scene. Group adjacent
@@ -811,6 +818,10 @@ private struct Graph {
         }
 
         func anchor(_ layer: Layer, at index: Int) -> CGPoint {
+            if !layer.isText, let alignment = bindings.scriptAlignment(for: index, field: "alignment") {
+                return CGPoint(x: alignment.contains("left") ? 0 : alignment.contains("right") ? 1 : 0.5,
+                               y: alignment.contains("bottom") ? 0 : alignment.contains("top") ? 1 : 0.5)
+            }
             guard layer.isText else { return layer.anchor }
             var point = layer.anchor
             if let h = bindings.scriptAlignment(for: index, field: "horizontalalign") {
@@ -913,7 +924,7 @@ private struct Graph {
             let image = try meshPass.render(models, size: size, lights: lights, background: canvas, ambient: ambient.at(time),
                                             focalLength: focalLength, sampling: sampling, camera: view,
                                             time: time, spectrum: spectrum, sky: skylight.at(time),
-                                            displayBlending: !linearMeshes && !bloom.hdr, parallelImageView: parallelImageView)
+                                            displayBlending: !linearMeshes && !bloom.hdr)
             // Additive batches preload their backdrop. Large display-space
             // puppets may also render directly on the registered canvas.
             if models.contains(where: \.additive) || stream?.texture(for: image) != nil {
@@ -965,7 +976,7 @@ private struct Graph {
             // Cache only the first upload of unchanged decoded artwork.
             // A resize may use either bilinear filtering or a budgeted mip pyramid.
             let litShine = paintsOpacity(layer, material)
-            let paintAlpha = litShine ? try pose(index).alpha * material.alpha : 1
+            let paintAlpha = litShine ? try pose(index).alpha * material.alpha(at: time) : 1
             let original = paintAlpha == 1 && !material.readsCanvas && !layer.isText && material.programs.isEmpty &&
                 !material.texture.isAnimated && material.texture.first === input &&
                 layer.tint.isConstant && layer.brightness.isConstant ? input : nil
@@ -1094,7 +1105,7 @@ private struct Graph {
                 throw SceneDrawingError.invalid("effect dependency")
             }
             let layerColor = material.usesLayerColor ? layer.tint.at(time) : .white
-            let tint = layerColor * material.tint * (layer.brightness.at(time).x * material.brightness)
+            let tint = layerColor * material.tint(at: time) * (layer.brightness.at(time).x * material.brightness)
             let image = try shade(index, layer, material, pose(index).transform, tint)
             try reserve(image.extent)
             inputs[id] = image
@@ -1143,10 +1154,10 @@ private struct Graph {
                 let layer = layers[child]
                 let state = try pose(child)
                 let transform = state.transform
-                guard let material = layer.material, state.alpha * material.alpha > 0,
+                guard let material = layer.material, state.alpha * material.alpha(at: time) > 0,
                       abs(transform.a * transform.d - transform.b * transform.c) > 1e-12 else { continue }
                 let color = material.usesLayerColor ? layer.tint.at(time) : .white
-                let tint = color * material.tint * (layer.brightness.at(time).x * material.brightness)
+                let tint = color * material.tint(at: time) * (layer.brightness.at(time).x * material.brightness)
                 let source = try sharedLayers[child].flatMap { inputs[$0] }
                     ?? shade(child, layer, material, transform, tint)
                 let displayed = layer.isText ? source.extent.size : layer.size
@@ -1159,7 +1170,7 @@ private struct Graph {
                     throw SceneDrawingError.budget("composition child")
                 }
                 // The enclosing fade is applied once to the finished group.
-                let foreground = source.tint(.white, alpha: (state.alpha / inheritedAlpha) * material.alpha)
+                let foreground = source.tint(.white, alpha: (state.alpha / inheritedAlpha) * material.alpha(at: time))
                     .transformed(by: local).cropped(to: bounds)
                 image = layer.blend.composite(foreground, over: image).cropped(to: bounds)
             }
@@ -1178,11 +1189,11 @@ private struct Graph {
         for (index, material) in surfaces {
             let layer = layers[index]
             let state = try pose(index)
-            let alpha = state.alpha * material.alpha
+            let alpha = state.alpha * material.alpha(at: time)
             let matrix = state.transform
             guard alpha > 0, abs(matrix.a * matrix.d - matrix.b * matrix.c) > 1e-12 else { continue }
             let layerColor = material.usesLayerColor ? layer.tint.at(time) : .white
-            let tint = layerColor * material.tint * (layer.brightness.at(time).x * material.brightness)
+            let tint = layerColor * material.tint(at: time) * (layer.brightness.at(time).x * material.brightness)
             let mergeSprites = layer.particles != nil && material.distortion == 0 && material.normals == nil &&
                 !material.readsCanvas && material.programs.isEmpty && layer.effects.isEmpty && !material.texture.isVideo
             if !mergeSprites { try flushSprites() }
@@ -1277,6 +1288,10 @@ private struct Graph {
                 // RG88 normals use gray and alpha even on flat image planes.
                 // BC-compressed planes retain their RGB normal interpretation.
                 let normalFormat = material.normals?.texFormat
+                var imageLighting = MeshDraw.ImageLighting.off
+                if material.imageLighting, view == nil, !layer.perspective {
+                    imageLighting = material.fourLightImage ? .fourLights : (parallelImageView ? .parallel : .finite)
+                }
                 models.append(MeshDraw(index: index, transform: transform, perspective: layer.perspective,
                                        color: source, normals: material.normals?.frame(at: time),
                                        emissive: material.emissive?.frame(at: time), lighting: perSurface ? material.lighting : layer.lit,
@@ -1292,7 +1307,7 @@ private struct Graph {
                                        secondUV: material.secondUV,
                                        additive: (perSurface ? material.blend : layer.blend).isAdditive,
                                        cameraShift: state.cameraShift,
-                                       imageLighting: material.imageLighting && view == nil && !layer.perspective,
+                                       imageLighting: imageLighting,
                                        imageState: imageLayer ? material.imageState : nil,
                                        tileColor: mesh.imagePlaneSize == nil && material.texture.repeatsAtEdges,
                                        tileNormals: mesh.imagePlaneSize == nil && material.normals?.repeatsAtEdges == true,
@@ -1684,7 +1699,8 @@ private final class Layer {
         } else if let particles {
             material = particles.material
         } else if let image = object["image"] as? String {
-            let source = try resources.material(image, bindings: bindings, instance: object["instance"] as? Object)
+            let source = try resources.material(image, bindings: bindings, instance: object["instance"] as? Object,
+                                                imageLayer: true)
             if source.readsCanvas, source.programs.isEmpty,
                try bindings.scalar(object, "copybackground", 1) == 0 || effects.first?.generatesAudioBars == true {
                 // Keep the local quad transparent when a generator is disabled.
@@ -1771,7 +1787,8 @@ private final class Layer {
         lit = try bindings.scalar(object, "lighting", material?.lighting == true ? 1 : 0) != 0
         reflection = try bindings.scalar(object, "reflectionstrength", material?.reflectivity ?? material?.metalness ?? 0).clamped(to: 0...64)
         reflected = try bindings.scalar(object, "reflected", 0) != 0
-        castsShadow = try bindings.scalar(object, "castshadows", model == nil ? 0 : 1) != 0
+        let shadowKey = object["castshadow"] == nil ? "castshadows" : "castshadow"
+        castsShadow = try bindings.scalar(object, shadowKey, model == nil ? 0 : 1) != 0
         fitMesh = model != nil && puppet?.isRigged != true && object["size"] != nil
         let rotation = angles.at(0)
         if let model {

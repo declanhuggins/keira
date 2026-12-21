@@ -331,20 +331,25 @@ final class SceneDrawingTests: XCTestCase {
 
     func testInactiveEffectAndBloomBindingsReevaluateOnOptionChanges() throws {
         let zero: Object = ["script": "export function update() { return 0; }", "value": 1]
+        let fade: Object = ["script": "export function update() { shared.tint = new Vec3(1, 0, 0); return 0; }", "value": 1]
         let filter: Object = ["file": "effects/opacity/effect.json", "visible": ["value": false, "user": "fade"],
-                              "passes": [["constantshadervalues": ["alpha": zero]]]]
+                              "passes": [["constantshadervalues": ["alpha": fade]]]]
         let layer: Object = ["image": "red.png", "size": "100 80", "effects": [filter]]
         let general: Object = ["bloomhdr": false, "bloomstrength": zero, "bloomhdrstrength": zero]
-        let url = try write("scene.json", ["objects": [base, layer], "general": general])
+        let indicator: Object = ["image": "white.png", "size": "8 8", "origin": "8 8 0",
+                                 "color": ["value": "0 1 0", "script": "export function update() { return shared.tint; }"]]
+        let url = try write("scene.json", ["objects": [base, layer, indicator], "general": general])
         let archive = try SceneArchive(manifestURL: url)
-        let scene = try SceneComposition(archive: archive, sceneScriptEnabled: true, useSavedScriptValues: true)
-        XCTAssertEqual(scene.disabledScriptCount, 2)
-        XCTAssertEqual(pixel(try scene.frame(at: 0, size: size, pointer: nil), 50, 40), [255, 0, 0, 255])
+        let scene = try SceneComposition(archive: archive, sceneScriptEnabled: true)
+        XCTAssertEqual(scene.disabledScriptCount, 0)
+        let first = try scene.frame(at: 0, size: size, pointer: nil)
+        XCTAssertEqual(pixel(first, 50, 40), [255, 0, 0, 255])
+        XCTAssertEqual(pixel(first, 8, 8), [255, 0, 0, 255])
         try scene.update(properties: ["fade": "true"])
-        XCTAssertEqual(scene.disabledScriptCount, 1)
+        XCTAssertEqual(scene.disabledScriptCount, 0)
         XCTAssertEqual(pixel(try scene.frame(at: 1, size: size, pointer: nil), 50, 40), [0, 0, 255, 255])
         try scene.update(properties: ["fade": "false"])
-        XCTAssertEqual(scene.disabledScriptCount, 2)
+        XCTAssertEqual(scene.disabledScriptCount, 0)
         XCTAssertEqual(pixel(try scene.frame(at: 2, size: size, pointer: nil), 50, 40), [255, 0, 0, 255])
     }
 
@@ -1743,6 +1748,63 @@ extension SceneDrawingTests {
         let mixed = pixel(try scene.frame(at: .pi/2, size: size, pointer: nil), 50, 40)
         XCTAssertEqual(Int(mixed[0]), 128, accuracy: 2)
         XCTAssertEqual(Int(mixed[2]), 128, accuracy: 2)
+    }
+
+    func testDirectionalDepthMapShadowsElevatedReceiverAndOnlyAffectsDirectLight() throws {
+        try requireMeshOutput()
+        try meshFixture()
+        let receiver: Object = ["model": "quad.obj", "origin": "50 40 5", "size": "90 70", "lighting": true,
+                                "castshadow": false, "color": "1 1 1"]
+        let caster: Object = ["model": "quad.obj", "origin": "65 40 25", "lighting": false, "color": "1 0 0"]
+        let sun: Object = ["light": "directional", "angles": "0 45 0", "castshadow": true,
+                           "shadowstrength": 1, "color": "1 0 0"]
+        let fill: Object = ["light": "directional", "color": "0 1 0"]
+        func render(_ model: Object, shadows: Bool = true, selfShadow: Bool = false) throws -> CIImage {
+            var plane = receiver
+            plane["castshadow"] = selfShadow
+            let general: Object = ["orthogonalprojection": ["width": 100, "height": 80], "ambientcolor": "0.1 0.1 0.1"]
+            let url = try write("scene.json", ["general": general, "objects": [plane, model, sun, fill]])
+            return try SceneComposition(archive: SceneArchive(manifestURL: url), shadows: shadows)
+                .frame(at: 0, size: size, pointer: nil)
+        }
+        let shadowed = try render(caster)
+        let clear = try render(caster, shadows: false)
+        let a = pixel(shadowed, 45, 40), b = pixel(clear, 45, 40)
+        XCTAssertLessThan(Int(a[0]) + 60, Int(b[0]))
+        XCTAssertGreaterThan(a[0], 0)
+        XCTAssertEqual(a[1], b[1])
+        XCTAssertEqual(a[2], b[2])
+        XCTAssertEqual(pixel(shadowed, 20, 40), pixel(clear, 20, 40))
+        // A receiver five units above the backdrop shifts the shadow
+        // rightward five pixels compared to projection onto z = 0.
+        XCTAssertEqual(pixel(shadowed, 30, 40), pixel(clear, 30, 40))
+        var off = caster
+        off["castshadow"] = false
+        XCTAssertEqual(pixel(try render(off), 45, 40), b)
+        let both = try render(caster, selfShadow: true)
+        XCTAssertEqual(pixel(both, 20, 40), pixel(clear, 20, 40))
+        XCTAssertLessThan(Int(pixel(both, 45, 40)[0]) + 60, Int(b[0]))
+    }
+
+    func testProjectedShadowObeysSpotConeRadiusAndDisabledLight() throws {
+        try requireMeshOutput()
+        try meshFixture()
+        let caster: Object = ["model": "quad.obj", "origin": "50 40 20", "lighting": false]
+        var lamp: Object = ["light": "spot", "origin": "90 40 60", "angles": "0 45 0",
+                           "innercone": 8, "outercone": 15, "radius": 300, "castshadow": true, "shadowstrength": 1]
+        func blue(_ light: Object) throws -> UInt8 {
+            let image = try composition([base, caster, light]).frame(at: 0, size: size, pointer: nil)
+            return pixel(image, 30, 40)[2]
+        }
+        XCTAssertLessThan(try blue(lamp), 220)
+        lamp["angles"] = "0 0 0"
+        XCTAssertEqual(try blue(lamp), 255)
+        lamp["light"] = "point"
+        lamp["radius"] = 50
+        XCTAssertEqual(try blue(lamp), 255)
+        lamp["radius"] = 300
+        lamp["intensity"] = 0
+        XCTAssertEqual(try blue(lamp), 255)
     }
 
     func testQualitySwitchesAffectShadowReflectionVolumeAndBloomPixels() throws {

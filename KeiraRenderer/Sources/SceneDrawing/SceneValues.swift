@@ -73,7 +73,7 @@ func document(_ data: Data, limit: Int, sceneScriptEnabled: Bool = false,
         return value
     }
     var selected = root
-    if let options, onDisabledScript != nil,
+    if let options, sceneScriptEnabled || onDisabledScript != nil,
        let objects = root["objects"] as? [Object], objects.count > SceneOptions.objectLimit {
         let variants = try SceneOptions(objects, bindings: options)
         // Validate each inactive option independently, without retaining its
@@ -109,7 +109,10 @@ func document(_ data: Data, limit: Int, sceneScriptEnabled: Bool = false,
                     scriptCount = 0
                 }
             }
-            if scriptCount > 0 { OverlayDefaults.apply(to: &layers) }
+            if scriptCount > 0 {
+                guard onDisabledScript != nil else { throw SceneDrawingError.budget("SceneScript document") }
+                OverlayDefaults.apply(to: &layers)
+            }
             result["objects"] = layers
         }
         func saved(_ value: Any) -> Any {
@@ -431,20 +434,42 @@ struct Bindings {
     let properties: [String: String]
     private let scalarControls: Set<String>
     private let scripts: SceneScripts?
-    private let useSavedScriptValues: Bool
-    var inactiveScriptCount: Int { scripts?.inactive.count ?? 0 }
+    func registerMarkers(_ clip: PuppetClip, rate: Track, visible: Track, blend: Track) throws {
+        guard let scripts, let layer = scripts.currentLayer, scripts.animations.listeners.contains(layer),
+              !clip.markers.isEmpty else { return }
+        try scripts.animations.register(clip, layer: layer, rate: rate, visible: visible, blend: blend)
+    }
+    let useSavedScriptValues: Bool
+    var materialScriptCount: Int { scripts?.materialTracks.count ?? 0 }
 
-    /// Retain only saved controls on passes that won't be instantiated.
-    /// A property edit rebuilds this list before the replacement graph commits.
-    func inactiveParameters(_ parameters: Object) throws {
-        guard useSavedScriptValues, let scripts else { return }
-        for case let binding as Object in parameters.values {
-            guard binding.present("value") != nil, let source = binding["script"] as? String,
-                  !source.isEmpty else { continue }
-            _ = try SceneScriptProgram(source)
-            scripts.inactive.append(source)
+    func materialTrack(_ input: ScriptMaterialInput) throws -> Track? {
+        guard let scripts, overlay?.active != true else { return nil }
+        let key = input.key
+        if let track = scripts.materialTracks[key] { return track }
+        if scripts.materialFallbacks.contains(key) { return nil }
+        let field = key.field
+        let width = field == "color" ? 3 : 1
+        do {
+            guard input.binding.present("animation") == nil else {
+                throw SceneDrawingError.unsupported("SceneScript material timeline")
+            }
+            try SceneScriptProgram.checkMaterial(input.source)
+            let raw = try resolved(input.binding, scriptedTrack: true)
+            let value = try components(raw, field: field, default: .white, count: width)
+            let owner = scripts.currentLayer
+            scripts.currentLayer = nil
+            defer { scripts.currentLayer = owner }
+            let slot = try scripts.bind(input.source, field: field, base: value, width: width,
+                                        overrides: scriptOverrides(input.binding))
+            let track = Track(value, script: slot)
+            scripts.materialTracks[key] = track
+            return track
+        } catch SceneDrawingError.unsupported where useSavedScriptValues && input.binding.present("value") != nil {
+            scripts.materialFallbacks.insert(key)
+            return nil
         }
     }
+
     let overlay: SceneOverlay?
     private let clock: SceneWallClock
     var usesSpectrum: Bool { scripts?.usesSpectrum == true || overlay?.usesSpectrum == true }
@@ -460,11 +485,21 @@ struct Bindings {
         try scripts?.prepareLayerWrites(in: scene)
     }
 
+    func expandingLayers(_ scene: Object) throws -> Object {
+        try scripts?.expandingLayers(scene) ?? scene
+    }
+
     func canWriteLayer(_ field: String) -> Bool {
         scripts?.canWrite(field) == true
     }
 
+    func effectVisibility(_ object: Object) throws -> Track {
+        let visible = try track(object, "visible", .white)
+        return try scripts?.registerEffect(visible, name: object["name"] as? String ?? "") ?? visible
+    }
+
     var controlsPlayback: Bool { scripts?.controlsPlayback == true }
+    var controlsBones: Bool { scripts?.controlsBones == true }
     func scriptSounds() -> [Int: ScriptSoundAction] { scripts?.playback.consumeSounds() ?? [:] }
     func soundCompleted(_ index: Int) { scripts?.playback.soundCompleted(index) }
 
@@ -662,7 +697,13 @@ struct Bindings {
     func layerTrack(_ object: Object, _ key: String, _ fallback: Vector, count: Int = 1,
                     relative: Bool = false, property: String? = nil) throws -> Track {
         var result = try track(object, key, fallback, count: count, relative: relative)
-        if result.acceptsLayerWrites, let scripts, scripts.canWrite(property ?? key) {
+        if let scripts, scripts.animations.requestsTimelines, let layer = scripts.currentLayer,
+           let name = result.timelineName, !name.isEmpty, result.usesSceneTimeline {
+            let channel = scripts.makeChannel(layer: layer, field: property ?? key, base: result.at(0), width: count)
+            channel.transient = true
+            try scripts.animations.register(result, channel: channel, key: .init(layer: layer, name: name))
+            result.layerChannel = channel
+        } else if result.acceptsLayerWrites, let scripts, scripts.canWrite(property ?? key) {
             // General scene tracks use a distinct key outside graph indices.
             let channel = scripts.makeChannel(layer: scripts.currentLayer ?? -1, field: property ?? key,
                                               base: result.at(0), width: count)
@@ -674,6 +715,8 @@ struct Bindings {
 
     func track(_ object: Object, _ key: String, _ fallback: Vector,
                count: Int = 1, relative: Bool = false) throws -> Track {
+        // Only validated fixed material layouts supply a native track here.
+        if let material = object[key] as? Track { return material }
         let binding = object[key] as? Object
         let source = binding?["script"] as? String ?? ""
         let raw = try resolved(object[key], scriptedTrack: !source.isEmpty)
@@ -767,7 +810,7 @@ struct Track {
     private var wrap = false
     private var mode: Mode = .loop
     private var fps: Double = 30
-    private var startPaused = false
+    private(set) var startPaused = false
     private var duration: Double = 0
     private(set) var timelineName: String?
     private var relative = false
@@ -775,6 +818,7 @@ struct Track {
     var isConstant: Bool { keys.isEmpty && channels.isEmpty && script == nil && overlay == nil && layerChannel == nil }
     var acceptsLayerWrites: Bool { script == nil && overlay == nil }
     var usesSceneTimeline: Bool { mode != .timeOfDay && (!channels.isEmpty || !keys.isEmpty) }
+    var singleDuration: Double? { mode == .single ? duration / fps : nil }
     var particleClock: ParticlePlaybackClock? { script?.particleClock }
 
     init(_ value: Vector, script: SceneScriptBinding? = nil, overlay: OverlayChannel? = nil) {

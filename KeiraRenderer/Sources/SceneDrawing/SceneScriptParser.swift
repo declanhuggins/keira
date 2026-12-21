@@ -8,7 +8,7 @@ import Foundation
 struct SceneScriptProgram {
     static let unsupportedArray = "mutable or numeric SceneScript arrays"
     enum Event: String {
-        case initialize = "init", update, applyUserProperties, resizeScreen
+        case initialize = "init", update, applyUserProperties, resizeScreen, animationEvent
         case cursorEnter, cursorMove, cursorLeave, cursorDown, cursorUp, cursorClick, mediaPropertiesChanged
         case mediaStatusChanged, mediaPlaybackChanged, mediaTimelineChanged, mediaThumbnailChanged
     }
@@ -23,6 +23,20 @@ struct SceneScriptProgram {
         handlers[.mediaPropertiesChanged] != nil || handlers[.mediaStatusChanged] != nil ||
             handlers[.mediaPlaybackChanged] != nil || handlers[.mediaTimelineChanged] != nil ||
             handlers[.mediaThumbnailChanged] != nil
+    }
+
+    /// A material is shared by every image using it. It has no owning layer,
+    /// event source, mutable scene state or independently scheduled work.
+    static func checkMaterial(_ source: String) throws {
+        let forbidden: Set<String> = ["thisLayer", "thisScene", "thisObject", "shared", "localStorage",
+                                      "input", "setTimeout", "setInterval", "animate"]
+        guard try forbidden.isDisjoint(with: Parser.scan(source)) else {
+            throw SceneDrawingError.unsupported("SceneScript material context")
+        }
+        let program = try Self(source)
+        guard program.handlers.keys.allSatisfy({ [.initialize, .update, .applyUserProperties].contains($0) }) else {
+            throw SceneDrawingError.unsupported("SceneScript material callback")
+        }
     }
 
     // Collect var declarations once per function, including branches that
@@ -67,8 +81,9 @@ struct SceneScriptProgram {
         case lengthLoop(Expression, [Statement])
         case control(Control)
         case block([Statement])
+        case reportingMissingLayer([Statement])
         case countedLoop(name: String, functionScoped: Bool, start: Expression, condition: Expression, delta: Int, body: [Statement])
-        case forEach(String, item: String, index: String?, body: Body)
+        case forEach(Expression, namePrefix: String?, item: String, index: String?, body: Body)
         case invoke(Expression)
         case restartInitializer
         case result(Expression?)
@@ -104,6 +119,9 @@ struct SceneScriptProgram {
     }
 
     enum Method: String {
+        case getLayerIndex, createLayer, sortLayer
+        case getEffect, getEffectCount
+        case getBoneCount, getBoneIndex, getBoneTransform, setBoneTransform, translation, applyBonePhysicsImpulse
         case getParent, getChildren, getLayer, getLayerByID, getLayerCount, enumerateLayers
         case getTextureAnimation, getAnimation, setFrame, getFrame, isPlaying, play, pause, stop, join
         case Vec2, Vec3, Vec4, isArray
@@ -120,6 +138,7 @@ struct SceneScriptProgram {
         case copy, add, subtract, multiply, divide, mix, dot, length, lengthSqr, normalize, negate, clamp, distance
         case distanceSqr, reflect, refract, project, angle, angleBetween, perpendicular, rotate, cross
         case mod, fract, step, smoothStep, isFinite, equals, toString, fromSpherical, toSpherical
+        case get, set, trim, getTransformMatrix
     }
 
     var usesSpectrum: Bool {
@@ -137,36 +156,80 @@ struct SceneScriptProgram {
     let sharedReads: Set<String>
     let referencesLayers: Bool
     let controlsTexture: Bool
+    let controlsBones: Bool
+    let layerCreation: ScriptLayerPlan?
 
     /// Find potentially mutable tracks before hidden layers are culled.
     /// The same bounded scanner used for parsing skips strings and comments.
-    /// Aliases can refer to any layer in the selected graph.
+    /// Dynamic aliases can refer to any layer in the selected graph.
     static func layerAssignments(in source: String, onLocal: ((String) -> Void)? = nil,
-                                 onPlayback: () -> Void = {}) throws -> Set<String> {
+                                 onPlayback: () -> Void = {}, onEffect: (Bool) -> Void = { _ in },
+                                 onNamed: ((String, String) -> Bool)? = nil) throws -> Set<String> {
         let tokens = try Parser.scan(source)
         guard tokens.contains("thisScene") || tokens.contains("thisLayer") else { return [] }
+        let aliases = onNamed == nil ? [:] : namedAliases(tokens)
         var fields = Set<String>()
         for i in tokens.indices where tokens[i] == "." && i > 0 && i + 2 < tokens.count {
+            if tokens[i + 2] == "(", tokens[i + 1] == "getEffect" || tokens[i + 1] == "getEffectCount" {
+                onEffect(tokens[i + 1] == "getEffect")
+            }
             if ["play", "pause", "stop", "isPlaying"].contains(tokens[i + 1]), tokens[i + 2] == "(" {
                 onPlayback()
             }
             guard tokens[i - 1] != "shared", tokens[i - 1] != "thisObject",
                   ["=", "+=", "-=", "*=", "/=", "%=", "++", "--"].contains(tokens[i + 2]) else { continue }
-            let field = tokens[i + 1]
+            let field = tokens[i + 1] == "opacity" ? "alpha" : tokens[i + 1]
+            // A direct effect switch does not change the layer's own visibility.
+            if i >= 4, tokens[i - 4] == "getEffect", tokens[i - 3] == "(", tokens[i - 1] == ")" { continue }
+            if let name = aliases[tokens[i - 1]], onNamed?(name, field) == true { continue }
             if tokens[i - 1] == "thisLayer", let onLocal { onLocal(field) }
             else { fields.insert(field) }
         }
         return fields
     }
 
+    /// A single named target must not make every dormant layer renderable.
+    /// Require a unique top-level declaration, one literal initializer or
+    /// assignment, and only member uses. Any shadowing, reassignment or
+    /// other use keeps the conservative scene-wide write registration.
+    private static func namedAliases(_ tokens: [String]) -> [String: String] {
+        var declared = Set<String>(), ambiguous = Set<String>()
+        var targets = [String: String]()
+        var depth = 0
+        for i in tokens.indices {
+            let name = tokens[i]
+            if name == "{" { depth += 1 }
+            if name == "}" { depth -= 1 }
+            guard i > 0, i + 1 < tokens.count, name.utf8.first.map(Parser.letter) == true else { continue }
+            if depth == 0, ["var", "let", "const"].contains(tokens[i - 1]) {
+                if !declared.insert(name).inserted { ambiguous.insert(name) }
+                if tokens[i + 1] == ";" { continue }
+            }
+            if tokens[i + 1] == "." { continue }
+            if i + 8 < tokens.count, tokens[(i + 1)...].starts(with: ["=", "thisScene", ".", "getLayer", "("]),
+               tokens[i + 7] == ")", tokens[i + 8] == ";", targets[name] == nil {
+                let literal = tokens[i + 6]
+                if (literal.first == "'" || literal.first == "\""), !literal.contains("\\") {
+                    targets[name] = String(literal.dropFirst().dropLast())
+                    continue
+                }
+            }
+            ambiguous.insert(name)
+        }
+        return targets.filter { declared.contains($0.key) && !ambiguous.contains($0.key) }
+    }
+
     init(_ source: String) throws {
         var parser = try Parser(source)
         (globalScope, handlers) = try parser.parse()
+        layerCreation = try ScriptLayerPlan.validate(handlers[.initialize], globals: globalScope.statements,
+                                                    operations: parser.graphOperations)
         controls = parser.controls
         helpers = parser.helpers
         sharedReads = parser.sharedReads
         referencesLayers = parser.referencesLayers
         controlsTexture = parser.controlsTexture
+        controlsBones = parser.controlsBones
     }
 }
 
@@ -180,6 +243,10 @@ private struct Parser {
     private(set) var sharedReads = Set<String>()
     private(set) var referencesLayers = false
     private(set) var controlsTexture = false
+    private(set) var controlsBones = false
+    private(set) var graphOperations = 0
+    private(set) var containsGenerator = false
+    private var fixedAngles: ScriptFixedAngles?
     private var currentFunction = ""
     private var layerWrites = Set<String>()
     private var variables = Set<String>()
@@ -196,8 +263,9 @@ private struct Parser {
     private var expressionNodes = 0
     private static let syntax = SceneDrawingError.unsupported("this SceneScript syntax")
     private static let precedence = [
-        "||": 1, "&&": 2, "==": 3, "!=": 3, "===": 3, "!==": 3,
-        "<": 4, ">": 4, "<=": 4, ">=": 4, "instanceof": 4, "+": 5, "-": 5, "*": 6, "/": 6, "%": 6
+        "||": 1, "&&": 2, "|": 3, "^": 4, "&": 5,
+        "==": 6, "!=": 6, "===": 6, "!==": 6, "<": 7, ">": 7, "<=": 7, ">=": 7, "instanceof": 7,
+        "+": 8, "-": 8, "*": 9, "/": 9, "%": 9
     ]
 
     /// Linear byte scanner. UTF-8 comments and quoted data are opaque, while
@@ -205,13 +273,14 @@ private struct Parser {
     init(_ source: String) throws {
         guard source.utf8.count <= 16_384 else { throw SceneDrawingError.budget("SceneScript source") }
         tokens = try Self.scan(source)
-        // A layer generator requires a mutable scene graph. Recognize the
-        // direct API call before building its placement expressions. The
-        // scanner has already checked source and token limits and skips
-        // comments, so only an actual call can select the saved binding.
         for i in tokens.indices where tokens[i] == "thisScene" && i + 3 < tokens.count {
             if tokens[i + 1] == ".", tokens[i + 2] == "createLayer", tokens[i + 3] == "(" {
-                throw SceneDrawingError.unsupported("dynamic SceneScript layers")
+                // Standalone calls cannot supply an independently scoped
+                // handle. Reject those at the same point as before.
+                guard i >= 3, tokens[i - 1] == "=", ["const", "let"].contains(tokens[i - 3]) else {
+                    throw SceneDrawingError.unsupported("dynamic SceneScript layers")
+                }
+                containsGenerator = true
             }
         }
     }
@@ -272,7 +341,7 @@ private struct Parser {
                 guard i < bytes.count else { throw Self.syntax }
                 i += 1
             } else {
-                guard "{}()[];.,?:+-*/%!=<>&|".utf8.contains(b) else { throw Self.syntax }
+                guard "{}()[];.,?:+-*/%!=<>&|^".utf8.contains(b) else { throw Self.syntax }
                 i += 1
                 if peek() == 61 && "+-*/%!=<>".utf8.contains(b) {
                     i += 1
@@ -298,7 +367,7 @@ private struct Parser {
         return result
     }
 
-    private static func letter(_ b: UInt8) -> Bool {
+    fileprivate static func letter(_ b: UInt8) -> Bool {
         (65...90).contains(b) || (97...122).contains(b) || b == 95 || b == 36
     }
 
@@ -382,28 +451,22 @@ private struct Parser {
                 try require(")")
             }
             guard token == "{" else { throw Self.syntax }
+            if containsGenerator && exported && name == "update" {
+                fixedAngles = ScriptFixedAngles(globals: globals, tokens: tokens)
+            }
             currentFunction = name
             let handler = try Program.Handler(parameters: parameters, function: functionBody(0), defaults: defaults, rest: rest)
             currentFunction = ""
+            fixedAngles = nil
             if exported, let event = Program.Event(rawValue: name) {
-                guard handlers[event] == nil, parameters.count <= 1, rest == nil, defaults.isEmpty else { throw Self.syntax }
-                if event == .mediaPropertiesChanged && !Self.playsTimeline(handler.body) {
-                    // Support direct metadata assignments to a local cache or
-                    // the bound text. Other callbacks may drive animations
-                    // and shared consumers that need the saved-value path.
-                    guard let argument = parameters.first, !handler.body.isEmpty else { throw Self.syntax }
-                    for statement in handler.body {
-                        guard case .assign(let name, let target, "=", .member(.variable(argument), let key)) = statement,
-                              target == nil || ((name == "thisLayer" || name == "thisObject") && target == "text"),
-                              SceneMediaState.emptyProperties[key] != nil else { throw Self.syntax }
-                    }
-                }
+                guard handlers[event] == nil, parameters.count <= (event == .animationEvent ? 2 : 1),
+                      rest == nil, defaults.isEmpty else { throw Self.syntax }
                 if event == .mediaThumbnailChanged || (event == .mediaPropertiesChanged && Self.playsTimeline(handler.body)) {
                     guard let argument = parameters.first, !handler.body.isEmpty,
                           Self.mediaAnimation(handler.body, argument: argument, thumbnail: event == .mediaThumbnailChanged)
                     else { throw Self.syntax }
-                }
-                if event == .mediaStatusChanged || event == .mediaPlaybackChanged || event == .mediaTimelineChanged {
+                } else if event == .mediaStatusChanged || event == .mediaPlaybackChanged ||
+                            event == .mediaTimelineChanged || event == .mediaPropertiesChanged {
                     guard let argument = parameters.first, !handler.body.isEmpty,
                           Self.directMedia(handler.body, event: event, argument: argument) ||
                             (event == .mediaPlaybackChanged && Self.playsTimeline(handler.body) &&
@@ -512,26 +575,37 @@ private struct Parser {
     private static func directMedia(_ body: [Statement], event: Program.Event, argument: String) -> Bool {
         func accepts(_ expression: Expression) -> Bool {
             switch expression {
-            case .literal(.boolean), .literal(.number): return true
+            case .literal(.boolean), .literal(.number), .literal(.undefined): return true
+            case .variable(let name): return name != argument
             case .member(.variable(argument), let key):
                 switch event {
                 case .mediaStatusChanged: return key == "enabled"
-                case .mediaPlaybackChanged: return key == "state"
+                case .mediaPlaybackChanged: return key == "state" || key == "duration" || key == "position"
                 case .mediaTimelineChanged: return key == "duration" || key == "position"
+                case .mediaPropertiesChanged: return SceneMediaState.emptyProperties[key] != nil || key == "duration"
                 default: return false
                 }
-            case .binary(let op, let lhs, let rhs):
-                if op == "/", event == .mediaTimelineChanged,
-                   case .member(.variable(argument), "duration") = rhs { return accepts(lhs) }
-                return ["==", "===", "!=", "!==", "&&", "||"].contains(op) && accepts(lhs) && accepts(rhs)
+            case .member(.variable("scriptProperties"), _): return true
+            case .call(.variable("Date"), .now, let args): return args.isEmpty
+            case .call(.variable("Math"), let method, let args):
+                return (method == .min || method == .max) && !args.isEmpty && args.allSatisfy(accepts)
+            case .unary("!", let value): return accepts(value)
+            case .binary(_, let lhs, let rhs): return accepts(lhs) && accepts(rhs)
             default: return false
             }
         }
         return body.allSatisfy { statement in
             switch statement {
             case .assign(let name, let field, "=", let value):
-                return (field == nil || ((name == "thisLayer" || name == "thisObject") && field == "visible")) &&
-                    accepts(value)
+                if let field {
+                    guard name == "thisLayer" || name == "thisObject",
+                          field == (event == .mediaPropertiesChanged ? "text" : "visible") else { return false }
+                }
+                return accepts(value)
+            case .selection(let key, let clauses):
+                return accepts(key) && clauses.allSatisfy { directMedia($0.body, event: event, argument: argument) }
+            case .control(.exit): return true
+            case .invoke(.helper(_, let args)): return args.isEmpty
             case .branch(let test, let yes, let no):
                 return accepts(test) && directMedia(yes, event: event, argument: argument) &&
                     directMedia(no, event: event, argument: argument)
@@ -596,6 +670,31 @@ private struct Parser {
 
     private mutating func statement(_ depth: Int) throws -> Statement {
         if token == "{" { return try .block(block(depth + 1)) }
+        if take("try") {
+            // A diagnostic handler may report a missing layer. Its arguments
+            // must be inert, and no script data is logged outside the scene.
+            guard token == "{" else { throw Self.syntax }
+            let body = try block(depth + 1)
+            try require("catch")
+            try require("(")
+            let error = try identifier()
+            try require(")")
+            try require("{")
+            try require("console")
+            try require(".")
+            try require("error")
+            try require("(")
+            expressionNodes = 0
+            let values = try arguments(1)
+            guard !values.isEmpty, values.allSatisfy({ value in
+                if case .literal(.text) = value { return true }
+                if case .variable(let name) = value { return name == error }
+                return false
+            }) else { throw Self.syntax }
+            take(";")
+            try require("}")
+            return .reportingMissingLayer(body)
+        }
         if take("for") { return try countedLoop(depth) }
         if take("switch") { return try selection(depth + 1) }
         if take("while") {
@@ -664,6 +763,13 @@ private struct Parser {
             return .invoke(invocation)
         }
         let field = try take(".") ? identifier() : nil
+        if name == "localStorage", field == "set", take("(") {
+            expressionNodes = 0
+            let args = try arguments(1)
+            guard args.count == 2 else { throw Self.syntax }
+            take(";")
+            return .invoke(.call(.variable(name), .set, args))
+        }
         if field == "setUTCFullYear", take("(") {
             let year = try expression()
             try require(")")
@@ -678,6 +784,7 @@ private struct Parser {
             // private wallpaper, user or media data to the host.
             return .block(values.map(Statement.invoke))
         }
+        if field == "getEffect" { return try effectAssignment(.variable(name)) }
         if let field, let method = Program.Method(rawValue: field),
            (name == "thisScene" && (method == .getLayer || method == .getLayerByID)) ||
            (name == "thisLayer" && method == .getParent) {
@@ -686,13 +793,14 @@ private struct Parser {
             let layer = try Expression.call(.variable(name), method, arguments(1))
             try require(".")
             let target = try identifier()
+            if target == "getEffect" { return try effectAssignment(layer) }
             if let playback = Program.Method(rawValue: target), [.play, .pause, .stop].contains(playback) {
                 try require("(")
                 try require(")")
                 take(";")
                 return .invoke(.call(layer, playback, []))
             }
-            guard ["visible", "alpha", "brightness", "color", "origin", "scale", "angles", "parallaxDepth", "volume", "text",
+            guard ["visible", "alpha", "opacity", "brightness", "color", "origin", "scale", "angles", "parallaxDepth", "volume", "text",
                    "intensity", "radius", "exponent", "controlpoint", "outercone", "innercone", "castshadow",
                    "castvolumetrics", "density", "volumetricsscattering", "volumetricsexponent"].contains(target),
                   ["=", "+=", "-=", "*=", "/=", "%="].contains(token) else { throw Self.syntax }
@@ -701,6 +809,13 @@ private struct Parser {
             let value = try expression()
             take(";")
             return .assignLayer(layer, field: target, operation: operation, value)
+        }
+        if name == "thisScene", field == "sortLayer", take("(") {
+            graphOperations += 1
+            expressionNodes = 0
+            let args = try arguments(1)
+            take(";")
+            return .invoke(.call(.variable(name), .sortLayer, args))
         }
         if field == "push", take("(") {
             let value = try expression()
@@ -725,28 +840,50 @@ private struct Parser {
             return .textureRate(value)
         }
         if token == "(", let field,
-           ["getTextureAnimation", "getAnimation", "setFrame", "play", "pause", "stop", "join",
+           ["setBoneTransform", "applyBonePhysicsImpulse", "getTextureAnimation", "getAnimation", "setFrame", "play", "pause", "stop", "join",
             "add", "subtract", "multiply", "divide"].contains(field) {
             index = start
             let value = try expression()
             guard case .call(_, let method, _) = value,
-                  [.setFrame, .play, .pause, .stop, .join, .add, .subtract, .multiply, .divide].contains(method)
+                  [.setBoneTransform, .applyBonePhysicsImpulse, .setFrame, .play, .pause, .stop, .join,
+                   .add, .subtract, .multiply, .divide].contains(method)
             else { throw Self.syntax }
             take(";")
             return .invoke(value)
         }
-        if field == "forEach", take("(") {
+        if field == "forEach" || (name == "thisScene" && field == "enumerateLayers") {
+            var collection = Expression.variable(name)
+            var prefix: String?
             try require("(")
+            if field == "enumerateLayers" {
+                try require(")")
+                try require(".")
+                collection = .call(collection, .enumerateLayers, [])
+                if take("map") {
+                    // Only a pure name test can be mapped without retaining
+                    // arbitrary callback values. Keep null slots and indices.
+                    try require("(")
+                    let grouped = take("(")
+                    let element = try identifier()
+                    if grouped { try require(")") }
+                    for token in ["=>", element, ".", "name", ".", "startsWith", "("] { try require(token) }
+                    prefix = try quoted()
+                    for token in [")", "?", element, ":", "null", ")", "."] { try require(token) }
+                }
+                try require("forEach")
+                try require("(")
+            }
+            let grouped = take("(")
             let item = try identifier()
-            let offset = try take(",") ? identifier() : nil
+            let offset = try grouped && take(",") ? identifier() : nil
             guard offset != item else { throw Self.syntax }
-            try require(")")
+            if grouped { try require(")") }
             try require("=>")
             guard token == "{" else { throw Self.syntax }
             let body = try functionBody(depth + 1)
             try require(")")
             take(";")
-            return .forEach(name, item: item, index: offset, body: body)
+            return .forEach(collection, namePrefix: prefix, item: item, index: offset, body: body)
         }
         if token == "?" {
             index = start
@@ -765,6 +902,19 @@ private struct Parser {
         if operation == "=", field == nil, case .timer = operand { timerHandles.insert(name) }
         take(";")
         return .assign(name, field: field, operation: operation, operand)
+    }
+
+    private mutating func effectAssignment(_ layer: Expression) throws -> Statement {
+        try require("(")
+        expressionNodes = 0
+        let args = try arguments(1)
+        guard args.count == 1 else { throw Self.syntax }
+        try require(".")
+        try require("visible")
+        try require("=")
+        let value = try expression()
+        take(";")
+        return .assignLayer(.call(layer, .getEffect, args), field: "visible", operation: "=", value)
     }
 
     private mutating func expression() throws -> Expression {
@@ -788,7 +938,7 @@ private struct Parser {
             left = try parseExpression(0, depth: depth + 1)
             try require(")")
         } else if take("-") || take("+") || take("!") || take("typeof") {
-            left = try .unary(first, parseExpression(7, depth: depth + 1))
+            left = try .unary(first, parseExpression(10, depth: depth + 1))
         } else if let number = Double(first), number.isFinite {
             index += 1
             left = .literal(.number(number))
@@ -879,8 +1029,21 @@ private struct Parser {
                         continue
                     }
                     guard let method = Program.Method(rawValue: field) else { throw Self.syntax }
+                    if method == .createLayer || method == .sortLayer { graphOperations += 1 }
                     if method == .getTextureAnimation { controlsTexture = true }
-                    left = try .call(left, method, arguments(depth + 1))
+                    if [.getBoneIndex, .getBoneCount, .getBoneTransform, .setBoneTransform, .applyBonePhysicsImpulse].contains(method) {
+                        controlsBones = true
+                    }
+                    let beforeMember = expressionNodes - 1
+                    let values = try arguments(depth + 1)
+                    if case .variable("Math") = left, let value = fixedAngles?.fold(method, values) {
+                        // The receiver, member call and argument tree become
+                        // one literal. The argument itself was bounded too.
+                        expressionNodes = beforeMember
+                        left = .literal(value)
+                    } else {
+                        left = .call(left, method, values)
+                    }
                 } else {
                     left = .member(left, field)
                 }
@@ -1073,9 +1236,11 @@ private extension Parser {
         timerDepth += 1
         defer { timerDepth -= 1 }
         let body: Program.Body
-        if take("(") {
+        let anonymous = take("function")
+        if anonymous || token == "(" {
+            try require("(")
             try require(")")
-            try require("=>")
+            if !anonymous { try require("=>") }
             guard token == "{" else { throw Self.syntax }
             let outer = expressionNodes
             body = try functionBody(1)
@@ -1131,9 +1296,10 @@ private extension Parser {
     /// The evaluator also checks a hard iteration limit for dynamic bounds.
     mutating func countedLoop(_ depth: Int) throws -> Statement {
         try require("(")
-        let functionScoped = take("var")
-        guard functionScoped || take("let") else { throw Self.syntax }
+        let declaresVar = take("var")
+        let functionScoped = declaresVar || !take("let")
         let name = try identifier()
+        guard declaresVar || !functionScoped || variables.contains(name) else { throw Self.syntax }
         if functionScoped { variables.insert(name) }
         try require("=")
         let start = try expression()

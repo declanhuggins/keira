@@ -108,6 +108,16 @@ final class SceneOptionsTests: XCTestCase {
         try scene.update(properties: ["choice": "second"])
         XCTAssertEqual(scene.disabledScriptCount, 2)
         XCTAssertFalse(scene.isStatic)
+
+        // The ordinary live binding in the first option can be compiled
+        // strictly. A property update must keep the same strict policy.
+        records[1].removeValue(forKey: "visible")
+        try JSONSerialization.data(withJSONObject: ["objects": records]).write(to: path)
+        let strict = try SceneComposition(archive: SceneArchive(manifestURL: path), sceneScriptEnabled: true)
+        XCTAssertThrowsError(try strict.update(properties: ["choice": "second"]))
+        XCTAssertEqual(strict.disabledScriptCount, 0)
+        try strict.update(properties: ["choice": "first"])
+        XCTAssertFalse(strict.isStatic)
     }
 
     func testUnsupportedBindingFallbackPreservesControlsClockAndBudgets() throws {

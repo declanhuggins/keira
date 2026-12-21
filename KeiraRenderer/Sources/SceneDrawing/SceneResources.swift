@@ -31,7 +31,13 @@ final class SceneResources {
     let commandQueue: MTLCommandQueue?
     private(set) var surface: SurfaceRenderer?
     private let useSavedMaterials: Bool
-    private(set) var disabledMaterialScripts = 0
+    private let sceneScriptEnabled: Bool
+    private var scriptInputs = [String: [ScriptMaterialInput]]()
+    // Decoded materials survive a property edit. Only documents read by
+    // this graph can contribute disabled bindings to this graph.
+    private var cachedScriptCounts = [String: Int]()
+    private var activeScriptCounts = [String: Int]()
+    var materialScriptCount: Int { activeScriptCounts.values.reduce(0, +) }
 
     func surfaceRenderer() throws -> SurfaceRenderer {
         if let surface { return surface }
@@ -44,12 +50,15 @@ final class SceneResources {
     // not consume metadata, texture or script capacity in the live graph.
     func withStagedCaches<T>(_ build: () throws -> T) rethrows -> T {
         let assets = (documents, textures, fonts, meshes, stockCaustics)
-        let quotas = (jsonBytes, decodedBytes, fontBytes, vertexCount, disabledMaterialScripts)
+        let quotas = (jsonBytes, decodedBytes, fontBytes, vertexCount)
+        let scripts = (cachedScriptCounts, activeScriptCounts, scriptInputs)
+        activeScriptCounts.removeAll(keepingCapacity: true)
         do {
             return try build()
         } catch {
             (documents, textures, fonts, meshes, stockCaustics) = assets
-            (jsonBytes, decodedBytes, fontBytes, vertexCount, disabledMaterialScripts) = quotas
+            (jsonBytes, decodedBytes, fontBytes, vertexCount) = quotas
+            (cachedScriptCounts, activeScriptCounts, scriptInputs) = scripts
             throw error
         }
     }
@@ -68,10 +77,12 @@ final class SceneResources {
         return renderer
     }
 
-    init(_ archive: SceneArchive, useSavedMaterials: Bool = false, commandQueue: MTLCommandQueue? = nil) {
+    init(_ archive: SceneArchive, useSavedMaterials: Bool = false, commandQueue: MTLCommandQueue? = nil,
+         sceneScriptEnabled: Bool = false) {
         self.commandQueue = commandQueue
         self.archive = archive
         self.useSavedMaterials = useSavedMaterials
+        self.sceneScriptEnabled = sceneScriptEnabled
         textureDivisor = archive.suggestedTextureDivisor(for: Self.textureBudget)
     }
 
@@ -163,12 +174,15 @@ final class SceneResources {
     }
 
     func json(_ path: String) throws -> Object {
-        if let cached = documents[path] { return cached }
+        if let cached = documents[path] {
+            if let count = cachedScriptCounts[path] { activeScriptCounts[path] = count }
+            return cached
+        }
         let data = try archive.data(at: path)
         guard jsonBytes + data.count <= 4_194_304 else { throw SceneDrawingError.budget("asset metadata") }
         var disabled = 0
         let material = path.lowercased().hasPrefix("materials/")
-        let fallback: (() -> Void)? = useSavedMaterials && material ? { disabled += 1 } : nil
+        let fallback: (() -> Void)? = (useSavedMaterials || sceneScriptEnabled) && material ? { disabled += 1 } : nil
         // Some materials and effect definitions comment out whole fields. Only
         // strip standalone comment lines, never a URL or inline script text.
         let input: Data
@@ -184,8 +198,14 @@ final class SceneResources {
             input = normalized.dropLast()
         } else { input = data }
         let object = try document(input, limit: 1_048_576, onDisabledScript: fallback)
-        guard disabledMaterialScripts + disabled <= 64 else { throw SceneDrawingError.budget("material scripts") }
-        disabledMaterialScripts += disabled
+        if disabled > 0 {
+            guard cachedScriptCounts.values.reduce(0, +) + disabled <= 64 else {
+                throw SceneDrawingError.budget("material scripts")
+            }
+            if sceneScriptEnabled { scriptInputs[path] = try ScriptMaterialInput.inputs(input, path: path) }
+            cachedScriptCounts[path] = disabled
+            activeScriptCounts[path] = disabled
+        }
         documents[path] = object
         jsonBytes += data.count
         return object
@@ -258,7 +278,13 @@ final class SceneResources {
         return (mesh, surface)
     }
 
-    func material(_ path: String, bindings: Bindings, instance: Object? = nil) throws -> Material {
+    func validateMaterialScripts(_ bindings: Bindings) throws {
+        guard useSavedMaterials || materialScriptCount == bindings.materialScriptCount else {
+            throw SceneDrawingError.unsupported("SceneScript material binding")
+        }
+    }
+
+    func material(_ path: String, bindings: Bindings, instance: Object? = nil, imageLayer: Bool = false) throws -> Material {
         guard path.lowercased().hasSuffix(".json") else { return Material(texture: try image(path)) }
         let model = try json(path)
         try model.rejectActive(["puppet", "mesh", "puppetwarp", "bones", "animationlayers"])
@@ -268,9 +294,19 @@ final class SceneResources {
         } else {
             material = model
         }
-        let passes = try material.objects("passes", limit: 8)
+        var passes = try material.objects("passes", limit: 8)
         guard let pass = passes.first else { throw SceneDrawingError.invalid("empty material") }
         let shader = try pass.text("shader", default: "genericimage2").lowercased()
+        var tracks = [String: Track]()
+        if imageLayer, let inputs = scriptInputs[model["material"] as? String ?? path] {
+            var values = pass["constantshadervalues"] as? Object ?? [:]
+            for input in inputs {
+                guard let track = try bindings.materialTrack(input) else { continue }
+                tracks[input.key.field] = track
+                values[input.name] = track
+            }
+            passes[0]["constantshadervalues"] = values
+        }
         if let fixed = try FragmentImageMaterial.resolve(shader, passes: passes, resources: self, bindings: bindings) {
             return fixed
         }
@@ -415,17 +451,23 @@ final class SceneResources {
                                   tint: bindings.vector(parameters, "color", .white),
                                   alpha: bindings.scalar(parameters, "alpha", 1),
                                   brightness: bindings.scalar(parameters, "brightness", 1))
+        result.tintTrack = tracks["color"]
+        result.alphaTrack = tracks["alpha"]
         // The unversioned genericimage2 pass has brightness and alpha only.
         if let explicit = pass["shader"] as? String, explicit.lowercased() == "genericimage2", flags["VERSION"] == nil {
             result.usesLayerColor = false
         }
         result.lighting = lit
         result.imageLighting = genericImage && lit
+        // The original genericimage2 material has four light inputs and
+        // different defaults. An omitted shader is also used by plain images.
+        let fourLights = lit && shader == "genericimage2" && pass["shader"] != nil
+        result.fourLightImage = fourLights
         if genericImage { result.imageState = ImageMeshState(pass) }
         result.unlit = shader == "unlit"
-        result.roughness = try bindings.scalar(parameters, "roughness", 0.7).clamped(to: 0.04...1)
-        result.metalness = try bindings.scalar(parameters, parameters["metalness"] == nil ? "metallic" : "metalness")
-            .clamped(to: 0...1)
+        result.roughness = try bindings.scalar(parameters, "roughness", fourLights ? 0.5 : 0.7).clamped(to: 0.04...1)
+        let metal = parameters["metalness"] == nil ? "metallic" : "metalness"
+        result.metalness = try bindings.scalar(parameters, metal, fourLights ? 0.5 : 0).clamped(to: 0...1)
         if genericImage || parameters["reflectivity"] != nil || flags["REFLECTION"] != nil {
             let enabled = try bindings.scalar(flags, "REFLECTION", parameters["reflectivity"] == nil ? 0 : 1)
             // Some image exports enable the reflection variant on every
@@ -638,9 +680,14 @@ struct Material {
     var blend: Blend = .normal
     var tint: Vector = .white
     var alpha = 1.0
+    var tintTrack: Track?
+    var alphaTrack: Track?
+    func tint(at time: Double) -> Vector { tintTrack?.at(time) ?? tint }
+    func alpha(at time: Double) -> Double { alphaTrack?.at(time).x ?? alpha }
     var brightness = 1.0
     var lighting = false
     var imageLighting = false
+    var fourLightImage = false
     var imageState: ImageMeshState?
     var unlit = false
     var roughness = 0.7
@@ -666,7 +713,8 @@ struct Material {
     var captionPadding: CGSize = .zero
 
     var isStatic: Bool {
-        meshProgram == nil && caption == nil && !texture.isAnimated && programs.allSatisfy(\.isStatic) &&
+        tintTrack == nil && alphaTrack == nil &&
+            meshProgram == nil && caption == nil && !texture.isAnimated && programs.allSatisfy(\.isStatic) &&
             mask?.isAnimated != true && emissionTrack?.isConstant != false &&
             normals?.isAnimated != true && emissive?.isAnimated != true && lightMap?.isAnimated != true
     }

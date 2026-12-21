@@ -354,10 +354,11 @@ enum WorkshopEffect {
         case "lensdistorsion":
             let shared: Set<String> = ["Chromatic aberration", "Distorsion 1", "Distorsion 2", "Focus length", "General", "Zoom"]
             if keys == shared.union(["Center"]) {
-                guard Set(pass.flags.keys) == ["TYPE", "INVERT"],
-                      try number(pass.flags["TYPE"], field: "lens type", default: -1) == 1,
-                      try number(pass.flags["INVERT"], field: "lens inversion", default: -1) == 0,
-                      pass.textures.count == 2, pass.textures[0] is NSNull, pass.textures[1] is String else { return nil }
+                guard Set(pass.flags.keys).isSubset(of: ["TYPE", "INVERT"]),
+                      [0.0, 1.0].contains(try number(pass.flags["TYPE"], field: "lens type", default: 0)),
+                      [0.0, 1.0].contains(try number(pass.flags["INVERT"], field: "lens inversion", default: 0)),
+                      pass.textures.isEmpty || (pass.textures.count == 2 && pass.textures[0] is NSNull &&
+                                               pass.textures[1] is String) else { return nil }
             } else {
                 guard keys.subtracting(["ratio"]) == shared.union(["center", "size"]), pass.textures.isEmpty else {
                     return nil

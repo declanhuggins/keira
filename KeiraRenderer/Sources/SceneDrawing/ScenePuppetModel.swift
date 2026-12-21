@@ -334,7 +334,7 @@ private struct PuppetReader {
         var global: [simd_float4x4] = []
         var result: [PuppetBone] = []
         for i in 0..<count {
-            _ = try string()
+            let name = try string()
             let flags = try word()
             let parent = Int(Int32(bitPattern: UInt32(try word())))
             guard flags <= 1, parent >= -1, parent < i, try word() == 64 else {
@@ -349,7 +349,7 @@ private struct PuppetReader {
                 throw SceneDrawingError.invalid("puppet bind transform")
             }
             global.append(matrix)
-            result.append(PuppetBone(parent: parent, rest: rest, inverseBind: inverse))
+            result.append(PuppetBone(parent: parent, rest: rest, inverseBind: inverse, name: name))
         }
         // Later MDLS revisions carry additional editor and constraint data.
         // Only the serialized bind transforms and baked MDLA samples are used.
@@ -401,12 +401,17 @@ private struct PuppetReader {
                 let held = poses[(first + 1)...].allSatisfy { $0 == poses[first] }
                 tracks.append(disabled == 1 ? .excluded : held ? .held : .moving)
             }
-            // Event labels are inert metadata. Never dispatch project events.
+            // Retain only bounded timing and names. Nothing in the label
+            // can supply executable code or select a host callback.
             let labels = try word()
             guard labels <= 256 else { throw SceneDrawingError.budget("puppet clip labels") }
+            var markers = [ScriptAnimationMarker]()
             for _ in 0..<labels {
-                _ = try scalar()
-                _ = try string(limit: 4_096)
+                let frame = try scalar()
+                let label = try string(limit: 4_096)
+                if let marker = ScriptAnimationMarker(frame: Double(frame), label: label, duration: duration) {
+                    markers.append(marker)
+                }
             }
             let extra: Int
             switch version {
@@ -449,7 +454,7 @@ private struct PuppetReader {
                 throw SceneDrawingError.unsupported("puppet auxiliary animation channels")
             }
             results[id] = PuppetClip(mode: mode, fps: Double(fps), duration: duration, samples: poses,
-                                     alpha: alpha, tracks: tracks)
+                                     alpha: alpha, tracks: tracks, markers: markers)
         }
         guard remaining == 0 else { throw SceneDrawingError.invalid("MDLA size") }
         return results

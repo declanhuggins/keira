@@ -21,8 +21,9 @@ final class SceneOverlayTests: XCTestCase {
         let scene: Object = ["camera": ["eye": "0 0 1", "up": "0 1 0"], "objects": objects]
         let bindings = try Bindings([:], sceneScriptEnabled: enabled)
         var skipped = 0
+        let fallback: (() -> Void)? = disabled == 0 ? nil : { skipped += 1 }
         let result = try document(JSONSerialization.data(withJSONObject: scene), limit: 1_048_576,
-                                  sceneScriptEnabled: enabled, selecting: bindings, onDisabledScript: { skipped += 1 })
+                                  sceneScriptEnabled: enabled, selecting: bindings, onDisabledScript: fallback)
         XCTAssertEqual(skipped, disabled)
         return (bindings, try XCTUnwrap(result["objects"] as? [Object]))
     }

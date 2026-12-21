@@ -96,12 +96,20 @@ final class SceneScriptBinding {
 /// The graph registers script-backed tracks in a stable order. New bindings
 /// copy state by value, so a failed graph replacement cannot affect playback.
 final class SceneScripts {
+    let animations = ScriptAnimations()
+    var generators = [Int: String]()
+    private var resetInstances = Set<Int>()
     private var bindings: [SceneScriptBinding] = []
+    var materialTracks: [ScriptMaterialKey: Track] = [:]
+    var materialFallbacks = Set<ScriptMaterialKey>()
     var currentLayer: Int?
     private var layers = ScriptLayers()
     private var previousLayers: ScriptLayers?
     private var writableFields = Set<String>()
     private var localWrites = [Int: Set<String>]()
+    private var readsEffects = false
+    private var controlsEffects = false
+    private var layerEffects = [Int: [ScriptEffect]]()
     private(set) var controlsPlayback = false
     private(set) var playback = ScriptLayerPlayback()
     private var channels = [ScriptLayerChannel.Key: ScriptLayerChannel]()
@@ -110,6 +118,8 @@ final class SceneScripts {
     private var textChannels = [Int: ScriptTextChannel]()
     private var bindingsByLayer = [Int: [SceneScriptBinding]]()
     private var textureLayers = Set<Int>()
+    private var boneLayers = Set<Int>()
+    var controlsBones: Bool { currentLayer.map { boneLayers.contains($0) } ?? false }
     private var mediaVisibility = [Int]()
     private var textures = ScriptTextureAnimations()
     private(set) var cursorLayers = Set<Int>()
@@ -129,19 +139,51 @@ final class SceneScripts {
     private var canHoldFrame = false
 
     func prepareLayerWrites(in scene: Object) throws {
+        var names = [String: Int]()
         func scan(_ value: Any, layer: Int? = nil) throws {
             try Self.visitScripts(value) { source in
+                if source.contains("getAnimation") { animations.requestsTimelines = true }
+                if let layer, source.contains("animationEvent") { animations.listeners.insert(layer) }
                 let fields = try SceneScriptProgram.layerAssignments(in: source, onLocal: { field in
                     if let layer { self.localWrites[layer, default: []].insert(field) }
-                }, onPlayback: { controlsPlayback = true })
+                }, onPlayback: { controlsPlayback = true }, onEffect: { mutable in
+                    readsEffects = true
+                    controlsEffects = controlsEffects || mutable
+                }, onNamed: { name, field in
+                    guard let index = names[name] else { return false }
+                    self.localWrites[index, default: []].insert(field)
+                    return true
+                })
                 writableFields.formUnion(fields)
             }
         }
         var general = scene
         if let objects = general.removeValue(forKey: "objects") as? [Object] {
+            // Match ScriptLayers.query, including first-match name order.
+            for (index, object) in objects.enumerated() {
+                if let name = object["name"] as? String, !name.isEmpty, name.utf8.count <= 4096, names[name] == nil {
+                    names[name] = index
+                }
+            }
             for (index, object) in objects.enumerated() { try scan(object, layer: index) }
         }
         try scan(general)
+    }
+
+    // Register before constant culling and shader fusion, so numeric handles
+    // always refer to the original order, including initially disabled passes.
+    func registerEffect(_ track: Track, name: String) throws -> Track {
+        guard readsEffects, let layer = currentLayer else { return track }
+        let index = layerEffects[layer]?.count ?? 0
+        guard index < 64, name.utf8.count <= 4096 else { throw SceneDrawingError.budget("SceneScript effects") }
+        var result = track
+        if controlsEffects, track.acceptsLayerWrites {
+            let channel = makeChannel(layer: layer, field: "effects[\(index)].visible", base: track.at(0), width: 1)
+            channel.transient = !track.isConstant
+            result.layerChannel = channel
+        }
+        layerEffects[layer, default: []].append(ScriptEffect(name: name, visible: result))
+        return result
     }
 
     func canWrite(_ field: String) -> Bool {
@@ -170,6 +212,10 @@ final class SceneScripts {
         }
         guard !bindings.isEmpty else { return }
         var registered = layers
+        for (index, effects) in layerEffects where registered.indices.contains(index) {
+            registered[index].effects = effects
+        }
+        layerEffects.removeAll()
         for (index, channel) in textChannels where registered.indices.contains(index) {
             registered[index].textChannel = channel
         }
@@ -199,7 +245,7 @@ final class SceneScripts {
                     channel.value = old.value
                 }
             }
-            for (key, channel) in channels where !channel.transient {
+            for (key, channel) in channels where !channel.transient && !resetInstances.contains(key.layer) {
                 if let old = previousChannels[key], old.width == channel.width, old.base == channel.base {
                     channel.value = old.value
                 }
@@ -208,6 +254,7 @@ final class SceneScripts {
     }
 
     func alignment(for layer: Int, field: String) -> String? {
+        if field == "alignment" { return playback.imageAlignment[layer] }
         guard let slots = bindingsByLayer[layer] else { return nil }
         for slot in slots.reversed() {
             if let value = slot.state.alignment[field] { return value }
@@ -252,6 +299,15 @@ final class SceneScripts {
                                           previous: old, overrides: overrides, seed: UInt64(bindings.count + 1),
                                           text: text, timeline: timeline)
         slot.layer = currentLayer
+        if let plan = slot.program.layerCreation {
+            guard field == "visible", let owner = currentLayer, generators.removeValue(forKey: owner) == source else {
+                throw SceneDrawingError.unsupported("SceneScript layer generator outside image visibility")
+            }
+            if old?.layer != owner || old?.controls != slot.controls || old?.source != slot.source {
+                slot.state = slot.initialState
+                resetInstances.formUnion((owner - plan.count)...owner)
+            }
+        }
         if old?.layer != currentLayer {
             slot.state = slot.initialState
             slot.particleClock = nil
@@ -266,6 +322,7 @@ final class SceneScripts {
         if let layer = currentLayer {
             bindingsByLayer[layer, default: []].append(slot)
             if slot.program.controlsTexture { textureLayers.insert(layer) }
+            if slot.program.controlsBones { boneLayers.insert(layer) }
         }
         return slot
     }
@@ -280,16 +337,19 @@ final class SceneScripts {
         }
     }
 
-    var inactive = [String]()
-
     /// Reject scripts on unsupported fields, even when the surrounding object
     /// would otherwise be ignored as metadata.
     func validate(in scene: Object) throws {
         previousBindings.removeAll()
         var expected = [String: Int]()
         Self.visitScripts(scene) { expected[$0, default: 0] += 1 }
-        for slot in bindings { expected[slot.source, default: 0] -= 1 }
-        for source in inactive { expected[source, default: 0] -= 1 }
+        var bytes = 0
+        for slot in bindings {
+            bytes += slot.source.utf8.count
+            if slot.layer == nil && materialTracks.values.contains(where: { $0.owns(slot) }) { continue }
+            expected[slot.source, default: 0] -= 1
+        }
+        guard bytes <= 131_072 else { throw SceneDrawingError.budget("SceneScript document") }
         guard expected.values.allSatisfy({ $0 == 0 }) else {
             throw SceneDrawingError.unsupported("SceneScript outside animated property tracks")
         }
@@ -319,12 +379,20 @@ final class SceneScripts {
                                 cursorCaptured: down && !rewind && lastPointerDown && bindings.contains { $0.state.pressedInside },
                                 cursorHits: cursorHits, layers: layers, rewind: rewind,
                                 textures: ScriptTextureAnimations(rewind ? nil : textures),
-                                playback: ScriptLayerPlayback(rewind ? nil : playback))
+                                playback: ScriptLayerPlayback(rewind ? nil : playback), animations: animations)
         if rewind { frame.playback.restoreSounds(from: playback, layers: layers) }
         // Publish all outputs together. Repeated track reads in the same draw
         // (including inherited poses) never invoke the script again.
         let states: [ScriptState]
         do {
+            try animations.sample(frame)
+            // An earlier initializer may position a layer before that
+            // layer's origin binding starts. Active scripts retain ownership.
+            for slot in bindings where slot.field == "origin" && (rewind || !slot.state.initialized) {
+                if let index = slot.layer, layers[index]?.origin?.owns(slot) == true {
+                    frame.initialOrigins.pending.insert(index)
+                }
+            }
             func evaluate(_ slot: SceneScriptBinding) throws -> ScriptState {
                 // A missing timeline has no position to publish. Restore
                 // the authored idle state instead of holding the last seek.
@@ -384,6 +452,11 @@ final class SceneScripts {
             for channel in transientChannels { channel.value = nil }
         }
         frame.layerWrites.commit()
+        for index in boneLayers {
+            if let puppet = layers[index]?.puppet {
+                puppet.boneEdits = frame.bones.result(index, puppet: puppet, rewind: rewind)
+            }
+        }
         playback = frame.playback
         shared = frame.shared
         textures = frame.textures
@@ -403,17 +476,28 @@ final class SceneScripts {
 /// can escape the individual binding, even via aliasing.
 final class ScriptShared {
     private var values: [String: ScriptValue]
+    // Scene-local preferences follow the same frame transaction and resource
+    // limits as shared values. Neither namespace has disk or host access.
+    private var storage: [String: ScriptValue]
 
-    init(_ previous: ScriptShared?) { values = previous?.values ?? [:] }
+    init(_ previous: ScriptShared?) {
+        values = previous?.values ?? [:]
+        storage = previous?.storage ?? [:]
+    }
 
     subscript(_ key: String) -> ScriptValue { values[key] ?? .undefined }
 
-    func set(_ key: String, _ value: ScriptValue) throws {
-        guard key.utf8.count <= 256, values[key] != nil || values.count < 128 else {
+    func stored(_ key: String) -> ScriptValue { storage[key] ?? .undefined }
+
+    func set(_ key: String, _ value: ScriptValue, inStorage: Bool = false) throws {
+        let present = inStorage ? storage[key] != nil : values[key] != nil
+        guard key.utf8.count <= 256, present || values.count + storage.count < 128 else {
             throw SceneDrawingError.budget("SceneScript shared properties")
         }
         switch value {
-        case .number, .boolean, .vector, .text, .undefined: values[key] = try value.checked()
+        case .number, .boolean, .vector, .text, .undefined:
+            if inStorage { storage[key] = try value.checked() }
+            else { values[key] = try value.checked() }
         default: throw ScriptValue.invalid
         }
     }
@@ -432,9 +516,16 @@ final class ScriptMediaWrites {
     var visible = [Int: Bool]()
 }
 
+final class ScriptInitialOrigins {
+    var pending = Set<Int>()
+    var values = [Int: Vector]()
+}
+
 struct ScriptFrame {
+    let initialOrigins = ScriptInitialOrigins()
     let mediaWrites = ScriptMediaWrites()
     let layerWrites = ScriptLayerWrites()
+    let bones = ScriptBoneChanges()
     let time: Double
     let delta: Double
     let canvas: CGSize
@@ -457,6 +548,7 @@ struct ScriptFrame {
     var rewind = false
     var textures = ScriptTextureAnimations()
     var playback = ScriptLayerPlayback()
+    var animations = ScriptAnimations()
 
     var screenPosition: Vector {
         let x = min(1, max(0, pointer?.x ?? 0.5))

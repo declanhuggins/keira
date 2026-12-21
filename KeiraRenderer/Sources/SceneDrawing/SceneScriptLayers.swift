@@ -71,6 +71,8 @@ enum ScriptSoundAction: Sendable { case play, pause, stop }
 /// One working copy per script tick. Only the committed copy can reach
 /// the provider, which remains responsible for mute and transport policy.
 final class ScriptLayerPlayback {
+    var timelines = [ScriptTimelineKey: ScriptTimelineClock]()
+    var imageAlignment = [Int: String]()
     private var playing = [Int: Bool]()
     private(set) var commands = [Int: ScriptSoundAction]()
     private var particles = [Int: ParticleState]()
@@ -96,6 +98,8 @@ final class ScriptLayerPlayback {
     }
 
     init(_ previous: ScriptLayerPlayback? = nil) {
+        timelines = previous?.timelines ?? [:]
+        imageAlignment = previous?.imageAlignment ?? [:]
         playing = previous?.playing ?? [:]
         particles = previous?.particles ?? [:]
     }
@@ -163,6 +167,11 @@ final class ScriptLayerPlayback {
 
 /// Scripts hold only an index into the graph's bounded layer list. Reads
 /// resolve tracks at frame time and never call another layer's evaluator.
+struct ScriptEffect {
+    let name: String
+    let visible: Track
+}
+
 struct ScriptLayer {
     let name: String
     let parent: Int?
@@ -184,6 +193,20 @@ struct ScriptLayer {
     var startsSilent = false
     var isParticle = false
     var textChannel: ScriptTextChannel?
+    var effects = [ScriptEffect]()
+    var puppet: ScenePuppet?
+    var imageAlignment: String?
+
+    func effect(_ key: ScriptValue, layer: Int) throws -> ScriptValue {
+        let index: Int?
+        switch key {
+        case .number(let value): index = Int(exactly: value)
+        case .text(let name): index = effects.firstIndex { $0.name == name }
+        default: throw ScriptValue.invalid
+        }
+        guard let index, effects.indices.contains(index) else { return .undefined }
+        return .effect(layer: layer, index: index)
+    }
 
     private func track(_ field: String) -> Track? {
         switch field {
@@ -260,7 +283,8 @@ struct ScriptLayers {
 
     func matchesLayout(of old: ScriptLayers) -> Bool {
         layers.count == old.layers.count && zip(layers, old.layers).allSatisfy {
-            $0.id == $1.id && $0.name == $1.name && $0.parent == $1.parent && $0.frameEnds == $1.frameEnds
+            $0.id == $1.id && $0.name == $1.name && $0.parent == $1.parent && $0.frameEnds == $1.frameEnds &&
+                $0.effects.map(\.name) == $1.effects.map(\.name)
         }
     }
 

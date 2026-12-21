@@ -168,13 +168,63 @@ final class SceneLightVolumeTests: XCTestCase {
         }
     }
 
-    func testOrthographicDirectionalHighlightUsesParallelViewRays() throws {
-        try requireMeshOutput()
-        let pass: Object = ["shader": "genericimage4", "textures": ["black.png"],
-                            "combos": ["LIGHTING": 1], "constantshadervalues": ["roughness": 0.25]]
+    private func blackMaterial(_ shader: String, parameters: Object = [:]) throws -> Object {
+        let pass: Object = ["shader": shader, "textures": ["black.png"],
+                            "combos": ["LIGHTING": 1], "constantshadervalues": parameters]
         try JSONSerialization.data(withJSONObject: ["passes": [pass]])
             .write(to: directory.appendingPathComponent("lit.json"))
-        let layer: Object = ["image": "lit.json", "size": "80 60"]
+        return ["image": "lit.json", "size": "80 60"]
+    }
+
+    func testGrazingLightUsesDirectSchlickGGXMasking() throws {
+        try requireMeshOutput()
+        let layer = try blackMaterial("genericimage4")
+        // The 7:24:25 triangle gives N.L = 0.28, N.H = 0.8. With the
+        // default 0.7 roughness, the isolated specular term gives 98.78/255
+        // in display space, or 32/255 on the linear mesh attachment.
+        let light: Object = ["light": "lpoint", "origin": "64.5 30.5 7", "intensity": 256,
+                             "radius": 50, "exponent": 0]
+        let frame = try scene([layer, light], overrideFov: 90)
+        XCTAssertEqual(Int(try pixel(frame, 40, 30)[0]), 32, accuracy: 1)
+    }
+
+    func testLegacyImagePointAttenuationAndMaterialDefaults() throws {
+        try requireMeshOutput()
+        func sample(_ height: Double, parameters: Object = [:]) throws -> Int {
+            let layer = try blackMaterial("genericimage2", parameters: parameters)
+            let point: Object = ["light": "point", "origin": "20.5 30.5 \(height)", "radius": 40]
+            return Int(try pixel(scene([layer, point]), 20, 30)[0])
+        }
+        let half = try sample(20)
+        XCTAssertEqual(half, try sample(20, parameters: ["metallic": 0.5, "roughness": 0.5]))
+        // Values of 23/255 and 103/255 in display space, sampled in linear.
+        XCTAssertEqual(half, 2, accuracy: 1)
+        XCTAssertEqual(try sample(10), 35, accuracy: 2)
+        XCTAssertEqual(try sample(40), 0)
+        XCTAssertEqual(try sample(20, parameters: ["metallic": 1]), 0)
+    }
+
+    func testOnlyTheFourLightMaterialLimitsPointInputs() throws {
+        try requireMeshOutput()
+        let dim: Object = ["light": "point", "origin": "40.5 30.5 10", "radius": 20, "intensity": 0.1]
+        let fifth: Object = ["light": "point", "origin": "40.5 30.5 10", "radius": 20, "intensity": 32]
+        let four = Array(repeating: dim, count: 4)
+        for shader in ["genericimage2", "genericimage4"] {
+            let layer = try blackMaterial(shader)
+            let first = try pixel(scene([layer] + four), 40, 30)
+            let more = try pixel(scene([layer] + four + [fifth]), 40, 30)
+            if shader == "genericimage2" {
+                XCTAssertGreaterThan(first[0], 0)
+                XCTAssertEqual(more, first)
+            } else {
+                XCTAssertGreaterThan(more[0], first[0])
+            }
+        }
+    }
+
+    func testOrthographicDirectionalHighlightUsesParallelViewRays() throws {
+        try requireMeshOutput()
+        let layer = try blackMaterial("genericimage4", parameters: ["roughness": 0.25])
         let sun: Object = ["light": "directional", "intensity": 1]
         let frame = try scene([layer, sun], overrideFov: 90)
         let center = try pixel(frame, 40, 30)

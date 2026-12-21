@@ -11,7 +11,11 @@ final class ScenePuppet {
     let secondUV: Bool
     var material: String { surfaces.first?.path ?? "" }
     var isRigged: Bool { !bones.isEmpty }
-    var isStatic: Bool { layers.isEmpty }
+    var isStatic: Bool { layers.isEmpty && !scriptedBones }
+    let scriptedBones: Bool
+    var boneEdits = ScriptBoneMotion()
+    var boneCount: Int { bones.count }
+    func boneIndex(_ name: String) -> Int? { bones.firstIndex { $0.name == name } }
 
     private let bones: [PuppetBone]
     private let attachments: [String: PuppetModel.Attachment]
@@ -29,6 +33,7 @@ final class ScenePuppet {
         }
         surfaces = model.surfaces.map { ($0.variants[variant], $0.range) }
         bones = model.bones
+        scriptedBones = !model.bones.isEmpty && bindings.controlsBones
         attachments = model.attachments
         vertices = model.vertices
         indices = model.indices
@@ -46,6 +51,7 @@ final class ScenePuppet {
             }
             try definition.rejectActive(["blendin", "blendout"])
             let rate = try bindings.track(definition, "rate", .white)
+            try bindings.registerMarkers(clip, rate: rate, visible: visible, blend: blend)
             let additive = try bindings.scalar(definition, "additive") != 0
             // A second animation can repeat the first pose of another
             // limb for its entire duration. Suppress only an exact duplicate
@@ -74,7 +80,7 @@ final class ScenePuppet {
     }
 
     struct Pose {
-        fileprivate let world: [simd_float4x4]
+        let world: [simd_float4x4]
         fileprivate let opacity: [Float]
     }
 
@@ -93,7 +99,7 @@ final class ScenePuppet {
 
     /// Sample at absolute scene time so seeks and exported frames are
     /// independent of frame rate and of any previous render requests.
-    func pose(at time: Double) throws -> Pose {
+    func pose(at time: Double, scripted: Bool = true) throws -> Pose {
         guard time.isFinite else { throw SceneDrawingError.invalid("puppet clock") }
         var local = bones.map(\.rest)
         var opacity = [Float](repeating: 1, count: bones.count)
@@ -119,7 +125,10 @@ final class ScenePuppet {
         world.reserveCapacity(bones.count)
         for (i, bone) in bones.enumerated() {
             let matrix = local[i].matrix
-            let global = bone.parent < 0 ? matrix : world[bone.parent] * matrix
+            var global = bone.parent < 0 ? matrix : world[bone.parent] * matrix
+            if scripted && scriptedBones {
+                boneEdits.apply(to: &global, bone: i, time: time)
+            }
             guard global.puppetIsBounded else { throw SceneDrawingError.invalid("puppet transform") }
             world.append(global)
         }
@@ -139,7 +148,7 @@ final class ScenePuppet {
     }
 
     func vertices(in pose: Pose, indexed: Bool = false) throws -> [MeshVertex] {
-        guard !layers.isEmpty else { return mesh.vertices }
+        guard !isStatic else { return mesh.vertices }
         guard pose.world.count == bones.count, pose.opacity.count == bones.count else {
             throw SceneDrawingError.invalid("puppet pose")
         }
@@ -191,6 +200,7 @@ struct PuppetBone {
     let parent: Int
     let rest: PuppetPose
     let inverseBind: simd_float4x4
+    var name = ""
 }
 
 extension simd_float4x4 {
@@ -279,6 +289,7 @@ struct PuppetClip {
     let samples: [PuppetPose]
     let alpha: [Float]
     var tracks: [BoneTrack]
+    var markers = [ScriptAnimationMarker]()
 
     func frame(seconds: Double) throws -> Double {
         let t = seconds * fps

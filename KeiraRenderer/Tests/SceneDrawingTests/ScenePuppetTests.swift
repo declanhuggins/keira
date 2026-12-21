@@ -98,7 +98,7 @@ private struct PuppetFixture {
         word(0)
         word(2)
         for joint in 0..<2 {
-            text("")
+            text(joint == 0 ? "root" : "tip")
             word(1)
             parentOffset = data.count
             word(joint - 1)
@@ -428,6 +428,70 @@ final class ScenePuppetTests: XCTestCase {
         override["blending"] = "screen"
         try write(["objects": [override], "general": backdrop], "scene.json")
         XCTAssertThrowsError(try load())
+    }
+
+    func testScriptedBoneDragAndDelayedImpulseMoveTheSkinnedImage() throws {
+        try requireMeshOutput()
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Requires Metal") }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory.appendingPathComponent("materials"),
+                                                withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        func write(_ object: Object, _ path: String) throws {
+            try JSONSerialization.data(withJSONObject: object).write(to: directory.appendingPathComponent(path))
+        }
+        let context = CIContext(mtlDevice: device)
+        let size = CGSize(width: 24, height: 24)
+        let image = CIImage(color: .red).cropped(to: CGRect(origin: .zero, size: size))
+        try context.writePNGRepresentation(of: image, to: directory.appendingPathComponent("triangle.png"),
+                                           format: .RGBA8, colorSpace: XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)))
+        try PuppetFixture(version: 23, quad: true).data.write(to: directory.appendingPathComponent("rig.mdl"))
+        let material = "materials/triangle.json"
+        try write(["passes": [["shader": "genericimage4", "textures": ["triangle.png"]]]], material)
+        try write(["puppet": "rig.mdl", "material": material], "model.json")
+        let script = """
+        var bone = -1;
+        var drag = false;
+        export function init() { bone = thisLayer.getBoneIndex('root'); }
+        export function cursorDown() { drag = true; }
+        export function cursorUp() {
+            drag = false;
+            var index = bone;
+            engine.setTimeout(function () {
+                thisLayer.applyBonePhysicsImpulse(index, new Vec3(160, 0, 0));
+            }, 100);
+        }
+        export function update(value) {
+            if (drag && thisLayer.getBoneCount() == 2) {
+                const m = thisLayer.getBoneTransform(bone);
+                thisLayer.setBoneTransform(bone, m.translation(input.cursorWorldPosition));
+            }
+            return value;
+        }
+        """
+        let layer: Object = ["id": 42, "image": "model.json", "origin": "8 8 0", "size": "24 24",
+                             "visible": ["script": script, "value": true]]
+        let general: Object = ["orthogonalprojection": ["width": 24, "height": 24], "clearcolor": "0 0 0"]
+        try write(["objects": [layer], "general": general], "scene.json")
+        let scene = try SceneComposition(archive: SceneArchive(manifestURL: directory.appendingPathComponent("scene.json")),
+                                         sceneScriptEnabled: true)
+        func red(_ time: Double, _ x: Int, down: Bool = false) throws -> UInt8 {
+            let frame = try scene.frame(at: time, size: size, pointer: CGPoint(x: 14.0 / 24, y: 16.0 / 24),
+                                        pointerDown: down)
+            var pixel = [UInt8](repeating: 0, count: 4)
+            context.render(frame, toBitmap: &pixel, rowBytes: 4, bounds: CGRect(x: x, y: 9, width: 1, height: 1),
+                           format: .RGBA8, colorSpace: nil)
+            return pixel[0]
+        }
+        XCTAssertEqual(try red(0, 9), 255)
+        XCTAssertEqual(try red(0.1, 15, down: true), 255)
+        XCTAssertEqual(try red(0.2, 9), 255)
+        XCTAssertEqual(try red(0.25, 15), 0)
+        XCTAssertEqual(try red(0.4, 15), 0) // Timer fires on this tick.
+        XCTAssertEqual(try red(0.5, 15), 255)
+        XCTAssertEqual(try red(0, 9), 255)
+        XCTAssertEqual(try red(0.4, 15), 0)
+        XCTAssertEqual(scene.disabledScriptCount, 0)
     }
 
     func testPuppetImageDescriptorUsesLayerSpaceAndAuthoredAnimation() throws {

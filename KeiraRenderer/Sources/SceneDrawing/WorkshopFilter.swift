@@ -2,7 +2,7 @@
 
 import CoreImage
 
-/// Explicit, fixed Core Image operations shared by stock and packaged effects.
+/// Explicit, fixed image operations shared by stock and packaged effects.
 /// Sampler roles are determined by the operation, never by an authored graph.
 struct WorkshopFilter {
     enum Kind: String, CaseIterable {
@@ -23,6 +23,7 @@ struct WorkshopFilter {
     let map: Texture?
     let referenceID: Int?
     let ripple: WorkshopRipple?
+    let lens: SurfaceRenderer?
     let noise: CIImage?
     let tintRamp: CIImage?
     var usesProjectedNoise: Bool { kind == .proceduralnoise && flags["PERSPSWITCH"] == 1 }
@@ -146,6 +147,15 @@ struct WorkshopFilter {
             tracks[key] = try bindings.track(values, key, .zero, count: width)
         }
         self.tracks = tracks
+        if kind == .lensdistorsion, Set(tracks.keys) == MetalWorkshopLens.fields {
+            guard Set(flags.keys).isSubset(of: ["TYPE", "INVERT"]),
+                  flags.values.allSatisfy({ $0 == 0 || $0 == 1 }) else {
+                throw SceneDrawingError.unsupported("lens mode")
+            }
+            lens = try resources.surfaceRenderer()
+        } else {
+            lens = nil
+        }
         if usesProjectedNoise { _ = try resources.surfaceRenderer() }
     }
 
@@ -163,6 +173,9 @@ struct WorkshopFilter {
                                   pointer: CGPoint(x: Double(pointer.x).clamped(to: 0...1), y: Double(pointer.y).clamped(to: 0...1)))
         if let ripple {
             return try ripple.apply(input, frame: frame, active: pointerActive, pressed: pointerDown, collision: mask)
+        }
+        if let lens {
+            return try lens.workshopLens(input, frame: frame, flags: flags, mask: mask)
         }
         if kind == .nitro, let renderer, renderer.texture(for: input) != nil, let noise, map == nil,
            referenceID == nil, box.origin == .zero, box == box.integral {

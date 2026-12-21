@@ -117,6 +117,103 @@ final class SceneScriptControllerTests: XCTestCase {
         XCTAssertTrue(try SceneScriptProgram.layerAssignments(in: source).isEmpty)
     }
 
+    func testLayerNameMapPreservesIndicesAndPositionsBeforeSiblingInit() throws {
+        let source = """
+            export function init() {
+                thisScene.enumerateLayers().map(entry => entry.name.startsWith('slot') ? entry : null)
+                    .forEach((target, index) => {
+                        if (target != null) {
+                            const delta = target.origin.subtract(thisScene.getLayer('anchor').origin);
+                            target.origin = thisLayer.origin;
+                            target.origin = target.origin.add(delta);
+                            target.color = index == 2 ? new Vec3(0,1,0) : new Vec3(0,0,1);
+                        }
+                    });
+            }
+            export function update(v) { return v; }
+            """
+        let reader = "export function init(v) { return v.add(new Vec3(4,0,0)); }"
+        let objects: [Object] = [
+            ["group": true, "origin": ["script": source, "value": "24 16 0"]],
+            ["group": true, "name": "anchor", "origin": "8 16 0"],
+            ["image": "tile.png", "name": "slot A", "origin": ["script": reader, "value": "8 16 0"]],
+            ["image": "tile.png", "name": "slot B", "origin": "32 16 0"],
+            ["image": "tile.png", "name": "unslotted", "origin": "8 16 0", "color": "1 0 0"]
+        ]
+        let drawing = try fixture(objects)
+        XCTAssertEqual(drawing.disabledScriptCount, 0)
+        XCTAssertEqual(try pixel(drawing, 0, x: 8), [255, 0, 0])
+        XCTAssertEqual(try pixel(drawing, 0, x: 32), [0, 255, 0])
+        XCTAssertEqual(try pixel(drawing, 1, x: 48), [0, 0, 255])
+        XCTAssertEqual(try pixel(drawing, 0, x: 32), [0, 255, 0])
+        for invalid in ["other", "thisLayer", "entry.name"] {
+            XCTAssertThrowsError(try SceneScriptProgram(source.replacingOccurrences(of: "? entry", with: "? " + invalid)))
+        }
+        let timeline: Object = ["fps": 1, "frames": 1, "mode": "single", "relative": false,
+                                "keyframes": [["frame": 0, "value": "8 16 0"], ["frame": 1, "value": "18 16 0"]]]
+        var animated = objects
+        animated[2]["origin"] = ["value": "8 16 0", "animation": timeline, "script": reader] as Object
+        let motion = try fixture(animated)
+        XCTAssertEqual(try pixel(motion, 0, x: 32), [0, 255, 0])
+        XCTAssertEqual(try pixel(motion, 1, x: 18), [0, 255, 0])
+        let late = "export function update() { thisScene.getLayer('slot A').origin = new Vec3(0); }"
+        let active = try fixture([objects[2], ["group": true, "alpha": ["value": 1, "script": late]]])
+        XCTAssertThrowsError(try pixel(active, 0))
+    }
+
+    func testNamedEffectSwitchesIncludeHiddenPassesInAuthoredOrder() throws {
+        let script = """
+            export function init() {
+                thisScene.getLayer("optional sound").stop();
+                thisScene.getLayer("target").getEffect("red").visible = true;
+            }
+            export function update() {
+                const target = thisScene.getLayer("target");
+                const red = target.getEffect(0);
+                if (target.getEffectCount() != 2 || red.name != "red" || target.getEffect(2)) return 1 / 0;
+                red.visible = engine.runtime < 1;
+                target.getEffect(1).visible = !red.visible;
+                return 1;
+            }
+            """
+        func tint(_ name: String, _ color: String) -> Object {
+            ["name": name, "file": "effects/tint/effect.json", "visible": false,
+             "passes": [["constantshadervalues": ["color": color]]]]
+        }
+        let objects: [Object] = [
+            ["image": "tile.png", "name": "target", "effects": [tint("red", "1 0 0"), tint("blue", "0 0 1")]],
+            ["group": true, "alpha": ["value": 1, "script": script]]
+        ]
+        let scene = try fixture(objects)
+        XCTAssertEqual(scene.disabledScriptCount, 0)
+        XCTAssertEqual(try pixel(scene, 0), [255, 0, 0])
+        XCTAssertEqual(try pixel(scene, 2), [0, 0, 255])
+        XCTAssertEqual(try pixel(scene, 0), [255, 0, 0])
+        XCTAssertEqual(try pixel(fixture(objects, enabled: false), 0), [255, 255, 255])
+    }
+
+    func testEffectVisibilityBindingWritesItselfAndRollsBackSiblingOnError() throws {
+        let script = """
+            export function update(value) {
+                thisScene.getLayer("target").getEffect("red").visible = engine.runtime < 1;
+                if (engine.runtime == 1) {
+                    thisLayer.getEffect("blue").visible = true;
+                    return 1 / 0;
+                }
+            }
+            """
+        let red: Object = ["file": "effects/tint/effect.json", "name": "red",
+                           "visible": ["value": false, "script": script],
+                           "passes": [["constantshadervalues": ["color": "1 0 0"]]]]
+        let blue: Object = ["file": "effects/tint/effect.json", "name": "blue", "visible": false,
+                            "passes": [["constantshadervalues": ["color": "0 0 1"]]]]
+        let scene = try fixture([["image": "tile.png", "name": "target", "effects": [red, blue]]])
+        XCTAssertEqual(scene.disabledScriptCount, 0)
+        XCTAssertEqual(try pixel(scene, 0), [255, 0, 0])
+        XCTAssertThrowsError(try pixel(scene, 1))
+        XCTAssertEqual(try pixel(scene, 2), [255, 255, 255])
+    }
+
     func testSceneLightingValuesAndClearColorShareTheSameTick() throws {
         let script = """
             export function update() {
