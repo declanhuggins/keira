@@ -33,11 +33,12 @@ public final class SceneComposition {
     public init(archive: SceneArchive, properties: [String: String] = [:], sceneScriptEnabled: Bool = false,
                 postProcessing: Bool = true, shadows: Bool = true, reflections: Bool = true,
                 volumetrics: Bool = true, useSavedScriptValues: Bool = false,
-                instancedParticles: Bool = false) throws {
+                instancedParticles: Bool = false, commandQueue: MTLCommandQueue? = nil) throws {
         quality = SceneQuality(postProcessing: postProcessing, shadows: shadows,
                                reflections: reflections, volumetrics: volumetrics, instancedParticles: instancedParticles)
         self.sceneScriptEnabled = sceneScriptEnabled
-        resources = SceneResources(archive, useSavedMaterials: useSavedScriptValues && !sceneScriptEnabled)
+        resources = SceneResources(archive, useSavedMaterials: useSavedScriptValues && !sceneScriptEnabled,
+                                   commandQueue: commandQueue)
         var skipped = 0
         let fallback: (() -> Void)? = useSavedScriptValues ? { skipped += 1 } : nil
         let values = archive.propertyDefaults.merging(properties) { _, chosen in chosen }
@@ -72,8 +73,11 @@ public final class SceneComposition {
 
     /// Aspect-fills the output with the center of the scene. Time is in seconds.
     /// Pointer coordinates are normalized, relative to the upper left.
+    /// With consumingQueue, encode all reads on that queue before requesting
+    /// another frame. Omit it for snapshots, CPU reads or retained images.
     public func frame(at time: Double, size: CGSize, pointer: CGPoint?, spectrum: [Float] = [],
-                      screenSize: CGSize? = nil, stretch: Bool = false) throws -> CIImage {
+                      screenSize: CGSize? = nil, stretch: Bool = false,
+                      consumingQueue: MTLCommandQueue? = nil) throws -> CIImage {
         guard time.isFinite, time >= 0, time < 1e12,
               (1...16_384).contains(size.width), (1...16_384).contains(size.height),
               size.width * size.height <= 33_554_432 else {
@@ -107,7 +111,14 @@ public final class SceneComposition {
                                 size.width * 1.25 <= $0.width && size.height * 1.25 <= $0.height
                             } ?? false)
         }
-        let output = try resources.surface?.renderFrame(draw) ?? draw()
+        let output: CIImage
+        if let surface = graph.surfaceRenderer {
+            output = try surface.renderFrame(consumingQueue: graph.isStatic ? nil : consumingQueue, draw)
+        } else if let stream = graph.stream {
+            output = try stream.frame(consumingQueue: graph.isStatic ? nil : consumingQueue, draw)
+        } else {
+            output = try draw()
+        }
         staticStretch = stretch
         if graph.isStatic { staticFrame = output }
         pointerHistory = (time, offset)
@@ -132,6 +143,8 @@ private struct Graph {
     let linearMeshes: Bool
     let spritePass: SpritePass?
     let surfaceRenderer: SurfaceRenderer?
+    let stream: SceneCommands?
+    private let artworkCache = PlacedArtwork()
     let wind: ParticleWind
     let ambient: Track
     let skylight: Track
@@ -346,16 +359,29 @@ private struct Graph {
         if wind.acceleration != .zero && !layers.contains(where: { $0.particles?.hasMovement == true }) {
             throw SceneDrawingError.unsupported("wind without moving particles")
         }
-        let batch = particleCount > 256 || layers.contains {
+        let preferBatch = quality.instancedParticles &&
+            (particleCount > 16 || layers.contains { $0.particles?.sequence != nil }) &&
+            layers.allSatisfy { $0.particles?.canBatch($0.blend) != false }
+        let batch = preferBatch || particleCount > 256 || layers.contains {
             $0.particles != nil && ($0.material?.distortion != 0 || $0.material?.mote != nil)
         }
         surfaceRenderer = resources.surface
-        spritePass = try batch ? SpritePass() : nil
+        stream = try resources.surface?.stream ?? (batch || vertexCount > 0 ? SceneCommands(queue: resources.commandQueue) : nil)
+        spritePass = try batch ? SpritePass(stream: stream) : nil
         let fixedPrograms = surfaces.contains { $0.material.meshProgram != nil }
-        meshPass = try vertexCount > 0 ? MeshPass(meshes: layers.map(\.mesh), programs: fixedPrograms) : nil
-        // Generic lighting and HDR need linear blending. Packed SDR programs
-        // use display-space controls, blending and bloom thresholds.
-        linearMeshes = surfaces.contains { layers[$0.index].mesh != nil && $0.material.meshProgram == nil }
+        meshPass = try vertexCount > 0 ? MeshPass(meshes: layers.map(\.mesh), programs: fixedPrograms, stream: stream) : nil
+        // A lit 2D material returns a color-tagged surface. Its local
+        // lighting calculation must not make subsequent SDR fades linear.
+        // The same applies to an unlit layer promoted for batching.
+        linearMeshes = surfaces.contains { surface in
+            let layer = layers[surface.index]
+            guard layer.mesh != nil, surface.material.meshProgram == nil else { return false }
+            if !layer.perspective, surface.material.imageLighting,
+               layer.imagePuppet || layer.mesh?.imagePlaneSize != nil { return false }
+            if !layer.lit, layer.mesh?.imagePlaneSize != nil, layer.canJoinPlaneBatch { return false }
+            return !layer.imagePuppet || layer.lit || layer.perspective || layer.reflection > 0 ||
+                surface.material.emission > 0 || surface.material.emissionTrack != nil
+        }
         ambient = try bindings.track(general, "ambientcolor", Vector(repeating: lightCount == 0 ? 1 : 0.05), count: 3)
         skylight = try bindings.track(general, "skylightcolor", .zero, count: 3)
         // A 2D export can also contain editor camera data. Enter world
@@ -532,7 +558,6 @@ private struct Graph {
         let pointer = CGPoint(x: (cursor?.x ?? output.midX) / output.width, y: (cursor?.y ?? output.midY) / output.height)
         func flushModels() throws {
             guard !models.isEmpty, let meshPass else { return }
-            try surfaceRenderer?.synchronize()
             meshBatches += 1
             guard meshBatches <= MeshPass.batchLimit else { throw SceneDrawingError.budget("mesh passes") }
             try reserve(output)
@@ -555,6 +580,12 @@ private struct Graph {
             } else {
                 input = material.readsCanvas ? canvas : material.texture.frame(at: time)
             }
+            // Cache only the first upload of unchanged decoded artwork.
+            // A resize may use either bilinear filtering or a budgeted mip pyramid.
+            let original = !material.readsCanvas && !layer.isText && material.programs.isEmpty &&
+                !material.texture.isAnimated && material.texture.first === input &&
+                tint.x == 1 && tint.y == 1 && tint.z == 1 ? input : nil
+            var filtered = false
             let passCount = layer.effects.reduce(material.programs.count) { $0 + $1.fragmentCount }
             var target: CGRect?
             var pointScroll = false
@@ -601,21 +632,24 @@ private struct Graph {
                            scale >= 0.25, sampling.reserveSource(input.extent) {
                             target = bounds
                         } else {
+                            let available = sampling.available
                             input = sampling.place(input, by: resize, croppedTo: bounds)
+                            filtered = sampling.available < available
                         }
                     }
                 }
                 try reserve(target ?? input.extent, passes: passCount)
             }
-            if !material.programs.isEmpty { try surfaceRenderer?.synchronize() }
+            if !material.programs.isEmpty { try stream?.synchronize() }
             let shaded = try material.programs.reduce(input) { try $1.apply(to: $0, time: time, canvas: canvas) }
             let colored = shaded.tint(tint, alpha: 1)
             return try layer.effects.enumerated().reduce(colored) { image, stage in
-                if !stage.element.usesSurfaceQueue { try surfaceRenderer?.synchronize() }
+                if stage.element.requiresCompletion { try stream?.synchronize() }
                 return try stage.element.apply(to: image, time: time, canvas: canvas, spectrum: spectrum,
                                         pointer: pointer, parallaxPointer: CGPoint(x: 0.5 - offset.x, y: 0.5 - offset.y),
                                         previousLayers: inputs, target: stage.offset == 0 ? target : nil,
-                                        pointScroll: pointScroll)
+                                        pointScroll: pointScroll, artwork: stage.offset == 0 ? original : nil,
+                                        filtered: filtered, canvasScale: material.readsCanvas ? scale : 1)
             }
         }
         for index in inputOrder {
@@ -642,6 +676,16 @@ private struct Graph {
                 : clipped.composited(over: CIImage(color: .clear).cropped(to: output))
             return try blend.renderer.composite(foreground, over: backdrop, mode: blend.mode)
         }
+        // Adjacent sprite layers can blend in order on one attachment.
+        // Resolve it before any reader of the canvas or depth batch.
+        var pendingSprites: SpriteBatch?
+        func flushSprites() throws {
+            guard let batch = pendingSprites, let spritePass else { return }
+            pendingSprites = nil
+            guard !batch.instances.isEmpty else { return }
+            try reserve(output)
+            canvas = try spritePass.draw(batch, over: canvas, normalMap: nil, refraction: 0)
+        }
         for (index, material) in surfaces {
             let layer = layers[index]
             let state = try pose(index)
@@ -650,19 +694,26 @@ private struct Graph {
             guard alpha > 0, abs(matrix.a * matrix.d - matrix.b * matrix.c) > 1e-12 else { continue }
             let layerColor = material.usesLayerColor ? layer.tint.at(time) : .white
             let tint = layerColor * material.tint * (layer.brightness.at(time).x * material.brightness)
+            let mergeSprites = layer.particles != nil && material.distortion == 0 && material.normals == nil &&
+                !material.readsCanvas && material.programs.isEmpty && layer.effects.isEmpty && !material.texture.isVideo
+            if !mergeSprites { try flushSprites() }
             if layer.mesh == nil { try flushModels() }
             // A zero-alpha boundary can disappear at draw time. Delay the
             // checkpoint until the next visible layer, and reject a split
             // inside a depth batch instead of changing its occlusion.
             if let page = boundary, index >= page.index {
                 guard models.isEmpty else { throw SceneDrawingError.budget("layer effects") }
+                try flushSprites()
                 try reserve(output)
-                try surfaceRenderer?.synchronize()
                 canvas = try page.renderer.flatten(canvas, bounds: output)
                 boundary = nil
             }
             let source: CIImage
-            if material.meshProgram != nil {
+            if spritePass != nil, layer.particles?.sequence != nil {
+                // A sequence takes only the logical sprite size here.
+                // The batch applies color and opacity to each atlas cell.
+                source = material.texture.first
+            } else if material.meshProgram != nil {
                 // These samples carry data channels. Tint and coverage must
                 // be applied to the finished surface, not its input maps.
                 source = material.texture.first
@@ -677,12 +728,15 @@ private struct Graph {
                 }) else { throw SceneDrawingError.budget("mesh transform") }
                 let perSurface = !layer.additionalMaterials.isEmpty
                 let reflection = perSurface ? (material.reflectivity ?? 0) : layer.reflection
+                // Unmasked lit image layers sample the already painted scene.
+                // A clear color by itself is not a reflection environment.
+                let hasBackdrop = drawn || !material.imageLighting || material.mask != nil
                 models.append(MeshDraw(index: index, transform: transform, perspective: layer.perspective,
                                        color: source, normals: material.normals?.frame(at: time),
                                        emissive: material.emissive?.frame(at: time), lighting: perSurface ? material.lighting : layer.lit,
                                        roughness: material.roughness, metalness: material.metalness,
                                        emission: (material.emissionTrack?.at(time).x ?? material.emission).clamped(to: 0...64),
-                                       reflection: quality.reflections ? reflection : 0,
+                                       reflection: quality.reflections && hasBackdrop ? reflection : 0,
                                        castsShadow: layer.castsShadow,
                                        posedVertices: try layer.puppet?.isStatic == false
                                             ? layer.puppet?.vertices(in: rig(index)) : nil,
@@ -695,15 +749,16 @@ private struct Graph {
                                        imageLighting: material.imageLighting && view == nil && !layer.perspective,
                                        tileColor: mesh.imagePlaneSize == nil && material.texture.repeatsAtEdges,
                                        tileNormals: mesh.imagePlaneSize == nil && material.normals?.repeatsAtEdges == true,
+                                       surfaceTexture: surfaceRenderer?.texture(for: source),
                                        normalFormat: mesh.imagePlaneSize == nil ? material.normals?.texFormat : nil,
                                        program: material.meshProgram, reflected: quality.reflections && layer.reflected,
                                        modulation: SIMD4(Float(tint.x), Float(tint.y), Float(tint.z), Float(alpha))))
                 continue
             }
             if let particles = layer.particles {
-                try surfaceRenderer?.synchronize()
-                let batch = spritePass?.batch(output, over: canvas, normalMap: material.normals?.frame(at: time),
-                                              refraction: material.distortion, budget: particleBudget)
+                let batch = pendingSprites ?? spritePass?.batch(output, over: canvas,
+                    normalMap: material.normals?.frame(at: time), refraction: material.distortion, budget: particleBudget)
+                batch?.immutableSource = particles.sequence?.page ?? (material.texture.isAnimated ? nil : material.texture.first)
                 let units = view == nil ? scale : 1
                 if try particles.draw(source, time: time, transform: state.transform,
                                       blend: layer.blend, canvas: &canvas, pointer: cursor, spectrum: spectrum,
@@ -712,8 +767,12 @@ private struct Graph {
                                       world: view.map { WorldParticleProjection(clip: $0.clip, size: size,
                                           z: state.z, zScale: state.zScale) },
                                       moteDepth: SIMD2(state.z / units, state.zScale / units),
-                                      moteSink: batch?.appendMote) {
-                    if let batch, let spritePass, !batch.instances.isEmpty {
+                                      moteSink: batch?.appendMote, sheet: batch.flatMap { page in
+                                          particles.sequence.map { .init(sequence: $0, batch: page, tint: tint, opacity: alpha) }
+                                      }) {
+                    if mergeSprites {
+                        pendingSprites = batch
+                    } else if let batch, let spritePass, !batch.instances.isEmpty {
                         try reserve(output)
                         canvas = try spritePass.draw(batch, over: canvas, normalMap: material.normals?.frame(at: time),
                                                      refraction: material.distortion)
@@ -737,7 +796,8 @@ private struct Graph {
                 throw SceneDrawingError.budget("layer coverage")
             }
             let clip = output.intersection(bounds.integral)
-            let rendered: CIImage
+            let initialBudget = sampling.available
+            var rendered: CIImage
             if material.texture.nearestSampling && material.programs.isEmpty &&
                 (layer.effects.isEmpty || (layer.effects.count == 1 &&
                     layer.effects[0].scrollExtent(material.texture.first.extent, time: time) != nil)) {
@@ -749,9 +809,18 @@ private struct Graph {
                 let storage = layer.effects.isEmpty && material.programs.isEmpty ? material.texture.pageSize : nil
                 rendered = sampling.place(source, by: transform, croppedTo: clip, pageSize: storage)
             }
+            // Retain the expensive, immutable mip reduction only. The normal
+            // sampler still accounts for its budget even on cache hits.
+            if sampling.available < initialBudget, let renderer = surfaceRenderer,
+               !linearMeshes, !bloom.hdr, layer.effects.isEmpty, material.programs.isEmpty,
+               !layer.isText, !material.texture.isAnimated, source === material.texture.first {
+                rendered = try artworkCache.place(rendered, index: index, transform: transform,
+                                                   source: source, renderer: renderer)
+            }
             canvas = try compose(rendered, layer: layer, over: canvas)
             drawn = true
         }
+        try flushSprites()
         try flushModels()
         guard drawn else { throw SceneDrawingError.empty }
         return quality.postProcessing ? bloom.apply(canvas, time: time, linearSource: linearMeshes).cropped(to: output) : canvas
@@ -794,6 +863,7 @@ private struct Layer {
     let particles: SpriteSystem?
     var mesh: SceneMesh?
     let puppet: ScenePuppet?
+    let imagePuppet: Bool
     let fitMesh: Bool
     let perspective: Bool
     let light: SceneLight?
@@ -880,7 +950,8 @@ private struct Layer {
         self.perspective = try bindings.scalar(object, "perspective", perspective ? 1 : 0) != 0
         path = try ScenePath(object, bindings: bindings)
         follower = try ScenePathFollower(object, bindings: bindings)
-        light = try object["light"] == nil ? nil : SceneLight(object, bindings: bindings)
+        light = try object["light"] == nil ? nil : SceneLight(object, bindings: bindings,
+                                                              planar: exported && !self.perspective)
         let layerID = try Int(exactly: number(object["id"], field: "id", default: -1))
         let authoredEffects = try object.objects("effects", limit: 64).compactMap {
             try LayerEffect($0, bindings: bindings, resources: resources, layerID: layerID)
@@ -897,6 +968,7 @@ private struct Layer {
             descriptor = try resources.json(path)
         } else { descriptor = [:] }
         let direct = object["model"] as? String
+        imagePuppet = descriptor["puppet"] is String
         if let path = descriptor["puppet"] as? String ?? direct, path.lowercased().hasSuffix(".mdl") {
             let data = try resources.archive.data(at: path)
             guard data.count <= puppetBudget else { throw SceneDrawingError.budget("puppet data") }
@@ -958,7 +1030,8 @@ private struct Layer {
             let area = CGRect(x: 0, y: 0, width: 1024, height: 1024)
             material = Material(texture: Texture(CIImage(color: .clear).cropped(to: area)))
         } else if isText {
-            material = try Material.text(object, bindings: bindings, resources: resources)
+            material = try Material.text(object, bindings: bindings, resources: resources,
+                                         hidden: visible.isConstant && visible.at(0).x == 0)
         } else if object["group"] != nil || object["empty"] != nil || object["sound"] != nil || light != nil ||
                     path != nil || (object["id"] != nil && object["name"] != nil && object["shape"] == nil) {
             guard effects.isEmpty else { throw SceneDrawingError.unsupported("group effects") }

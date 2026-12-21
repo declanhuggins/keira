@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: MIT
+
+import CoreImage
+import SceneInput
+import XCTest
+@testable import SceneDrawing
+
+final class SpriteSequenceTests: XCTestCase {
+    private let pixel = CGRect(x: 0, y: 0, width: 1, height: 1)
+
+    private func frames(duration: Double = 1, orientation: CGImagePropertyOrientation = .up) -> [Texture.Frame] {
+        let right = pixel.offsetBy(dx: 1, dy: 0)
+        let page = CIImage(color: .white).cropped(to: right)
+            .composited(over: CIImage(color: .black).cropped(to: pixel.union(right)))
+        return [.init(end: duration / 4, source: page, bounds: pixel, orientation: .up, displaySize: pixel.size),
+                .init(end: duration, source: page, bounds: right, orientation: orientation, displaySize: pixel.size)]
+    }
+
+    func testLifetimeAndTimedSequencesKeepFrameDelaysAndLoop() throws {
+        let bindings = try Bindings([:])
+        let life = try XCTUnwrap(SpriteSequence(frames(), spec: [:], bindings: bindings))
+        XCTAssertEqual(life.tile(progress: 0.24, seed: 0).x, 0)
+        XCTAssertEqual(life.tile(progress: 0.25, seed: 0).x, 0.5)
+        let timed = try XCTUnwrap(SpriteSequence(frames(duration: 4), spec: ["sequencemultiplier": 2],
+                                                  bindings: bindings))
+        XCTAssertEqual(timed.tile(progress: 0.12, seed: 1).x, 0)
+        XCTAssertEqual(timed.tile(progress: 0.125, seed: 1).x, 0.5)
+        XCTAssertEqual(timed.tile(progress: 0.5, seed: 1).x, 0)
+        XCTAssertNil(try SpriteSequence(frames(orientation: .down), spec: [:], bindings: bindings))
+    }
+
+    func testRandomFrameIsStableForOneParticleAcrossSeeks() throws {
+        let sequence = try XCTUnwrap(SpriteSequence(frames(), spec: ["animationmode": "randomframe"],
+                                                     bindings: Bindings([:])))
+        let seeds = UInt64(0)..<64
+        let early = seeds.map { sequence.tile(progress: 0, seed: $0).x }
+        XCTAssertEqual(Set(early), [0, 0.5])
+        XCTAssertEqual(early, seeds.map { sequence.tile(progress: 0.8, seed: $0).x })
+    }
+
+    func testConsecutiveSpriteLayersRespectImageAndBlendOrder() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let context = CIContext()
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        for (name, color) in [("red", CIColor.red), ("blue", .blue), ("green", .green)] {
+            let image = CIImage(color: color).cropped(to: CGRect(x: 0, y: 0, width: 8, height: 8))
+            try context.writePNGRepresentation(of: image, to: folder.appending(path: name + ".png"),
+                                               format: .RGBA8, colorSpace: space)
+            let system: Object = [
+                "material": name + ".png", "maxcount": 12,
+                "emitter": [["name": "boxrandom", "instantaneous": 12, "rate": 0]],
+                "initializer": [["name": "lifetimerandom", "min": 2], ["name": "sizerandom", "min": 12]]
+            ]
+            try JSONSerialization.data(withJSONObject: system).write(to: folder.appending(path: name + ".json"))
+        }
+        let layers: [Object] = [
+            ["particle": "red.json", "origin": "16 16 0"],
+            ["particle": "blue.json", "origin": "16 16 0", "blending": "additive"],
+            ["image": "green.png", "origin": "16 16 0", "size": "4 4"],
+            ["particle": "blue.json", "origin": "48 16 0"],
+            ["particle": "red.json", "origin": "48 16 0"]
+        ]
+        let raw: Object = ["general": ["orthogonalprojection": ["width": 64, "height": 32]], "objects": layers]
+        let url = folder.appending(path: "scene.json")
+        try JSONSerialization.data(withJSONObject: raw).write(to: url)
+        let scene = try SceneComposition(archive: SceneArchive(manifestURL: url), instancedParticles: true)
+        for time in [0.1, 0.3] {
+            let frame = try scene.frame(at: time, size: CGSize(width: 64, height: 32), pointer: nil)
+            for (x, expected) in [(12, [255, 0, 255, 255]), (16, [0, 255, 0, 255]), (48, [255, 0, 0, 255])] {
+                var rgba = [UInt8](repeating: 0, count: 4)
+                context.render(frame, toBitmap: &rgba, rowBytes: 4, bounds: pixel.offsetBy(dx: CGFloat(x), dy: 16),
+                               format: .RGBA8, colorSpace: space)
+                XCTAssertEqual(rgba.map(Int.init), expected)
+            }
+        }
+    }
+
+    func testMaskTilesShareDrawAndUploadWithoutNeighborBleed() throws {
+        let frames = frames()
+        let sequence = try XCTUnwrap(SpriteSequence(frames, spec: [:], bindings: Bindings([:]), coverage: true))
+        let pass = try SpritePass()
+        let view = CGRect(x: 0, y: 0, width: 8, height: 1)
+        let canvas = CIImage(color: CIColor(red: 0, green: 0, blue: 1)).cropped(to: view)
+        let context = CIContext()
+        var bytes = 0
+        for cycle in 0..<2 {
+            let batch = pass.batch(view, over: canvas, normalMap: nil, refraction: 0, budget: ParticleFrameBudget())
+            batch.immutableSource = sequence.page
+            let sheet = SpriteSequence.Draw(sequence: sequence, batch: batch, tint: .white, opacity: 1)
+            for i in 0..<2 {
+                let transform = CGAffineTransform(translationX: CGFloat(4 * i), y: 0).scaledBy(x: 4, y: 1)
+                try sheet.append(frames[0].image, transform, .white, 1, .normal, progress: Double(i) / 2, seed: 0)
+            }
+            XCTAssertEqual(batch.runs.count, 1)
+            let image = try pass.draw(batch, over: canvas, normalMap: nil, refraction: 0)
+            var pixels = [UInt8](repeating: 0, count: 32)
+            context.render(image, toBitmap: &pixels, rowBytes: 32, bounds: view, format: .RGBA8,
+                           colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+            for i in 0..<8 {
+                XCTAssertEqual(Array(pixels[(i * 4)..<(i * 4 + 4)]),
+                               i < 4 ? [0, 0, 255, 255] : [255, 255, 255, 255])
+            }
+            if cycle == 0 { bytes = pass.cachedBytes }
+            XCTAssertGreaterThan(bytes, 0)
+            XCTAssertEqual(bytes, pass.cachedBytes)
+        }
+    }
+}

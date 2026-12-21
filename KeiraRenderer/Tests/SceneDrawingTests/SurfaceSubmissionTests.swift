@@ -69,6 +69,9 @@ final class SurfaceSubmissionTests: XCTestCase {
         let image = try blur.apply(to: stripes, time: 0, canvas: black)
         XCTAssertEqual(sample(image, x: 8)[0], 255)
         XCTAssertLessThan(sample(image, x: 24)[0], 180)
+        let smaller = try blur.apply(to: stripes, time: 0, canvas: black, canvasScale: 0.25)
+        XCTAssertEqual(sample(smaller, x: 8)[0], 255)
+        XCTAssertGreaterThan(sample(smaller, x: 24)[0], sample(image, x: 24)[0])
         XCTAssertGreaterThan(sample(image, x: 25)[0], 0)
     }
 

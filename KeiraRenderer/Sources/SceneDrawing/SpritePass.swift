@@ -35,10 +35,12 @@ final class SpriteBatch {
         let axes: SIMD4<Float>
         let placement: SIMD4<Float>
         let color: SIMD4<Float>
+        let tile: SIMD4<Float>
     }
     struct Run {
         let source: CIImage
         let additive: Bool
+        let immutable: Bool
         let start: Int
     }
 
@@ -46,10 +48,14 @@ final class SpriteBatch {
     private(set) var runs = [Run]()
     static let window = 4096
     private let budget: ParticleFrameBudget
+    private var sourcePixels = 0.0
     let bounds: CGRect
     fileprivate var flush: ((SpriteBatch) throws -> MTLTexture)?
     fileprivate var intermediate: MTLTexture?
     fileprivate var firstTexture: CIImage?
+    /// Only decoded, unmodified artwork can survive across frames. A
+    /// CIImage may also refer to live video or an intermediate render pass.
+    var immutableSource: CIImage?
 
     init(_ bounds: CGRect, budget: ParticleFrameBudget = ParticleFrameBudget()) {
         self.bounds = bounds
@@ -65,6 +71,12 @@ final class SpriteBatch {
     /// soft-mask limits in the two lanes freed by sharing viewport scale.
     func appendMote(_ image: CIImage, _ matrix: CGAffineTransform, _ tint: Vector,
                     _ opacity: Double, _ blend: Blend, _ edges: SIMD2<Float>) throws {
+        try appendTile(image, matrix, tint, opacity, blend, page: image, tile: SIMD4(0,0,1,1), edges: edges)
+    }
+
+    func appendTile(_ image: CIImage, _ matrix: CGAffineTransform, _ tint: Vector,
+                    _ opacity: Double, _ blend: Blend, page: CIImage, tile: SIMD4<Float>,
+                    edges: SIMD2<Float> = .zero) throws {
         let add: Bool
         switch blend {
         case .normal: add = false
@@ -77,17 +89,22 @@ final class SpriteBatch {
         else { throw SceneDrawingError.budget("particle geometry") }
         // Flush only when a new visible sprite is ready to be appended.
         // The caller can always finish the last nonempty window normally.
-        if instances.count == Self.window {
+        var startsRun = runs.last?.source !== page || runs.last?.additive != add
+        let area = startsRun || instances.count == Self.window ? page.extent.integral.width * page.extent.integral.height : 0
+        if instances.count == Self.window || (startsRun && !runs.isEmpty &&
+            sourcePixels + area + bounds.integral.width * bounds.integral.height > 50_331_648) {
             guard let flush else { throw SceneDrawingError.budget("particle window") }
             intermediate = try autoreleasepool { try flush(self) }
             instances.removeAll(keepingCapacity: true)
             runs.removeAll(keepingCapacity: true)
+            sourcePixels = 0
+            startsRun = true
         }
-        if firstTexture == nil { firstTexture = image }
-        let startsRun = runs.last?.source !== image || runs.last?.additive != add
+        if firstTexture == nil { firstTexture = page }
         try budget.draw(area: overlap.integral.width * overlap.integral.height, startsRun: startsRun)
         if startsRun {
-            runs.append(Run(source: image, additive: add, start: instances.count))
+            sourcePixels += area
+            runs.append(Run(source: page, additive: add, immutable: page === immutableSource, start: instances.count))
         }
         let size = image.extent.size
         let axes = SIMD4(Float(matrix.a * size.width), Float(matrix.b * size.width),
@@ -96,24 +113,26 @@ final class SpriteBatch {
         let maxOpacity = edges.y > 0 ? 32.0 : 1.0
         let color = SIMD4(Float(tint.x.clamped(to: 0...32)), Float(tint.y.clamped(to: 0...32)),
                           Float(tint.z.clamped(to: 0...32)), Float(opacity.clamped(to: 0...maxOpacity)))
-        instances.append(Instance(axes: axes, placement: pos, color: color))
+        instances.append(Instance(axes: axes, placement: pos, color: color, tile: tile))
     }
 }
 
 final class SpritePass {
     private let device: MTLDevice
-    private let queue: MTLCommandQueue
+    private let stream: SceneCommands
     private let normal: MTLRenderPipelineState
     private let additive: MTLRenderPipelineState
     private let context: CIContext
     private let space = CGColorSpace(name: CGColorSpace.extendedSRGB)!
+    private var uploads = [ObjectIdentifier: (CIImage, MTLTexture)]()
+    private(set) var cachedBytes = 0
+    private var uploadGeneration = 0
 
-    init() throws {
-        guard let gpu = MTLCreateSystemDefaultDevice(), let commands = gpu.makeCommandQueue() else {
-            throw SceneDrawingError.unsupported("instanced particles without Metal")
-        }
+    init(stream: SceneCommands? = nil) throws {
+        let stream = try stream ?? SceneCommands()
+        self.stream = stream
+        let commands = stream.queue, gpu = commands.device
         device = gpu
-        queue = commands
         context = CIContext(mtlCommandQueue: commands, options: [.workingColorSpace: space, .cacheIntermediates: false])
         let library = try gpu.makeLibrary(source: Self.shader, options: nil)
         let description = MTLRenderPipelineDescriptor()
@@ -157,14 +176,22 @@ final class SpritePass {
 
     private func drawPage(_ batch: SpriteBatch, over background: CIImage, normalMap: CIImage?,
                           refraction: Double) throws -> MTLTexture {
+        if uploadGeneration != stream.generation {
+            uploads.removeAll()
+            cachedBytes = 0
+            uploadGeneration = stream.generation
+        }
         let bytes = batch.instances.count * MemoryLayout<SpriteBatch.Instance>.stride
         guard let buffer = device.makeBuffer(bytes: batch.instances, length: bytes, options: .storageModeShared),
-              let commands = queue.makeCommandBuffer() else { throw SceneDrawingError.budget("sprite buffers") }
+              let commands = stream.commandBuffer() else { throw SceneDrawingError.budget("sprite buffers") }
         var sampled = [ObjectIdentifier: MTLTexture]()
+        var staged = [(CIImage, MTLTexture)]()
+        var stagedBytes = 0
         // Later pages load and blend into the same private attachment.
         // Account for it even when no new background upload is needed.
         var pixels = batch.intermediate.map { $0.width * $0.height } ?? 0
-        func upload(_ image: CIImage, copy: Bool = false) throws -> MTLTexture {
+        var reused = pixels
+        func upload(_ image: CIImage, copy: Bool = false, immutable: Bool = false) throws -> MTLTexture {
             let key = ObjectIdentifier(image)
             if !copy, let hit = sampled[key] { return hit }
             let rect = image.extent.integral
@@ -172,17 +199,29 @@ final class SpritePass {
                   rect.width * rect.height <= 33_554_432 else { throw SceneDrawingError.budget("particle texture") }
             pixels += Int(rect.width * rect.height)
             guard pixels <= 50_331_648 else { throw SceneDrawingError.budget("sprite surface memory") }
+            if immutable, let (_, texture) = uploads[key] {
+                reused += texture.width * texture.height
+                sampled[key] = texture
+                return texture
+            }
             let spec = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float,
                 width: Int(rect.width), height: Int(rect.height), mipmapped: false)
             spec.usage = [.shaderRead, .shaderWrite, .renderTarget]
             spec.storageMode = .private
-            guard let tex = device.makeTexture(descriptor: spec) else { throw SceneDrawingError.budget("sprite attachment") }
+            guard let tex = immutable ? device.makeTexture(descriptor: spec) : stream.temporary(spec) else {
+                throw SceneDrawingError.budget("sprite attachment")
+            }
             context.render(image, to: tex, commandBuffer: commands, bounds: rect, colorSpace: space)
+            if immutable, uploads.count + staged.count < 32,
+               tex.allocatedSize <= 32 * 1024 * 1024 - cachedBytes - stagedBytes {
+                staged.append((image, tex))
+                stagedBytes += tex.allocatedSize
+            }
             if !copy { sampled[key] = tex }
             return tex
         }
         let output = try batch.intermediate ?? upload(background, copy: true)
-        let textures = try batch.runs.map { try upload($0.source) }
+        let textures = try batch.runs.map { try upload($0.source, immutable: $0.immutable) }
         let backdrop = try refraction != 0 ? upload(background) : textures[0]
         let normals = try normalMap.map { try upload($0) } ?? textures[0]
         let descriptor = MTLRenderPassDescriptor()
@@ -206,32 +245,34 @@ final class SpritePass {
             encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: end - run.start)
         }
         encoder.endEncoding()
-        commands.commit()
-        commands.waitUntilCompleted()
-        guard commands.status == .completed else {
-            throw SceneDrawingError.invalid("particle output")
-        }
+        try stream.submit(commands, pixels: pixels - reused)
+        for pair in staged { uploads[ObjectIdentifier(pair.0)] = pair }
+        cachedBytes += stagedBytes
         return output
     }
 
     private static let shader = """
     #include <metal_stdlib>
     using namespace metal;
-    struct Sprite { float4 axes, pos, color; };
-    struct Vertex { float4 pos [[position]]; float2 uv; float4 color; float2 edges [[flat]]; };
+    struct Sprite { float4 axes, pos, color, tile; };
+    struct Vertex { float4 pos [[position]]; float2 uv; float4 color; float2 edges [[flat]]; float4 tile [[flat]]; };
     vertex Vertex placeSprite(uint v [[vertex_id]], uint i [[instance_id]], device const Sprite *data [[buffer(0)]],
                               constant float2 &scale [[buffer(1)]]) {
         Sprite s = data[i];
         float2 local = float2(v & 1, v >> 1);
         float2 pixel = s.pos.xy + local.x * s.axes.xy + local.y * s.axes.zw;
         float2 ndc = pixel * scale - 1;
-        return {float4(ndc.x,-ndc.y,0,1),local,s.color,s.pos.zw};
+        return {float4(ndc.x,-ndc.y,0,1),mix(s.tile.xy,s.tile.zw,local),s.color,s.pos.zw,s.tile};
     }
     fragment float4 shadeSprite(Vertex v [[stage_in]], texture2d<float> color [[texture(0)]],
                                 texture2d<float> scene [[texture(1)]], texture2d<float> normals [[texture(2)]],
                                 constant float &strength [[buffer(0)]]) {
         constexpr sampler s(address::clamp_to_edge, filter::linear);
-        float4 tex = color.sample(s,v.uv);
+        float2 inset = 0.5 / float2(color.get_width(),color.get_height());
+        float4 tex = color.sample(s,clamp(v.uv,v.tile.xy + inset,v.tile.zw - inset));
+        // R8 particle sheets encode coverage in their single channel.
+        // The grayscale RGB already equals premultiplied white.
+        if (v.edges.x < 0) tex.a = tex.r;
         if (v.edges.y > 0) {
             float mask = v.edges.x < v.edges.y ? smoothstep(v.edges.x, v.edges.y, tex.r) : step(v.edges.y, tex.r);
             // The texture gates both the palette and opacity. Premultiply

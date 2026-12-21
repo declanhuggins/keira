@@ -935,6 +935,19 @@ extension SceneDrawingTests {
         XCTAssertNil(label("two\nlines", "center"))
     }
 
+    func testHiddenEditorNoteDefersRasterAndStillChecksVisibilityEdits() throws {
+        let note: Object = [
+            "text": String(repeating: "W", count: 256), "pointsize": 128,
+            "visible": ["user": "show", "value": false]
+        ]
+        let scene = try composition([base, note])
+        let original = try scene.frame(at: 0, size: size, pointer: nil)
+        XCTAssertThrowsError(try scene.update(properties: ["show": "1"]))
+        XCTAssertEqual(pixel(original, 50, 40), pixel(try scene.frame(at: 1, size: size, pointer: nil), 50, 40))
+        XCTAssertThrowsError(try composition([base, ["text": String(repeating: "a", count: 4097),
+                                                     "visible": false]]))
+    }
+
     func testPointSizeChangesGlyphBoundsAndClearingTextRemovesGlyphs() throws {
         let scene = try composition([base, ["text": ["user": "label", "value": "M"],
                                             "pointsize": ["user": "pt", "value": 12], "size": "60 50"]])

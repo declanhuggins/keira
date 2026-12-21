@@ -152,15 +152,35 @@ final class WorkshopEffectTests: XCTestCase {
                                              bindings: Bindings(["mix": "0.5"]), resources: resources))
         XCTAssertTrue(grade.isStatic)
         XCTAssertFalse(grade.usesSpectrum)
-        let input = CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: 1, height: 1))
+        let input = CIImage(color: CIColor(red: 0.2, green: 0.4, blue: 0.6))
+            .cropped(to: CGRect(x: 0, y: 0, width: 1, height: 1))
         let result = try grade.apply(to: input, time: 0, canvas: input)
         var pixel = [UInt8](repeating: 0, count: 4)
         let context = CIContext(options: [.cacheIntermediates: false, .workingColorSpace: NSNull()])
         context.render(result, toBitmap: &pixel, rowBytes: 4, bounds: input.extent, format: .RGBA8, colorSpace: nil)
         XCTAssertEqual(pixel[0], 64, accuracy: 1)
-        XCTAssertEqual(Array(pixel.dropFirst()), [0,0,255])
+        XCTAssertEqual(Array(pixel.dropFirst()), [102,153,255])
         let invalid: Object = ["constantshadervalues": values, "textures": ["_rt_framebuffer"]]
         XCTAssertThrowsError(try WorkshopColorGrade(passes: [invalid], bindings: Bindings([:]), resources: resources))
+    }
+
+    func testColorGradePreservesBlackAndScalesContrastBeforeFading() throws {
+        let resources = try fixture([:])
+        let context = CIContext(options: [.workingColorSpace: NSNull()])
+        func red(_ level: CGFloat, brightness: Double, contrast: Double) throws -> UInt8 {
+            let values: Object = ["Brightness": brightness, "Contrast": contrast, "Channel influence": "1 1 1"]
+            let pass: Object = ["constantshadervalues": values]
+            let grade = try WorkshopColorGrade(passes: [pass], bindings: Bindings([:]), resources: resources)
+            let input = CIImage(color: CIColor(red: level, green: level, blue: level))
+                .cropped(to: CGRect(x: 0, y: 0, width: 1, height: 1))
+            var bytes = [UInt8](repeating: 0, count: 4)
+            context.render(try grade.apply(to: input, time: 0), toBitmap: &bytes, rowBytes: 4,
+                           bounds: input.extent, format: .RGBA8, colorSpace: nil)
+            return bytes[0]
+        }
+        XCTAssertEqual(try red(0, brightness: 0.5, contrast: 0), 0)
+        XCTAssertEqual(try red(0.25, brightness: 0.5, contrast: 0.5), 48, accuracy: 1)
+        XCTAssertEqual(try red(0.8, brightness: -1, contrast: 0.5), 0)
     }
 
     func testBlurCompositeRoutingRequiresAlternatingPrivateTargets() throws {
@@ -259,6 +279,25 @@ final class WorkshopEffectTests: XCTestCase {
         XCTAssertGreaterThan(try red(0.5), try red(0.95))
     }
 
+    func testSunOffsetAndFalloffUseTheLayerHeight() throws {
+        let values: Object = ["Position offset": "1 0.5", "Color": "1 1 1", "Opacity": 1,
+                              "Scale": 0.04, "Sun Scale": 32, "pointerspeed": 0]
+        let spec: Object = ["file": path, "passes": [["constantshadervalues": values, "combos": ["LENS": 0]]]]
+        let layer = try XCTUnwrap(LayerEffect(spec, bindings: Bindings([:]), resources: single("lens_flare_sun")))
+        let input = CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: 128, height: 64))
+        let image = try layer.apply(to: input, time: 0, canvas: input)
+        let context = CIContext(options: [.workingColorSpace: NSNull()])
+        func red(_ x: CGFloat, _ y: CGFloat) -> UInt8 {
+            var bytes = [UInt8](repeating: 0, count: 4)
+            context.render(image, toBitmap: &bytes, rowBytes: 4, bounds: CGRect(x: x, y: y, width: 1, height: 1),
+                           format: .RGBA8, colorSpace: nil)
+            return bytes[0]
+        }
+        XCTAssertGreaterThan(red(32, 48), 160)
+        XCTAssertEqual(red(64, 32), 0)
+        XCTAssertEqual(red(96, 40), 0)
+    }
+
     func testDepthOfFieldCollapsesOnlyKnownPassLayoutAndSoftensEdges() throws {
         let names = ["downsample", "coc", "bokeh_blur", "gaussian_x", "gaussian_y"]
         let edges: [[(Int, String)]] = [[(0, "in")], [(0, "in")], [(0, "small"), (1, "depth")],
@@ -336,6 +375,25 @@ extension WorkshopEffectTests {
         XCTAssertNotEqual(try render(1, quality: 0), baseline)
     }
 
+    func testPerspectiveCropsToTopOriginDestinationQuad() throws {
+        let settings: Object = ["point0": "0 0", "point1": "0.5 0", "point2": "0.5 0.5", "point3": "0 0.5"]
+        let pass: Object = ["constantshadervalues": settings]
+        let description: Object = ["file": "effects/perspective/effect.json", "passes": [pass]]
+        let layer = try XCTUnwrap(LayerEffect(description, bindings: Bindings([:]), resources: fixture([:])))
+        let image = try layer.apply(to: splitImage, time: 0, canvas: splitImage)
+        let context = CIContext(options: [.workingColorSpace: NSNull()])
+        func sample(_ x: CGFloat, _ y: CGFloat) -> [UInt8] {
+            let region = CGRect(x: x, y: y, width: 1, height: 1)
+            var bytes = [UInt8](repeating: 0, count: 4)
+            context.render(image, toBitmap: &bytes, rowBytes: 4, bounds: region, format: .RGBA8, colorSpace: nil)
+            return bytes
+        }
+        XCTAssertEqual(sample(8, 48)[3], 255)
+        XCTAssertGreaterThan(sample(24, 48)[1], 150)
+        XCTAssertEqual(sample(8, 16)[3], 0)
+        XCTAssertEqual(sample(48, 48)[3], 0)
+    }
+
     func testShineHighlightsHonorThresholdMaskTintAndTransparency() throws {
         let resources = try fixture([:], images: ["black.png": CIImage(color: .black).cropped(to: filterBox)])
         func render(_ threshold: Double, masked: Bool = false, input: CIImage? = nil) throws -> [UInt8] {
@@ -352,10 +410,29 @@ extension WorkshopEffectTests {
         let on = try render(0.75)
         let left = (32 * 64 + 16) * 4, right = (32 * 64 + 48) * 4
         XCTAssertGreaterThan(Int(on[left+1]), Int(off[left+1]) + 100)
+        XCTAssertLessThan(Int(on[left+1]), Int(off[left+1]) + 150)
         XCTAssertEqual(on[left], off[left])
         XCTAssertEqual(on[right+1], off[right+1])
         let empty = CIImage(color: .clear).cropped(to: filterBox)
         XCTAssertEqual(try render(0, input: empty), pixels(empty))
+    }
+
+    func testShineUsesStockNoiseUnlessThePassSuppliesItsOwn() throws {
+        let resources = try fixture([:], images: [
+            "materials/util/noise.png": CIImage(color: .black).cropped(to: filterBox),
+            "custom.png": CIImage(color: .white).cropped(to: filterBox)
+        ])
+        func render(_ amount: Double, custom: Bool = false) throws -> [UInt8] {
+            let values: Object = ["raythreshold": 0.75, "noiseamount": amount, "raylength": 0, "color": "0 1 0"]
+            var pass: Object = ["constantshadervalues": values]
+            if custom { pass["textures"] = [NSNull(), NSNull(), "custom.png"] }
+            let spec: Object = ["file": "effects/shine/effect.json", "passes": [pass]]
+            let layer = try XCTUnwrap(LayerEffect(spec, bindings: Bindings([:]), resources: resources))
+            return try pixels(layer.apply(to: splitImage, time: 0, canvas: splitImage))
+        }
+        let unmodulated = try render(0)
+        XCTAssertLessThan(try render(1)[1], unmodulated[1])
+        XCTAssertEqual(try render(1, custom: true), unmodulated)
     }
 
     func testFilterRoutingPreservesLayerSourceAndRejectsForeignTargets() throws {
@@ -551,6 +628,9 @@ extension WorkshopEffectTests {
         XCTAssertFalse(try rendered(effect, 0, .white) == a)
         XCTAssertThrowsError(try layer("_rt_imageLayerComposite_23_a_b"))
         XCTAssertThrowsError(try layer("_rt_imageLayerComposite_-1_b"))
+        values["Opacity"] = 0
+        XCTAssertEqual(try rendered(layer(name), 0, .white), pixels(splitImage))
+        values["Opacity"] = 0.7
         values["point3"] = "1 1"
         XCTAssertThrowsError(try rendered(layer(name), 0, .white))
     }

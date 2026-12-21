@@ -107,8 +107,10 @@ struct WorkshopLens {
                     blue: tint.z.clamped(to: 0...1), alpha: alpha)
         }
         let travel = v[4].x.clamped(to: -4...4)
-        let dx = (v[2].x * 0.25 + (pointer.x - 0.5) * travel).clamped(to: -2...2) * box.width
-        let dy = (v[2].y * 0.25 + (0.5 - pointer.y) * travel).clamped(to: -2...2) * box.height
+        // The offset translates the optical field, so a positive X moves
+        // the light left. Both axes are measured in half-heights.
+        let dx = (-v[2].x * 0.5 * box.height / box.width + (pointer.x - 0.5) * travel).clamped(to: -2...2) * box.width
+        let dy = (v[2].y * 0.5 + (0.5 - pointer.y) * travel).clamped(to: -2...2) * box.height
         let x = box.midX + dx, y = box.midY + dy
         let radius = (min(box.width, box.height) * abs(v[9].x) * abs(v[3].x) / 32).clamped(to: 1...256)
         var foreground = CIImage(color: .clear).cropped(to: box)
@@ -120,7 +122,15 @@ struct WorkshopLens {
                 "inputMaxStriationRadius": min(radius * 8, 1024), "inputStriationStrength": 0.15,
                 "inputStriationContrast": 1.5, "inputTime": (time * v[5].x).truncatingRemainder(dividingBy: 1)
             ])?.outputImage else { throw SceneDrawingError.unsupported("sun rays") }
-            foreground = rays.transformed(by: turn).cropped(to: box)
+            // The generator emits striations well beyond the configured
+            // radius. Fade their coverage to zero before the screen blend.
+            guard let falloff = CIFilter(name: "CIRadialGradient", parameters: [
+                "inputCenter": CIVector(x: x, y: y), "inputRadius0": radius,
+                "inputRadius1": min(radius * 8, 1024), "inputColor0": CIColor.white, "inputColor1": CIColor.black
+            ])?.outputImage else { throw SceneDrawingError.unsupported("sun falloff") }
+            foreground = rays.transformed(by: turn).applyingFilter("CIBlendWithMask", parameters: [
+                kCIInputMaskImageKey: falloff, kCIInputBackgroundImageKey: foreground
+            ]).cropped(to: box)
         }
         if v[11].x != 0 {
             let phase = time * v[6].x

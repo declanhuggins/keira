@@ -27,13 +27,14 @@ final class SceneResources {
     private var interpreter: FragmentPass?
     private var imageMotion: ImageMotionPass?
     var fragmentCombinations: FragmentCombinations?
+    let commandQueue: MTLCommandQueue?
     private(set) var surface: SurfaceRenderer?
     private let useSavedMaterials: Bool
     private(set) var disabledMaterialScripts = 0
 
     func surfaceRenderer() throws -> SurfaceRenderer {
         if let surface { return surface }
-        let value = try SurfaceRenderer()
+        let value = try SurfaceRenderer(queue: commandQueue)
         surface = value
         return value
     }
@@ -66,7 +67,8 @@ final class SceneResources {
         return renderer
     }
 
-    init(_ archive: SceneArchive, useSavedMaterials: Bool = false) {
+    init(_ archive: SceneArchive, useSavedMaterials: Bool = false, commandQueue: MTLCommandQueue? = nil) {
+        self.commandQueue = commandQueue
         self.archive = archive
         self.useSavedMaterials = useSavedMaterials
         textureDivisor = archive.suggestedTextureDivisor(for: Self.textureBudget)
@@ -429,7 +431,7 @@ struct Texture {
     private(set) var repeatsAtEdges = false
     private(set) var nearestSampling = false
     private(set) var pageSize: CGSize?
-    private struct Frame {
+    struct Frame {
         let end: Double
         let source: CIImage
         let bounds: CGRect
@@ -446,7 +448,7 @@ struct Texture {
             return Texture.atLogicalSize(crop, displaySize)
         }
     }
-    private var frames: [Frame] = []
+    private(set) var frames: [Frame] = []
     private var video: SceneVideo?
 
     var isAnimated: Bool { frames.count > 1 || video != nil }
@@ -607,7 +609,7 @@ struct Material {
     }
 
     /// Rasterize once per change, using local fonts only. The layer transform is applied later.
-    static func text(_ object: Object, bindings: Bindings, resources: SceneResources) throws -> Material {
+    static func text(_ object: Object, bindings: Bindings, resources: SceneResources, hidden: Bool = false) throws -> Material {
         let content = try bindings.textTrack(object["text"])
         let pointSize = try bindings.scalar(object, "pointsize", 32)
         guard pointSize >= 1, pointSize <= 512 else { throw SceneDrawingError.invalid("point size") }
@@ -619,7 +621,16 @@ struct Material {
             object["limitwidth"] as? Bool != true && object["blockalign"] as? Bool != true &&
             object["opaquebackground"] as? Bool != true
         let caption = try SceneCaption(content, font: font.face, labelAlignment: freeLabel ? horizontal : nil,
-                                       fontData: font.data)
+                                       fontData: font.data, deferred: hidden)
+        if hidden {
+            // Large editor notes do not need a backing bitmap. A layer
+            // reference still samples the real caption through image(),
+            // which performs the same raster checks as a visible label.
+            let empty = CIImage(color: .clear).cropped(to: CGRect(x: 0, y: 0, width: 1, height: 1))
+            var result = Material(texture: Texture(empty))
+            result.caption = caption
+            return result
+        }
         var result = Material(texture: Texture(try caption.image()))
         if !content.isConstant { result.caption = caption }
         return result
@@ -637,12 +648,17 @@ final class SceneCaption {
 
     private let fontData: Data?
 
-    init(_ content: SceneTextTrack, font: CTFont, labelAlignment: String? = nil, fontData: Data? = nil) throws {
+    init(_ content: SceneTextTrack, font: CTFont, labelAlignment: String? = nil, fontData: Data? = nil,
+         deferred: Bool = false) throws {
         self.fontData = fontData
         self.labelAlignment = labelAlignment
         self.content = content
         self.font = font
-        last = (content.initial, try render(content.initial))
+        if deferred {
+            _ = try Self.lines(content.initial)
+        } else {
+            last = (content.initial, try render(content.initial))
+        }
     }
 
     func image() throws -> CIImage {
@@ -653,10 +669,15 @@ final class SceneCaption {
         return image
     }
 
-    private func render(_ value: String) throws -> CIImage {
+    private static func lines(_ value: String) throws -> [String] {
         guard value.utf8.count <= 4096 else { throw SceneDrawingError.budget("text length") }
         let lines = (value.isEmpty ? " " : value).components(separatedBy: .newlines)
         guard lines.count <= 64 else { throw SceneDrawingError.budget("text line count") }
+        return lines
+    }
+
+    private func render(_ value: String) throws -> CIImage {
+        let lines = try Self.lines(value)
         let runs = lines.map {
             CTLineCreateWithAttributedString(NSAttributedString(string: $0, attributes: [
                 .init(kCTFontAttributeName as String): font,

@@ -35,7 +35,11 @@ struct LayerEffect {
     private var fluid: FluidEffect?
     private var relativeRadius = false
     private var blurScale: Track?
-    var usesSurfaceQueue: Bool { surface != nil }
+    var requiresCompletion: Bool {
+        // Other Core Image filters only build lazy graphs. Foreign fragment
+        // queues, fluid simulation and history reads consume the pixels now.
+        !programs.isEmpty || trail != nil || fluid != nil
+    }
     var generatesAudioBars: Bool { audioBars != nil }
     var independentOfCanvas: Bool { programs.isEmpty && filter?.independentOfCanvas != false }
     var referenceID: Int? { surface?.referenceID ?? filter?.referenceID }
@@ -296,7 +300,8 @@ struct LayerEffect {
 
     func apply(to input: CIImage, time: Double, canvas: CIImage, spectrum: [Float] = [],
                pointer: CGPoint = CGPoint(x: 0.5, y: 0.5), parallaxPointer: CGPoint? = nil,
-               previousLayers: [Int: CIImage] = [:], target: CGRect? = nil, pointScroll: Bool = false) throws -> CIImage {
+               previousLayers: [Int: CIImage] = [:], target: CGRect? = nil, pointScroll: Bool = false,
+               artwork: CIImage? = nil, filtered: Bool = false, canvasScale: Double = 1) throws -> CIImage {
         guard visible.at(time).x != 0 else { return input }
         if let filter {
             return try filter.apply(to: input, time: time, pointer: pointer, spectrum: spectrum, canvas: canvas,
@@ -311,7 +316,7 @@ struct LayerEffect {
         if let surface {
             return try surface.apply(to: input, time: time, spectrum: spectrum, pointer: pointer,
                                      parallaxPointer: parallaxPointer, previousLayers: previousLayers, following: following,
-                                     target: target, pointScroll: pointScroll)
+                                     target: target, pointScroll: pointScroll, artwork: artwork, filtered: filtered)
         }
         let bounds = input.extent
         let value = amount.at(time).x
@@ -380,7 +385,10 @@ struct LayerEffect {
                 kCIInputScaleKey: value.clamped(to: -128...128)
             ])
         case .blur:
-            result = input.clampedToExtent().applyingGaussianBlur(sigma: (value * width).clamped(to: 0...64))
+            // Multi-pass composition filters specify the radius on the
+            // authored canvas. A reduced framebuffer covers the same area.
+            let factor = blurScale == nil ? 1 : canvasScale
+            result = input.clampedToExtent().applyingGaussianBlur(sigma: (value * width * factor).clamped(to: 0...64))
         case .bloom:
             result = input.clampedToExtent().applyingFilter("CIBloom", parameters: [
                 kCIInputRadiusKey: width, kCIInputIntensityKey: value.clamped(to: 0...4)

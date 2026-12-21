@@ -186,9 +186,11 @@ extension WorkshopFilter {
         } else { field = f.fit(field) }
         let low = CIImage(color: f.color("colorlow", .zero))
         let high = CIImage(color: f.color("colorhigh"))
-        let colored = f.mix(high, over: low, mask: field)
+        // The shared image selects the noise tint. It must never replace
+        // the backdrop outside the projected noise or at zero opacity.
+        let tint = reference.map { f.mix(high, over: low, mask: f.fit($0)) } ?? high
+        let colored = f.mix(tint, over: low, mask: field)
         let body = flags["WRITEALPHA"] == 1 ? f.mix(colored, over: CIImage(color: .clear), mask: field) : colored
-        let background = reference.map { f.fit($0).composited(over: input) } ?? input
-        return body.tint(.white, alpha: f.factor("opacity")).composited(over: background)
+        return body.tint(.white, alpha: f.factor("opacity")).composited(over: input)
     }
 }

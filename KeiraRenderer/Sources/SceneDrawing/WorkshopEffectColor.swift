@@ -58,9 +58,13 @@ struct WorkshopColorGrade {
         if power != 1 {
             image = image.applyingFilter("CIGammaAdjust", parameters: ["inputPower": 1 + (power - 1) * alpha])
         }
-        let gain = 1 + contrast.at(time).x.clamped(to: -1...3)
+        // Scale the graded signal, including the contrast pivot. An additive
+        // bias would turn the dark background of a pulsing video gray.
+        let exposure = 1 + brightness.at(time).x.clamped(to: -1...1)
+        let slope = 1 + contrast.at(time).x.clamped(to: -1...3)
+        let gain = exposure * slope
         let color = 1 + saturation.at(time).x.clamped(to: -1...3)
-        let offset = brightness.at(time).x.clamped(to: -1...1) + 0.5 * (1 - gain)
+        let offset = 0.5 * exposure * (1 - slope)
         let luma = Vector(0.2126, 0.7152, 0.0722, 0)
         var matrix = [String: CIVector]()
         var bias = Vector.zero

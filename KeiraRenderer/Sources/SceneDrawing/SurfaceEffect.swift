@@ -130,13 +130,18 @@ struct SurfaceEffect {
             parameters["frequency" + key] = parameters["ui_editor_particle_element_frequency_" + key]
         }
         referenceID = layerID
-        if kind == .foliagesway, textures[2] == nil, parameters["speeduv"] != nil || parameters["speed"] == nil {
-            // Older packages reference the stock noise field implicitly.
-            // Missing shared assets leave the spatial phase terms intact.
+        let usesStockPhase = kind == .foliagesway && (parameters["speeduv"] != nil || parameters["speed"] == nil)
+        if textures[2] == nil, usesStockPhase || kind == .shine {
+            // The scene can omit the built-in noise field. A supplied map
+            // still takes precedence and missing shared assets stay optional.
             do { textures[2] = try resources.image("util/noise") }
             catch SceneInputError.missing { }
         }
-        let reversed = rippleNormalFirst || [.pulse, .xray, .blend, .clouds, .depthparallax, .vhs, .sampledGrain, .sampledTint].contains(kind)
+        if kind == .filmgrain && textures[1] == nil {
+            do { textures[1] = try resources.image("util/noise") }
+            catch SceneInputError.missing { }
+        }
+        let reversed = rippleNormalFirst || [.filmgrain, .pulse, .xray, .blend, .clouds, .depthparallax, .vhs, .sampledGrain, .sampledTint].contains(kind)
         mask = textures[reversed ? 2 : 1]
         map = textures[reversed ? 1 : 2]
         directionMask = textures[3]
@@ -229,7 +234,8 @@ struct SurfaceEffect {
             inputs = try [track("speed", 1), track("strength", 2), track("scale", 10), track("power", 0.5),
                           track("noisefx", 1), flag("BLENDMODE", 12), flag("GREYSCALE", 1)]
         case .filmgrain:
-            inputs = try [track("speed", 1), track("strength", 0.05), track("scale", 1)]
+            inputs = try [track("speed", 1), track("strength", 0.05), track("scale", 1),
+                          track("exponent", 0.5), flag("GREYSCALE", 1)]
         case .xray, .blend:
             guard map != nil || referenceID != nil else { throw SceneDrawingError.invalid("overlay input") }
             inputs = try [track("size", 0.2), track("multiply", 1), track("alpha", 1),
@@ -294,7 +300,7 @@ struct SurfaceEffect {
 
     func apply(to input: CIImage, time: Double, spectrum: [Float], pointer: CGPoint, parallaxPointer: CGPoint? = nil,
                previousLayers: [Int: CIImage], following: [SurfaceEffect] = [], target: CGRect? = nil,
-               pointScroll: Bool = false) throws -> CIImage {
+               pointScroll: Bool = false, artwork: CIImage? = nil, filtered: Bool = false) throws -> CIImage {
         guard following.count < 8, following.isEmpty || (startsChain && following.allSatisfy(\.canFuse)) else {
             throw SceneDrawingError.invalid("surface chain")
         }
@@ -312,7 +318,8 @@ struct SurfaceEffect {
                              images: &images, values: &values)
         }
         if pointScroll && operation == .scroll { values[3].z = 1 }
-        return try renderer.apply(images, uniforms: values, target: target, immutableMaps: immutableMaps)
+        return try renderer.apply(images, uniforms: values, target: target, immutableMaps: immutableMaps,
+                                  artwork: artwork, filtered: filtered)
     }
 
     private func encode(time: Double, spectrum: [Float], pointer: CGPoint, previousLayers: [Int: CIImage],
@@ -341,6 +348,9 @@ struct SurfaceEffect {
         }
         if operation == .foliagesway {
             SurfaceMotion.sway(into: &uniforms)
+        }
+        if operation == .perspective {
+            SurfaceMotion.project(inputs.map { $0.at(time) }, into: &uniforms)
         }
         if let shaftRadius, let shaftExponent {
             uniforms[11].y = Float(shaftRadius.at(time).x.clamped(to: 0...1))
@@ -388,67 +398,48 @@ struct SurfaceEffect {
 
 final class SurfaceRenderer {
     private let device: MTLDevice
-    private let queue: MTLCommandQueue
-    private let context: CIContext
+    let stream: SceneCommands
+    private var uploadGeneration = 0
+    let context: CIContext
     private let pipeline: MTLComputePipelineState
     private let chain: MTLComputePipelineState
+    private let motion: MTLComputePipelineState
     private let shine: MTLComputePipelineState
-    private let space = CGColorSpace(name: CGColorSpace.extendedSRGB)!
-    // Only the unmodified, static layer image may enter this one-entry
-    // cache. Its identity includes the decoded texture and survives edits.
-    private var staticSource: (image: CIImage, texture: MTLTexture)?
+    let space = CGColorSpace(name: CGColorSpace.extendedSRGB)!
+    private struct SourceKey: Hashable {
+        let owner: ObjectIdentifier
+        let width, height: Int
+        let direct, filtered: Bool
+    }
+    private var sourcesByImage: [SourceKey: (CIImage, MTLTexture)] = [:]
+    private(set) var cachedSourceBytes = 0
 
     private struct MapKey: Hashable {
         let image: ObjectIdentifier
         let limit: Int
+        let scalar: Bool
     }
     // Retain the owner to prevent an identifier from being reused for an
     // unrelated image. No canvas, video, atlas or layer outputs enter here.
     private var uploads: [MapKey: (CIImage, MTLTexture)] = [:]
     private(set) var cachedMapBytes = 0
-    private var batching = false
-    private var pending: [MTLCommandBuffer] = []
-    private var pendingPixels = 0
     private var lastOutput: (image: CIImage, texture: MTLTexture)?
 
-    /// Consecutive surface kernels use one serial queue. The next kernel can
-    /// read a texture on that queue before the CPU observes its completion.
-    /// Drain before another renderer reads the graph or the frame escapes.
-    func renderFrame(_ body: () throws -> CIImage) throws -> CIImage {
-        batching = true
-        defer { batching = false }
-        do {
-            let image = try body()
-            try synchronize()
-            return image
-        } catch {
-            try? synchronize()
-            throw error
-        }
+    func texture(for image: CIImage) -> MTLTexture? {
+        guard lastOutput?.image === image else { return nil }
+        return lastOutput?.texture
     }
 
-    func synchronize() throws {
-        lastOutput = nil
-        guard let last = pending.last else { return }
-        defer {
-            pending.removeAll(keepingCapacity: true)
-            pendingPixels = 0
-        }
-        last.waitUntilCompleted()
-        guard pending.allSatisfy({ $0.status == .completed }) else {
-            staticSource = nil
-            uploads.removeAll()
-            cachedMapBytes = 0
-            throw SceneDrawingError.invalid("surface output")
-        }
+    func renderFrame(consumingQueue: MTLCommandQueue? = nil, _ body: () throws -> CIImage) throws -> CIImage {
+        defer { lastOutput = nil }
+        return try stream.frame(consumingQueue: consumingQueue, body)
     }
 
-    init() throws {
-        guard let card = MTLCreateSystemDefaultDevice(), let commands = card.makeCommandQueue() else {
-            throw SceneDrawingError.unsupported("surface effects without Metal")
-        }
+    init(queue: MTLCommandQueue? = nil) throws {
+        let stream = try SceneCommands(queue: queue)
+        self.stream = stream
+        let commands = stream.queue, card = commands.device
         device = card
-        queue = commands
         context = CIContext(mtlCommandQueue: commands, options: [.workingColorSpace: space, .cacheIntermediates: false])
         let library = try card.makeLibrary(source: Self.source, options: nil)
         guard let function = library.makeFunction(name: "surface") else { throw SceneDrawingError.invalid("surface program") }
@@ -457,6 +448,10 @@ final class SurfaceRenderer {
             throw SceneDrawingError.invalid("surface chain program")
         }
         chain = try card.makeComputePipelineState(function: fused)
+        guard let warp = library.makeFunction(name: "surfaceMotion") else {
+            throw SceneDrawingError.invalid("surface motion program")
+        }
+        motion = try card.makeComputePipelineState(function: warp)
         guard let rays = library.makeFunction(name: "shinePass") else { throw SceneDrawingError.invalid("shine program") }
         shine = try card.makeComputePipelineState(function: rays)
     }
@@ -464,11 +459,21 @@ final class SurfaceRenderer {
     /// Close a lazy graph of at most 32 effects. Half floats preserve
     /// highlights and premultiplied transparency for the following page.
     func flatten(_ image: CIImage, bounds: CGRect) throws -> CIImage {
-        guard let frame = context.createCGImage(image, from: bounds.integral, format: .RGBAh,
-                                                colorSpace: space, deferred: false) else {
+        let rect = bounds.integral
+        guard rect.origin == .zero, (1...16_384).contains(rect.width), (1...16_384).contains(rect.height),
+              rect.width * rect.height <= 33_554_432 else { throw SceneDrawingError.budget("effect checkpoint") }
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .rgba16Float, width: Int(rect.width), height: Int(rect.height), mipmapped: false)
+        descriptor.storageMode = .private
+        descriptor.usage = [.shaderRead, .shaderWrite, .renderTarget]
+        guard let texture = stream.temporary(descriptor), let commands = stream.commandBuffer(),
+              let result = CIImage(mtlTexture: texture, options: [.colorSpace: space]) else {
             throw SceneDrawingError.invalid("effect checkpoint")
         }
-        return CIImage(cgImage: frame, options: [.colorSpace: space]).cropped(to: bounds)
+        context.render(image, to: texture, commandBuffer: commands, bounds: rect, colorSpace: space)
+        try stream.submit(commands, pixels: texture.width * texture.height)
+        lastOutput = (result, texture)
+        return result.cropped(to: bounds)
     }
 
     /// At most two 512² RGBA8 images per temporal effect. Rasterize now so
@@ -504,28 +509,48 @@ final class SurfaceRenderer {
     }
 
     func apply(_ images: [CIImage?], uniforms: [SIMD4<Float>], target: CGRect? = nil,
-               immutableMaps: UInt32 = 0) throws -> CIImage {
-        guard let image = images[0], let commands = queue.makeCommandBuffer() else {
+               immutableMaps: UInt32 = 0, artwork: CIImage? = nil, filtered: Bool = false) throws -> CIImage {
+        if uploadGeneration != stream.generation {
+            sourcesByImage.removeAll()
+            cachedSourceBytes = 0
+            uploads.removeAll()
+            cachedMapBytes = 0
+            uploadGeneration = stream.generation
+        }
+        guard let image = images.first ?? nil, let commands = stream.commandBuffer() else {
             throw SceneDrawingError.invalid("surface input")
         }
         var length = UInt32(uniforms.count / 12)
         guard (1...8).contains(length), uniforms.count == Int(length) * 12,
               images.count == 1 + 3 * Int(length) else { throw SceneDrawingError.invalid("surface inputs") }
-        var pixels = 0
-        func buffer(_ rect: CGRect, format: MTLPixelFormat = .rgba16Float) throws -> MTLTexture {
+        var pixels = 0, allocated = 0
+        func buffer(_ rect: CGRect, format: MTLPixelFormat = .rgba16Float, transient: Bool = false) throws -> MTLTexture {
             guard (1...16_384).contains(rect.width), (1...16_384).contains(rect.height),
                   rect.width * rect.height <= 16_777_216 else { throw SceneDrawingError.budget("surface dimensions") }
             pixels += Int(rect.width * rect.height)
+            allocated += Int(rect.width * rect.height)
             guard pixels <= 50_331_648 else { throw SceneDrawingError.budget("effect textures") }
             let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: Int(rect.width),
                                                                      height: Int(rect.height), mipmapped: false)
             descriptor.storageMode = .private
             descriptor.usage = [.shaderRead, .shaderWrite, .renderTarget]
-            guard let result = device.makeTexture(descriptor: descriptor) else { throw SceneDrawingError.budget("surface") }
+            guard let result = transient ? stream.temporary(descriptor) : device.makeTexture(descriptor: descriptor) else {
+                throw SceneDrawingError.budget("surface")
+            }
             return result
         }
         let destination = target ?? image.extent.integral
-        let output = try buffer(destination)
+        let warpsOnly = stride(from: 0, to: uniforms.count, by: 12).allSatisfy { offset in
+            let op = uniforms[offset].x
+            switch op {
+            case Float(SurfaceEffect.Kind.shake.rawValue): return images[offset / 4 + 3] == nil
+            case Float(SurfaceEffect.Kind.waterwaves.rawValue), Float(SurfaceEffect.Kind.foliagesway.rawValue),
+                 Float(SurfaceEffect.Kind.waterripple.rawValue), Float(SurfaceEffect.Kind.iris.rawValue),
+                 Float(SurfaceEffect.Kind.twirl.rawValue), Float(SurfaceEffect.Kind.depthparallax.rawValue): return true
+            default: return false
+            }
+        }
+        let output = try buffer(destination, transient: true)
         var staged: [MapKey: (CIImage, MTLTexture)] = [:]
         var stagedBytes = 0
         let maps: [MTLTexture?] = try images.dropFirst().enumerated().map { slot, original in
@@ -538,13 +563,23 @@ final class SurfaceRenderer {
             if factor < 1 { item = item.transformed(by: .init(scaleX: factor, y: factor)) }
             let size = item.extent.integral
             let cacheable = immutableMaps & (1 << slot) != 0
-            let key = MapKey(image: ObjectIdentifier(original), limit: factor < 1 ? Int(limit) : 0)
+            // Ordinary masks only supply red-channel coverage. Shake and
+            // water flow carry an extra vector component (sometimes alpha).
+            let operation = uniforms[(slot / 3) * 12].x
+            let scalar = slot % 3 == 0 && operation != Float(SurfaceEffect.Kind.shake.rawValue)
+                && operation != Float(SurfaceEffect.Kind.waterflow.rawValue)
+            let key = MapKey(image: ObjectIdentifier(original), limit: factor < 1 ? Int(limit) : 0, scalar: scalar)
             if cacheable, let cached = uploads[key] ?? staged[key] {
                 pixels += cached.1.width * cached.1.height
                 guard pixels <= 50_331_648 else { throw SceneDrawingError.budget("effect textures") }
                 return cached.1
             }
-            let source = try buffer(size)
+            // Decoded 8-bit maps need no half-float expansion. Retain
+            // precision for filtered, wide-gamut and generated inputs.
+            let raw = factor >= 1 && cacheable && original.cgImage?.bitsPerComponent == 8 &&
+                original.cgImage?.colorSpace?.name == CGColorSpace.sRGB
+            let format: MTLPixelFormat = scalar ? (raw ? .r8Unorm : .r16Float) : (raw ? .rgba8Unorm : .rgba16Float)
+            let source = try buffer(size, format: format, transient: !cacheable)
             context.render(item, to: source, commandBuffer: commands, bounds: size, colorSpace: space)
             if cacheable, uploads.count + staged.count < 128,
                cachedMapBytes + stagedBytes + source.allocatedSize <= 64 * 1024 * 1024 {
@@ -555,22 +590,32 @@ final class SurfaceRenderer {
         }
         let source: MTLTexture
         let direct = target != nil && image.extent.width * image.extent.height <= CGFloat(50_331_648 - pixels)
+        let key = artwork.flatMap { owner -> SourceKey? in
+            guard target == nil || direct, image.extent.origin == .zero, image.extent == image.extent.integral,
+                  (1...16_384).contains(image.extent.width), (1...16_384).contains(image.extent.height) else { return nil }
+            return SourceKey(owner: ObjectIdentifier(owner), width: Int(image.extent.width),
+                             height: Int(image.extent.height), direct: direct, filtered: filtered)
+        }
         if target == nil, let previous = lastOutput, previous.image === image {
             // Adjacent kernels on our own queue can sample the exact half-float
             // output. A crop, tint or other CI operation breaks object identity.
             source = previous.texture
             pixels += source.width * source.height
             guard pixels <= 50_331_648 else { throw SceneDrawingError.budget("effect textures") }
-        } else if direct, let cached = staticSource, cached.image === image {
-            source = cached.texture
+        } else if let key, let cached = sourcesByImage[key] {
+            source = cached.1
             pixels += source.width * source.height
+            guard pixels <= 50_331_648 else { throw SceneDrawingError.budget("effect textures") }
         } else {
             // Never reject a previously fitting chain for optional detail.
             // If the auxiliary maps consume the budget, resize before upload.
             let resize = CGAffineTransform(scaleX: destination.width / image.extent.width,
                                            y: destination.height / image.extent.height)
             let input = target != nil && !direct ? image.transformed(by: resize).cropped(to: destination) : image
-            source = try buffer(input.extent.integral, format: direct ? .rgba8Unorm : .rgba16Float)
+            let raw = artwork === input && input.cgImage?.bitsPerComponent == 8 &&
+                input.cgImage?.colorSpace?.name == CGColorSpace.sRGB
+            source = try buffer(input.extent.integral, format: direct || raw ? .rgba8Unorm : .rgba16Float,
+                                transient: key == nil)
             context.render(input, to: source, commandBuffer: commands, bounds: input.extent.integral, colorSpace: space)
         }
         var sources = [source] + maps.map { $0 ?? source }
@@ -578,7 +623,8 @@ final class SurfaceRenderer {
             // Two half-size targets alternate between the highlight extraction,
             // ray integration and separable blur. Charge both to the usual limit.
             let half = CGRect(x: 0, y: 0, width: (output.width + 1) / 2, height: (output.height + 1) / 2)
-            let a = try buffer(half, format: .r16Float), b = try buffer(half, format: .r16Float)
+            let a = try buffer(half, format: .r16Float, transient: true)
+            let b = try buffer(half, format: .r16Float, transient: true)
             for (index, pair) in [(sources[0], a), (a, b), (b, a), (a, b)].enumerated() {
                 guard let pass = commands.makeComputeCommandEncoder() else { throw SceneDrawingError.invalid("shine pass") }
                 pass.setComputePipelineState(shine)
@@ -596,10 +642,10 @@ final class SurfaceRenderer {
             sources[3] = b
         }
         guard let encoder = commands.makeComputeCommandEncoder() else { throw SceneDrawingError.invalid("surface encoder") }
-        encoder.setComputePipelineState(length > 1 ? chain : pipeline)
+        encoder.setComputePipelineState(warpsOnly ? motion : (length > 1 ? chain : pipeline))
         uniforms.withUnsafeBytes { encoder.setBytes($0.baseAddress!, length: $0.count, index: 0) }
         for (i, source) in sources.enumerated() { encoder.setTexture(source, index: i) }
-        if length > 1 {
+        if length > 1 || warpsOnly {
             encoder.setBytes(&length, length: MemoryLayout<UInt32>.stride, index: 1)
             for slot in sources.count..<25 { encoder.setTexture(sources[0], index: slot) }
             encoder.setTexture(output, index: 25)
@@ -609,19 +655,18 @@ final class SurfaceRenderer {
         encoder.dispatchThreads(MTLSize(width: output.width, height: output.height, depth: 1),
                                 threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
         encoder.endEncoding()
-        // Cap queued work even for scenes with hundreds of tiny masks.
-        if pendingPixels + pixels > 16_777_216 || pending.count >= 8 { try synchronize() }
-        commands.commit()
-        pending.append(commands)
-        pendingPixels += pixels
+        try stream.submit(commands, pixels: allocated)
         for (key, value) in staged { uploads[key] = value }
         cachedMapBytes += stagedBytes
-        if !batching { try synchronize() }
         guard let result = CIImage(mtlTexture: output, options: [.colorSpace: space]) else {
             throw SceneDrawingError.invalid("surface output")
         }
-        if direct { staticSource = (image, source) }
-        if batching { lastOutput = (result, output) }
+        if let key, let artwork, sourcesByImage[key] == nil, sourcesByImage.count < 128,
+           cachedSourceBytes + source.allocatedSize <= 64 * 1024 * 1024 {
+            sourcesByImage[key] = (artwork, source)
+            cachedSourceBytes += source.allocatedSize
+        }
+        if stream.active { lastOutput = (result, output) }
         return result
     }
 
@@ -803,6 +848,25 @@ final class SurfaceRenderer {
         return all(isfinite(mapped)) ? mapped : uv;
     }
 
+    // Scale counts repeats of a fine grain field across the image, not
+    // the width of a square pixel block. Keep the field isotropic.
+    float3 filmSignal(float2 uv, float2 extent, constant float4 *u, texture2d<float> map) {
+        constexpr sampler repeatNoise(coord::normalized, address::repeat, filter::linear);
+        float2 density = float2(extent.x / extent.y, 1) * clamp(u[3].x, 0.001f, 1024.0f);
+        float frame = floor(u[0].y * u[1].x * 24);
+        float2 pos = uv * density + fract(float2(0.321f, 0.759f) * frame);
+        float3 signal;
+        if (int(u[0].w) & 2) {
+            signal = map.sample(repeatNoise, pos).rgb;
+        } else {
+            float2 cell = floor(pos * 256);
+            signal = float3(grain(cell), grain(cell + 137), grain(cell - 231));
+        }
+        if (u[5].x > 0.5f) signal = float3(dot(signal, float3(0.299f, 0.587f, 0.114f)));
+        float3 variation = 2 * saturate(signal) - 1;
+        return sign(variation) * pow(abs(variation), float3(clamp(u[4].x, 0.01f, 16.0f)));
+    }
+
     float4 pointColor(float2 uv, float2 extent, float4 base, constant float4 *u,
                       texture2d<float> mask, texture2d<float> map) {
         constexpr sampler edge(coord::normalized, address::clamp_to_edge, filter::linear);
@@ -817,8 +881,7 @@ final class SurfaceRenderer {
             float3 tinted = blendRGB(base.rgb / max(base.a,0.000001),u[3].xyz,int(u[4].x));
             return float4(mix(base.rgb,base.a*tinted,coverage),base.a);
         } else if (mode == 13) {
-            float noise = grain(floor(uv * extent / max(0.01,u[3].x)) + floor(t * 24)) - 0.5;
-            result.rgb += noise * strength * result.a;
+            result.rgb += filmSignal(uv, extent, u, map) * (strength * 0.1f * result.a);
         } else if (mode == 6) {
             float noise = (flags & 2) ? map.sample(tile,uv + u[0].y*u[11].x).r : 0;
             float wave = 0.5 + 0.5 * sin(t + u[4].x + noise * u[10].x);
@@ -834,6 +897,26 @@ final class SurfaceRenderer {
             weight *= saturate(strength);
         }
         return mix(base, result, saturate(weight));
+    }
+
+    // Pure displacement chains require a single source sample. Avoid
+    // reserving the color kernel's per-pixel stack of eight positions.
+    kernel void surfaceMotion(texture2d<float> source [[texture(0)]],
+                              array<texture2d<float>, 24> maps [[texture(1)]],
+                              texture2d<float, access::write> dest [[texture(25)]],
+                              constant float4 *values [[buffer(0)]], constant uint &length [[buffer(1)]],
+                              uint2 xy [[thread_position_in_grid]]) {
+        constexpr sampler edge(coord::normalized, address::clamp_to_edge, filter::linear);
+        float2 extent = float2(dest.get_width(), dest.get_height());
+        float2 start = (float2(xy) + 0.5f) / extent;
+        float2 uv = start;
+        for (int i=int(length)-1; i>=0; --i) {
+            uv = warpUV(uv, extent, values + 12*i, maps[3*i], maps[3*i+1], maps[3*i+2]);
+            if (length > 1) uv = clamp(uv, 0.5f/extent, 1-0.5f/extent);
+        }
+        float4 color = source.sample(edge,uv);
+        if (length == 1) color = all(isfinite(color)) ? clamp(color,0.0f,64.0f) : source.sample(edge,start);
+        dest.write(color,xy);
     }
 
     // Work backward through sampling coordinates, then forward through
@@ -889,7 +972,9 @@ final class SurfaceRenderer {
             if (flags & 1) intensity *= saturate(mask.sample(edge, uv).r);
             if (flags & 2) {
                 float2 coord = uv * u[9].x + u[0].y * u[1].x * float2(1, -1);
-                intensity *= mix(1.0f, noise.sample(tile, coord).r, saturate(u[8].x));
+                // Values above one suppress dim samples for isolated glints.
+                float amount = clamp(u[8].x, 0.0f, 2.0f);
+                intensity *= max(0.0f, mix(1.0f, noise.sample(tile, coord).r, amount));
             }
         } else if (stage == 1) {
             float angle = u[4].x + u[0].y * u[10].x;
@@ -897,9 +982,9 @@ final class SurfaceRenderer {
             for (int i = 0; i < 16; ++i) {
                 intensity += input.sample(edge, uv + path * (float(i) / 16)).r * (16 - i);
             }
-            // Normalize the 16 taper weights (136 total) and restore the
-            // highlight energy of the four source pixels in each sample.
-            intensity *= u[2].x * u[0].z * (4.0f / 136.0f);
+            // Sampling the half-resolution target already averages each
+            // footprint. Normalize the triangular weights exactly once.
+            intensity *= u[2].x * u[0].z / 136.0f;
         } else {
             float2 step = (stage == 2 ? float2(u[5].x,0) : float2(0,u[5].y)) / size;
             // Binomial filter using bilinear pairs on each side of the center.
@@ -945,7 +1030,7 @@ final class SurfaceRenderer {
         } else if (mode == 8) {
             float3 glow = direction.sample(edge, uv).r * u[6].rgb;
             float coverage = saturate(max(glow.r, max(glow.g, glow.b)));
-            result.rgb = base.rgb + glow * (1 - saturate(base.rgb));
+            result.rgb = base.rgb + glow;
             result.a = base.a + (1 - base.a) * coverage;
             weight = 1;
         } else if (mode == 9) {
@@ -966,8 +1051,7 @@ final class SurfaceRenderer {
         } else if (mode == 12) {
             result = tapeSample(source,map,uv,extent,u);
         } else if (mode == 13) {
-            float noise = grain(floor(uv * extent / max(0.01,u[3].x)) + floor(t * 24)) - 0.5;
-            result.rgb += noise * strength * result.a;
+            result.rgb += filmSignal(uv, extent, u, map) * (strength * 0.1f * result.a);
         } else if (mode == 28) {
             result.rgb = sampledTint(map, u, uv, aspect.x, base.rgb);
             weight = 1;
@@ -975,8 +1059,11 @@ final class SurfaceRenderer {
             result = sampledGrain(source, map, u, uv, extent.x / extent.y, base, weight);
             weight = 1;
         } else if (mode == 14) {
-            float2 top = mix(u[1].xy,u[2].xy,uv.x), bottom = mix(u[4].xy,u[3].xy,uv.x);
-            result = source.sample(edge,mix(top,bottom,uv.y));
+            // Corners define the destination quad in top-origin editor UVs.
+            float2 p = float2(uv.x,1-uv.y);
+            if (u[5].y > 0 && projectSurface(p,u) && all(p >= 0) && all(p <= 1))
+                result = source.sample(edge, float2(p.x,1-p.y));
+            else result = float4(0);
         } else if (mode == 15 || mode == 16) {
             float2 local = (uv - 0.5 - u[5].xy) / max(abs(u[6].xy),float2(0.001));
             float2 sampleAt = float2(dot(local,float2(v.x,-v.y)),dot(local,v.yx)) + 0.5;

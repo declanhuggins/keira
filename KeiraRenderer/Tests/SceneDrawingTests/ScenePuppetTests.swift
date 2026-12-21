@@ -395,6 +395,12 @@ final class ScenePuppetTests: XCTestCase {
         try write(["objects": [child, layer], "general": general], "scene.json")
         let scene = try SceneComposition(archive: SceneArchive(manifestURL: directory.appendingPathComponent("scene.json")))
         XCTAssertFalse(scene.isStatic)
+        XCTAssertFalse(scene.requiresLinearColor)
+        var lit = layer
+        lit["lighting"] = true
+        try write(["objects": [child, lit], "general": general], "scene.json")
+        let illuminated = try SceneComposition(archive: SceneArchive(manifestURL: directory.appendingPathComponent("scene.json")))
+        XCTAssertTrue(illuminated.requiresLinearColor)
         func red(_ time: Double, x: Int = 3, y: Int = 3, from variant: SceneComposition? = nil) throws -> UInt8 {
             let frame = try (variant ?? scene).frame(at: time, size: size, pointer: nil)
             var pixel = [UInt8](repeating: 0, count: 4)

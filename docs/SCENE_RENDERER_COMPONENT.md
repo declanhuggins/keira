@@ -68,13 +68,27 @@ System font aliases use the same 300 dpi point conversion as packaged fonts.
 Missing Consolas, Comic Sans MS, Cambria and Arial faces fall back to Menlo,
 Chalkboard SE, Georgia and Helvetica respectively.
 
-Desktop playback allows two outstanding Metal presents and skips a tick
-when both are busy. Surface filters submit in order on one command queue
-and wait before handing an image to another renderer or returning a frame.
-The renderer reuses immutable mask uploads up to 64 MiB and 128 entries.
-Animated inputs and framebuffer reads bypass this cache. Reduced-resolution
-2D puppets use the chosen scale for intermediate filters, and eligible mesh
-batches restrict their render targets to the visible bounds.
+Desktop playback and compatible BGRA IOSurfaces on Apple GPUs allow two
+outstanding presents and skip a tick when both are busy. Pause, synchronous
+updates, project replacement and exit drain outstanding work. The first
+frame, snapshots, adaptive timing and other IOSurfaces use synchronous
+presentation. Static scenes stop the clock until an input changes.
+
+Surface filters, meshes, particles and presentation share a serial Metal
+queue. A command buffer groups up to eight operations and is submitted
+early at four megapixels of new allocations. CPU reads and renderers on
+other queues wait for completion. A caller that passes the composition's
+queue as `consumingQueue` must submit all reads there before requesting
+another frame. Omit this argument to retain a frame independently.
+
+Decoded source and mask uploads each have a limit of 64 MiB and 128 entries.
+The renderer also retains up to 48 MiB of fixed, reduced background layers
+and reuses up to 64 MiB of private scratch on the ordered presentation path.
+The caches exclude animated source images, video and framebuffer reads.
+Reduced-resolution 2D puppets use the chosen scale for intermediate filters.
+Unlit image puppets retain the surrounding SDR blending space. Multi-pass
+composition blur scales with the viewport. Eligible mesh batches restrict
+their render targets to the visible bounds.
 
 The Swift renderer runs a restricted graph of operations for supported fragment
 programs. It never passes wallpaper text to a native compiler. Each fragment
@@ -198,7 +212,11 @@ bindings. These probes do not measure sustained playback or visual accuracy.
 Particle draws submit up to 4,096 instances at a time. The shared per-frame
 limits are 65,536 simulated births, 2,097,152 simulation operations, 256
 draw runs and 134,217,728 pixels of sprite coverage. Animated emission
-uses sampled timing. Effects can fuse up to eight compatible operations
+uses sampled timing. Upright single-page sprite sheets select cells per
+particle, using seeded random selection or a lifetime-relative sequence.
+Adjacent compatible sprite systems preserve draw order on one attachment.
+Refraction, canvas reads and mesh batches separate those draws.
+Effects can fuse up to eight compatible operations
 per GPU dispatch. A page holds up to 32 retained passes. For consecutive unconditional
 Metal passes the output of the first can be released when the second
 finishes. Both still count against the pixel budget. A dense scene can

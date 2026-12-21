@@ -39,6 +39,7 @@ struct ParticleChild {
     private let system: SpriteSystem
     var hasMovement: Bool { system.hasMovement }
     var usesSpectrum: Bool { system.usesSpectrum }
+    var canBatch: Bool { system.canBatch(system.material.blend) }
     private let placement: CGAffineTransform
     private let depth: Double
     private let depthScale: Double

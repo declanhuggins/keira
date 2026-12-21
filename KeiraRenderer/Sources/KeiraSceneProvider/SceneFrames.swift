@@ -3,6 +3,7 @@ import CoreImage
 import Foundation
 import ImageIO
 import KeiraFilters
+import Metal
 import SceneDrawing
 import SceneInput
 import UniformTypeIdentifiers
@@ -15,14 +16,14 @@ final class SceneFrames {
     private var filters: [CIFilter] = []
     private var tint: CIImage?
 
-    init(config: Launch) throws {
+    init(config: Launch, commandQueue: MTLCommandQueue? = nil) throws {
         self.config = config
         let archive = try SceneArchive(manifestURL: config.project, assetsURL: config.assets)
         composition = try SceneComposition(archive: archive, properties: config.properties,
                                            sceneScriptEnabled: config.scripts, postProcessing: config.postProcessing,
                                            shadows: config.shadows, reflections: config.reflections,
                                            volumetrics: config.volumetrics, useSavedScriptValues: true,
-                                           instancedParticles: true)
+                                           instancedParticles: true, commandQueue: commandQueue)
         if composition.disabledScriptCount > 0 {
             let count = composition.disabledScriptCount
             let message = "Using saved values for \(count) SceneScript binding\(count == 1 ? "" : "s").\n"
@@ -50,7 +51,7 @@ final class SceneFrames {
     func mute(_ muted: Bool) { config.muted = muted }
 
     func image(at seconds: Double, bounds: CGRect, scale: Double, pointer: CGPoint?,
-               spectrum: [Float]) throws -> CIImage {
+               spectrum: [Float], consumingQueue: MTLCommandQueue? = nil) throws -> CIImage {
         let canvas = composition.canvasSize
         let fit = min(bounds.width / canvas.width, bounds.height / canvas.height)
         let fitted = CGSize(width: max(1, (canvas.width * fit).rounded()),
@@ -60,7 +61,7 @@ final class SceneFrames {
         let extent = CGSize(width: max(1, (target.width * scale).rounded()),
                             height: max(1, (target.height * scale).rounded()))
         var image = try composition.frame(at: seconds, size: extent, pointer: pointer, spectrum: spectrum,
-                                          screenSize: bounds.size, stretch: stretch)
+                                          screenSize: bounds.size, stretch: stretch, consumingQueue: consumingQueue)
         let output = config.scaling == 1 ? target : bounds.size
         if output != extent {
             let sx = output.width / extent.width

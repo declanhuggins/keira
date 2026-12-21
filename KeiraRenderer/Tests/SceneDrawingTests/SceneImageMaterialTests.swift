@@ -76,6 +76,73 @@ final class SceneImageMaterialTests: XCTestCase {
         XCTAssertEqual(try pixel(load("clear.png"), at: 1), [0, 0, 0, 255])
     }
 
+    func testLitBackgroundDoesNotReflectTheEmptyCanvas() throws {
+        try requireMeshOutput()
+        func load(_ enabled: Bool) throws -> SceneComposition {
+            try scene("genericimage4", maps: ["red.png"], flags: ["LIGHTING": 1, "REFLECTION": 1],
+                      parameters: ["reflectivity": 1], reflections: enabled)
+        }
+        XCTAssertEqual(try pixel(load(true)), try pixel(load(false)))
+    }
+
+    func testEmissiveImageKeepsAuthoredMidtones() throws {
+        try requireMeshOutput()
+        let image = try scene("genericimage4", maps: ["side.png", NSNull(), "black.png"],
+                              flags: ["LIGHTING": 1], parameters: ["emissivebrightness": 1])
+        let frame = try image.frame(at: 0, size: size, pointer: nil)
+        var rgba = [UInt8](repeating: 0, count: 4)
+        context.render(frame, toBitmap: &rgba, rowBytes: 4, bounds: CGRect(x: 12, y: 12, width: 1, height: 1),
+                       format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+        XCTAssertEqual(Int(rgba[0]), 255, accuracy: 1)
+        XCTAssertEqual(Int(rgba[1]), 128, accuracy: 2)
+        XCTAssertEqual(Int(rgba[2]), 128, accuracy: 2)
+    }
+
+    func testLitImageBatchPreservesDisplaySpaceFade() throws {
+        try requireMeshOutput()
+        let pass: Object = ["shader": "genericimage4", "textures": ["white.png"], "combos": ["LIGHTING": 1]]
+        try JSONSerialization.data(withJSONObject: ["passes": [pass]])
+            .write(to: directory.appendingPathComponent("lit.json"))
+        let lit: Object = ["image": "lit.json", "size": "24 24"]
+        let black: Object = ["image": "black.png", "size": "24 24", "alpha": 0.5]
+        var layers = [lit]
+        // Exceed the mesh pass limit so a regular image must also be
+        // promoted to a plane. The last black overlay stays independent.
+        for _ in 0..<MeshPass.batchLimit { layers.append(contentsOf: [black, lit]) }
+        layers.append(black)
+        let general: Object = ["orthogonalprojection": ["width": 24, "height": 24], "ambientcolor": "1 1 1"]
+        let url = directory.appendingPathComponent("scene.json")
+        try JSONSerialization.data(withJSONObject: ["objects": layers, "general": general]).write(to: url)
+        let scene = try SceneComposition(archive: SceneArchive(manifestURL: url))
+        XCTAssertFalse(scene.requiresLinearColor)
+        let image = try scene.frame(at: 0, size: size, pointer: nil)
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.extendedSRGB))
+        let display = CIContext(options: [.workingColorSpace: space])
+        var rgba = [UInt8](repeating: 0, count: 4)
+        display.render(image, toBitmap: &rgba, rowBytes: 4, bounds: CGRect(x: 12, y: 12, width: 1, height: 1),
+                       format: .RGBA8, colorSpace: space)
+        XCTAssertEqual(Int(rgba[0]), 128, accuracy: 2)
+    }
+
+    func testExportedPlaneLightsRotateInPlaneAndUseAuthoredConeLimits() throws {
+        let quality = SceneQuality(postProcessing: true, shadows: true, reflections: true,
+                                   volumetrics: true, instancedParticles: true)
+        func sample(_ name: String, planar: Bool) throws -> MeshLight {
+            let source: Object = ["light": name, "innercone": 15, "outercone": 40]
+            let light = try SceneLight(source, bindings: Bindings([:]), planar: planar)
+            return light.sample(time: 0, position: .zero, angles: Vector(0, 0, -90, 0),
+                                color: .white, scale: 1, quality: quality)
+        }
+        let spot = try sample("lspot", planar: true)
+        XCTAssertEqual(spot.directionAndCone.y, 1, accuracy: 0.0001)
+        XCTAssertEqual(spot.directionAndCone.z, 0, accuracy: 0.0001)
+        XCTAssertEqual(spot.directionAndCone.w, cos(40 * Float.pi / 180), accuracy: 0.0001)
+        XCTAssertEqual(spot.effects.w, cos(15 * Float.pi / 180), accuracy: 0.0001)
+        XCTAssertEqual(try sample("ldirectional", planar: true).directionAndCone.y, 1, accuracy: 0.0001)
+        XCTAssertEqual(try sample("lspot", planar: false).directionAndCone.z, 1, accuracy: 0.0001)
+        XCTAssertEqual(try sample("spot", planar: true).directionAndCone.z, 1, accuracy: 0.0001)
+    }
+
     func testGenericImage2ReflectionMaskAndQualitySwitch() throws {
         try requireMeshOutput()
         func load(_ map: String, enabled: Bool = true) throws -> SceneComposition {

@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: MIT
+import CoreImage
+import Metal
+import XCTest
+@testable import SceneDrawing
+
+final class SceneCommandTests: XCTestCase {
+    private let box = CGRect(x: 0, y: 0, width: 32, height: 16)
+    private let context = CIContext(options: [.cacheIntermediates: false])
+
+    private func renderer() throws -> SurfaceRenderer {
+        guard MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("Metal required") }
+        return try SurfaceRenderer()
+    }
+
+    private func pixel(_ image: CIImage) -> [UInt8] {
+        var bytes = [UInt8](repeating: 0, count: 4)
+        context.render(image, toBitmap: &bytes, rowBytes: 4,
+                       bounds: CGRect(origin: image.extent.origin, size: CGSize(width: 1, height: 1)),
+                       format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+        return bytes
+    }
+
+    private func copy(_ input: CIImage, on renderer: SurfaceRenderer, owner: CIImage? = nil,
+                      mask: CIImage? = nil) throws -> CIImage {
+        var uniforms = [SIMD4<Float>](repeating: .zero, count: 12)
+        uniforms[0] = SIMD4(Float(SurfaceEffect.Kind.paint.rawValue), 0, 1, mask == nil ? 0 : 1)
+        uniforms[2].x = 1
+        uniforms[4].y = 1
+        return try renderer.apply([input, mask, nil, nil], uniforms: uniforms, immutableMaps: 1, artwork: owner)
+    }
+
+    func testStaticUploadsDistinguishOwnerSizeAndUncachedFrames() throws {
+        let renderer = try renderer()
+        let black = CIImage(color: .black).cropped(to: box)
+        let white = CIImage(color: .white).cropped(to: box)
+        _ = try copy(white, on: renderer, owner: white)
+        let one = renderer.cachedSourceBytes
+        XCTAssertGreaterThan(one, 0)
+        _ = try copy(black, on: renderer, owner: black)
+        let both = renderer.cachedSourceBytes
+        XCTAssertGreaterThan(both, one)
+        XCTAssertEqual(pixel(try copy(white, on: renderer, owner: white)), [255, 255, 255, 255])
+        XCTAssertEqual(pixel(try copy(black, on: renderer)), [0, 0, 0, 255])
+        XCTAssertEqual(renderer.cachedSourceBytes, both)
+        let smaller = white.transformed(by: .init(scaleX: 0.5, y: 0.5))
+        _ = try copy(smaller, on: renderer, owner: white)
+        XCTAssertGreaterThan(renderer.cachedSourceBytes, both)
+    }
+
+    func testCoverageUsesRedAndCheckpointPreservesOrdering() throws {
+        let renderer = try renderer()
+        let white = CIImage(color: .white).cropped(to: box)
+        let red = CIImage(color: .red).cropped(to: box)
+        let green = CIImage(color: .green).cropped(to: box)
+        let output = try renderer.renderFrame {
+            let first = try copy(white, on: renderer, mask: red)
+            let second = try copy(white, on: renderer, mask: green)
+            return try renderer.flatten(second.composited(over: first), bounds: box)
+        }
+        XCTAssertEqual(pixel(output), [255, 255, 255, 255])
+        XCTAssertEqual(pixel(try copy(white, on: renderer, mask: green))[3], 0)
+    }
+
+    func testOrderedReuseDoesNotOverwriteSavedFramesOrOtherPasses() throws {
+        let renderer = try renderer()
+        let stream = renderer.stream
+        let white = CIImage(color: .white).cropped(to: box)
+        let black = CIImage(color: .black).cropped(to: box)
+        let saved = try renderer.renderFrame { try copy(white, on: renderer) }
+        XCTAssertEqual(stream.scratchBytes, 0)
+        let ordered = try renderer.renderFrame(consumingQueue: stream.queue) {
+            let first = try copy(white, on: renderer)
+            _ = try copy(black, on: renderer)
+            return first
+        }
+        let bytes = stream.scratchBytes
+        XCTAssertGreaterThan(bytes, 0)
+        try stream.synchronize()
+        XCTAssertEqual(pixel(ordered), [255, 255, 255, 255])
+        _ = try renderer.renderFrame(consumingQueue: stream.queue) { try copy(black, on: renderer) }
+        XCTAssertEqual(stream.scratchBytes, bytes)
+        try stream.synchronize()
+        XCTAssertEqual(pixel(saved), [255, 255, 255, 255])
+    }
+
+    func testAbandonedEncodersCannotPublishUninitializedUploads() throws {
+        let renderer = try renderer()
+        let white = CIImage(color: .white).cropped(to: box)
+        XCTAssertThrowsError(try renderer.renderFrame {
+            _ = try copy(white, on: renderer, owner: white)
+            throw SceneDrawingError.invalid("rejected later pass")
+        })
+        XCTAssertFalse(renderer.stream.active)
+        XCTAssertEqual(pixel(try copy(white, on: renderer, owner: white)), [255, 255, 255, 255])
+    }
+
+    func testPlacedArtworkRetainsOriginAndRejectsChangedPlacement() throws {
+        let renderer = try renderer()
+        let cache = PlacedArtwork()
+        let shifted = box.offsetBy(dx: 7, dy: 9)
+        let white = CIImage(color: .white).cropped(to: shifted)
+        let black = CIImage(color: .black).cropped(to: shifted)
+        let first = try cache.place(white, index: 0, transform: .identity, source: white, renderer: renderer)
+        XCTAssertEqual(first.extent, shifted)
+        XCTAssertEqual(pixel(first), [255, 255, 255, 255])
+        XCTAssertGreaterThan(cache.bytes, 0)
+        let moved = try cache.place(black, index: 0, transform: .init(translationX: 1, y: 0),
+                                    source: white, renderer: renderer)
+        XCTAssertTrue(moved === black)
+    }
+
+    func testFilmGrainHonorsExponentAndCoverageInStandaloneAndFusedPasses() throws {
+        let renderer = try renderer()
+        let gray = CIImage(color: CIColor(red: 0.5, green: 0.5, blue: 0.5)).cropped(to: box)
+        let signal = CIImage(color: CIColor(red: 0.75, green: 0.75, blue: 0.75)).cropped(to: box)
+        let black = CIImage(color: .black).cropped(to: box)
+        func sample(_ power: Float, fused: Bool, masked: Bool = false) throws -> UInt8 {
+            var uniforms = [SIMD4<Float>](repeating: .zero, count: fused ? 24 : 12)
+            uniforms[0] = SIMD4(Float(SurfaceEffect.Kind.filmgrain.rawValue), 0, 1, masked ? 3 : 2)
+            uniforms[2].x = 1
+            uniforms[3].x = 10
+            uniforms[4].x = power
+            uniforms[5].x = 1
+            var inputs: [CIImage?] = [gray, masked ? black : nil, signal, nil]
+            if fused {
+                uniforms[12].x = Float(SurfaceEffect.Kind.iris.rawValue)
+                inputs.append(contentsOf: [nil, nil, nil])
+            }
+            return pixel(try renderer.apply(inputs, uniforms: uniforms))[0]
+        }
+        let original = pixel(gray)[0]
+        let bright = try sample(0.5, fused: false)
+        XCTAssertGreaterThan(bright, try sample(5, fused: false))
+        XCTAssertEqual(try sample(0.5, fused: true), bright)
+        XCTAssertEqual(try sample(0.5, fused: false, masked: true), original)
+    }
+}

@@ -25,6 +25,7 @@ struct ParticleAppearance {
 struct SpriteSystem {
     let material: Material
     let capacity: Int
+    let sequence: SpriteSequence?
     private let emitters: [SpriteEmitter]
     private let trail: SpriteTrail?
     private let rope: ParticleRope?
@@ -38,6 +39,10 @@ struct SpriteSystem {
     }
     var usesSpectrum: Bool {
         emitters.contains(where: \.usesSpectrum) || children.contains { $0.usesSpectrum }
+    }
+    func canBatch(_ blend: Blend) -> Bool {
+        if case .filter = blend, !blend.isAdditive { return false }
+        return children.allSatisfy(\.canBatch)
     }
 
     init(_ path: String, layer: Object, resources: SceneResources, bindings: Bindings) throws {
@@ -73,6 +78,12 @@ struct SpriteSystem {
             throw SceneDrawingError.invalid("particle material")
         }
         material = try resources.material(reference, bindings: bindings)
+        if ancestors.isEmpty, ["sprite", "spriterenderer", "renderersprite"].contains(style), !drawsHead,
+           (layer["effects"] as? [Object])?.isEmpty != false,
+           material.programs.isEmpty, material.distortion == 0, material.mote == nil {
+            sequence = try SpriteSequence(material.texture.frames, spec: spec, bindings: bindings,
+                                          coverage: material.texture.texFormat == 9)
+        } else { sequence = nil }
         if material.mote != nil, !ancestors.isEmpty || style != "sprite" || drawsHead {
             throw SceneDrawingError.unsupported("particle palette renderer")
         }
@@ -118,7 +129,7 @@ struct SpriteSystem {
               spectrum: [Float] = [], wind: CGSize = .zero, budget: ParticleFrameBudget = ParticleFrameBudget(),
               sink: ParticleSink? = nil, instance: UInt64 = 0, inherited: ParticleAppearance? = nil,
               world: WorldParticleProjection? = nil, moteDepth: SIMD2<Double> = SIMD2(0, 1),
-              moteSink: MoteSink? = nil) throws -> Bool {
+              moteSink: MoteSink? = nil, sheet: SpriteSequence.Draw? = nil) throws -> Bool {
         guard time.isFinite, (0...1e12).contains(time) else { throw SceneDrawingError.invalid("particle time") }
         let appearance = inherited ?? ParticleAppearance(size: sizeTrack.at(time).x, opacity: opacityTrack.at(time).x,
                                                          tint: SpriteEmitter.pickerRGB(colorTrack.at(time)))
@@ -143,7 +154,7 @@ struct SpriteSystem {
                                 blend: blend, canvas: &canvas, trail: trail, rope: rope, pointer: local,
                                 instance: instance, appearance: appearance, events: &events, spectrum: spectrum,
                                 wind: localWind, budget: budget, sink: sink, world: world,
-                                mote: material.mote, moteDepth: moteDepth, moteSink: moteSink) {
+                                mote: material.mote, moteDepth: moteDepth, moteSink: moteSink, sheet: sheet) {
                 drew = true
             }
         }
@@ -432,7 +443,7 @@ private struct SpriteEmitter {
               spectrum: [Float], wind: Vector,
               budget: ParticleFrameBudget, sink: ParticleSink?, world: WorldParticleProjection?,
               mote: MoteProgram? = nil, moteDepth: SIMD2<Double> = SIMD2(0, 1),
-              moteSink: MoteSink? = nil) throws -> Bool {
+              moteSink: MoteSink? = nil, sheet: SpriteSequence.Draw? = nil) throws -> Bool {
         guard clockScale > 0 else { return false }
         let elapsed = time * clockScale - delay
         guard elapsed.isFinite, elapsed <= 1e12 else { throw SceneDrawingError.invalid("particle clock") }
@@ -698,6 +709,8 @@ private struct SpriteEmitter {
                 guard let moteSink else { throw SceneDrawingError.unsupported("particle palette without Metal") }
                 let sample = mote.shade(red: tint.x, z: position.z, depth: moteDepth)
                 try moteSink(source, placement, sample.tint, alpha * 0.5, blend, sample.edges)
+            } else if let sheet {
+                try sheet.append(source, placement, tint, alpha, blend, progress: progress, seed: key)
             } else if let sink {
                 try sink(source, placement, tint, alpha, blend)
             } else {
