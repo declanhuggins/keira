@@ -712,11 +712,36 @@ extension SteamWorkshopDiscoveryStoreTests {
         while store.categoryCount == 0 && ContinuousClock.now < deadline {
             await Task.yield()
         }
-        XCTAssertEqual(store.shelfPages[.collections]?.map(\.id), ["401"])
+        XCTAssertEqual(store.shelfPages[.collections]?.map(\.id), ["401", "1"])
         XCTAssertTrue(store.showsInitialProgress)
         refresh.cancel()
         await refresh.value
         XCTAssertFalse(store.showsInitialProgress)
+    }
+
+    func testSetsMixOnlyInDefaultOrderAndKeepSearchScoped() async {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [RecommendationFixture.self, WorkshopFeedFixture.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        let feed = ChangingDiscoverFeed()
+        let store = SteamWorkshopDiscoveryStore(client: .init(session: session),
+                                                 fetchRecommendations: { try await feed.fetch() })
+        let key = String(repeating: "A", count: 32)
+        store.openCollections()
+        await store.refresh(apiKey: key, recommendations: true)
+        XCTAssertEqual(store.items.map(\.id), ["401", "1"])
+        await store.loadMore(apiKey: key)
+        // This ranking's second page repeats the same Steam result.
+        XCTAssertEqual(store.items.map(\.id), ["401", "1"])
+        XCTAssertNil(store.nextCursor)
+        store.selectOrder(.ranking(.topRated))
+        await store.refresh(apiKey: key, recommendations: true)
+        XCTAssertEqual(store.items.map(\.id), ["1"])
+        store.selectOrder(.recommended)
+        store.searchText = "Wallpaper"
+        await store.refresh(apiKey: key, recommendations: true)
+        XCTAssertEqual(store.items.map(\.id), ["1"])
     }
 
     func testLiveRecommendationsRefreshAndRetainLastGoodFeed() async throws {
@@ -733,7 +758,7 @@ extension SteamWorkshopDiscoveryStoreTests {
         XCTAssertEqual(store.schedule.last?.rawValue, "Season 1")
         XCTAssertEqual(store.featuredCreators.map(\.creatorID), ["101"])
         XCTAssertEqual(store.creatorNames["101"], "Studio")
-        XCTAssertEqual(store.shelfPages[.collections]?.map(\.id), ["401"])
+        XCTAssertEqual(store.shelfPages[.collections]?.map(\.id), ["401", "1"])
         await store.refresh(apiKey: key, recommendations: true)
         let count = await feed.requests
         XCTAssertEqual(count, 1)
@@ -766,7 +791,7 @@ extension SteamWorkshopDiscoveryStoreTests {
         XCTAssertThrowsError(try WorkshopRecommendations.decode(Data(count: WorkshopRecommendations.byteLimit + 1)))
         XCTAssertThrowsError(try WorkshopRecommendations.decode(Data(#"{"response":{"items":[]}}"#.utf8)))
         let date = try XCTUnwrap(Calendar(identifier: .gregorian).date(from: .init(year: 2026, month: 10, day: 31)))
-        XCTAssertEqual(SteamWorkshopAPIClient.seasonalCollections(on: date).first, "1873353144")
+        XCTAssertEqual(WorkshopSet.active(on: date), "1873353144")
     }
 }
 
@@ -846,7 +871,7 @@ extension SteamWorkshopDiscoveryStoreTests {
         XCTAssertNotEqual(home, store.querySignature)
         XCTAssertEqual(store.orderDescription(recommendations: true), "Trending · One Week")
         store.openCollections()
-        XCTAssertEqual(store.orderDescription(recommendations: true), "Featured First")
+        XCTAssertEqual(store.orderDescription(recommendations: true), "Featured Mix")
         XCTAssertFalse(store.availableSorts.contains(.mostSubscribed))
         let featured = store.querySignature
         store.selectOrder(.ranking(.topRated))

@@ -145,7 +145,7 @@ final class SteamWorkshopDiscoveryStore {
     }
 
     func offersRecommendations(enabled: Bool) -> Bool {
-        if usesPublicCatalog && (!usesCommunityPages || isBrowsingCollections || showingFeaturedFallback) { return false }
+        if usesPublicCatalog && (!usesCommunityPages || showingFeaturedFallback) { return false }
         if isBrowsingCollections { return !hasWallpaperFilters }
         return enabled && scope == .wallpapers && openedCategory == nil && querySignature.searchText.isEmpty
     }
@@ -168,7 +168,7 @@ final class SteamWorkshopDiscoveryStore {
         }
     }
 
-    var recommendationsTitle: String { isBrowsingCollections ? "Featured First" : "Recommended" }
+    var recommendationsTitle: String { isBrowsingCollections ? "Featured Mix" : "Recommended" }
 
     func orderDescription(recommendations: Bool) -> String {
         if order(recommendations: recommendations) == .recommended { return recommendationsTitle }
@@ -188,6 +188,7 @@ final class SteamWorkshopDiscoveryStore {
 
     private var needsMemberList: Bool {
         guard isViewingCollection || isViewingCreator else { return false }
+        if case .collection(let id) = scope, WorkshopSet.definition(id)?.hasUnlistedPage == true { return true }
         return hasWallpaperFilters || !querySignature.searchText.isEmpty
             || sort != (isViewingCreator ? .recentlyUpdated : .trending)
     }
@@ -438,7 +439,7 @@ final class SteamWorkshopDiscoveryStore {
         if category == nil || next != .wallpapers || !showsRecommendations { clearFilters() }
         if next == .wallpapers && category == nil { requiredTags.insert("Approved") }
         var query = (category ?? .popular).query(in: querySignature)
-        if usesPublicCatalog && !usesCommunityPages { query.sort = .trending }
+        if usesPublicCatalog && !usesCommunityPages && next != .collections { query.sort = .trending }
         if case .creator = next { query.sort = .recentlyUpdated }
         if case .bestOf = next {
             query.sort = .topRated
@@ -564,7 +565,8 @@ final class SteamWorkshopDiscoveryStore {
             } else if !force, let cache = memberCache, cache.scope == query.scope, cache.date.duration(to: .now) < .seconds(120) {
                 source = cache.items
             } else {
-                let result = try await client.publicCatalog(feed: WorkshopRecommendations(), collectionID: id)
+                let result = try await client.publicCatalog(feed: WorkshopRecommendations(), collectionID: id,
+                                                            showsMatureContent: query.showsMatureContent)
                 guard generation == requestGeneration, !Task.isCancelled else { throw CancellationError() }
                 guard let parent = result.collections.first, parent.isVisible(showsMatureContent: query.showsMatureContent)
                 else { throw SteamWorkshopAPIError.itemUnavailable }
@@ -600,7 +602,7 @@ final class SteamWorkshopDiscoveryStore {
             }
         }
         usesPublicCatalog = apiKey == nil
-        usesCommunityPages = usesPublicCatalog && communityPages && (scope == .wallpapers || scope == .collections) && lookupID == nil
+        usesCommunityPages = usesPublicCatalog && communityPages && (scope == .wallpapers || scope == .collections || isViewingYear) && lookupID == nil
         showingFeaturedFallback = false
         if usesPublicCatalog && !availableSorts.contains(sort) { sort = .trending }
         let query = querySignature
@@ -622,6 +624,16 @@ final class SteamWorkshopDiscoveryStore {
             }
         }
 
+        let mixSets = isBrowsingCollections && order(recommendations: recommendations) == .recommended
+        // Show All should keep the exact mixed shelf, including its Steam cursor.
+        // Explicit rankings must still start from a plain Steam response.
+        if mixSets, query.searchText.isEmpty, isFresh(.collections),
+           shelfQuery?.showsMatureContent == query.showsMatureContent,
+           let cached = cachedShelves[.collections] {
+            install(cached.page, for: query)
+            return
+        }
+
         do {
             if usesCommunityPages {
                 let request = makeQuery(cursor: "*")
@@ -636,13 +648,13 @@ final class SteamWorkshopDiscoveryStore {
                         page = result
                     } catch {
                         guard generation == requestGeneration, !Task.isCancelled, query == querySignature else { return }
-                        if error as? SteamWorkshopAPIError == .rateLimited { throw error }
+                        if isViewingYear || error as? SteamWorkshopAPIError == .rateLimited { throw error }
                         showingFeaturedFallback = true
                         clearShelves()
                         page = try await publicPage(query: query, recommendations: recommendations, force: force, generation: generation)
                     }
                 }
-                if recommendations && isDiscoverHome && !showingFeaturedFallback {
+                if recommendations && (isDiscoverHome || mixSets) && !showingFeaturedFallback {
                     await updateRecommendations(force: force, generation: generation, projects: projects, revision: revision)
                 }
                 await display(page, for: query, generation: generation, apiKey: nil,
@@ -676,22 +688,7 @@ final class SteamWorkshopDiscoveryStore {
                 if recommendations && isDiscoverHome {
                     await updateRecommendations(force: false, generation: generation, projects: projects, revision: revision)
                 }
-            } else if isBrowsingCollections && order(recommendations: recommendations) == .recommended {
-                // Show All and direct collection searches should also find the
-                // yearly shelves, which Steam cannot return as collection files.
-                async let listingRequest = client.query(request, apiKey: apiKey)
-                if recommendations { await updateRecommendations(force: force, generation: generation, projects: projects, revision: revision) }
-                let listing = try await listingRequest
-                guard generation == requestGeneration, !Task.isCancelled else { return }
-                let covers = try? await client.recommendedCollections(recommendationsFeed, apiKey: apiKey)
-                let existing = Set(listing.items.map(\.id))
-                let pinned = (covers ?? []).filter {
-                    !existing.contains($0.id) && $0.isVisible(showsMatureContent: query.showsMatureContent)
-                        && (query.searchText.isEmpty || $0.title.localizedStandardContains(query.searchText))
-                }
-                page = SteamWorkshopPage(items: pinned + listing.items, total: listing.total + pinned.filter { $0.collectionYear != nil }.count,
-                                         nextCursor: listing.nextCursor)
-            } else if recommendations && isDiscoverHome {
+            } else if recommendations && (isDiscoverHome || mixSets) {
                 async let popular = client.query(request, apiKey: apiKey)
                 await updateRecommendations(force: force, generation: generation, projects: projects, revision: revision)
                 page = try await popular
@@ -734,6 +731,15 @@ final class SteamWorkshopDiscoveryStore {
     private func display(_ page: SteamWorkshopPage, for query: SteamWorkshopDiscoveryQuerySignature,
                          generation: UUID, apiKey: String?, recommendations: Bool, force: Bool) async {
         guard requestGeneration == generation, !Task.isCancelled, query == querySignature else { return }
+        var page = page
+        if isBrowsingCollections && order(recommendations: recommendations) == .recommended {
+            let feed = recommendations ? recommendationsFeed : WorkshopRecommendations()
+            let picks = try? await client.recommendedCollections(feed, apiKey: apiKey,
+                                                                 showsMatureContent: query.showsMatureContent)
+            guard requestGeneration == generation, !Task.isCancelled, query == querySignature else { return }
+            page = WorkshopSet.mixed(picks ?? [], into: page, showsMatureContent: query.showsMatureContent,
+                                     searchText: query.searchText)
+        }
         install(page, for: query, loadingRecommendations: recommendations && isDiscoverHome)
         guard recommendations, showsRecommendations else { return }
         if shelfQuery != query || !isFresh(.popular) {
@@ -781,17 +787,17 @@ final class SteamWorkshopDiscoveryStore {
                 for category in categories {
                     group.addTask { [client, recommendationsFeed] in
                         do {
-                            guard let apiKey else {
-                                return (category, try await client.communityPage(category.query(in: query)))
+                            let request = category.query(in: query)
+                            func listing() async throws -> SteamWorkshopPage {
+                                if let apiKey { return try await client.query(request, apiKey: apiKey) }
+                                return try await client.communityPage(request)
                             }
-                            if category == .collections {
-                                let picks = try await client.recommendedCollections(recommendationsFeed, apiKey: apiKey)
-                                    .filter { $0.isVisible(showsMatureContent: query.showsMatureContent) }
-                                if !picks.isEmpty {
-                                    return (category, SteamWorkshopPage(items: picks, total: picks.count, nextCursor: nil))
-                                }
-                            }
-                            return (category, try await client.query(category.query(in: query), apiKey: apiKey))
+                            guard category == .collections else { return (category, try await listing()) }
+                            async let picks = try? client.recommendedCollections(recommendationsFeed, apiKey: apiKey,
+                                showsMatureContent: query.showsMatureContent)
+                            let page = try await listing()
+                            return (category, WorkshopSet.mixed(await picks ?? [], into: page,
+                                                                showsMatureContent: query.showsMatureContent))
                         } catch let error as SteamWorkshopAPIError where
                             [.rateLimited, .accessDenied, .invalidAPIKey].contains(error) {
                             throw error
@@ -896,7 +902,7 @@ final class SteamWorkshopDiscoveryStore {
 
                 let newItems = contentSafeItems(from: page.items)
                     .filter { knownIDs.insert($0.id).inserted }
-                total = max(page.total, remoteItems.count + newItems.count)
+                total = max(total, page.total, remoteItems.count + newItems.count)
                 if !newItems.isEmpty {
                     remoteItems.append(contentsOf: newItems)
                     indexTitles(titleIndex.configuration)

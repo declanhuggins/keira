@@ -1048,7 +1048,9 @@ struct WorkshopCollectionInspector: View {
               .padding(.top, 3)
           }
         }
-        if item.collectionYear == nil { WorkshopInformation(displayedItem: item) }
+        if item.collectionYear == nil && !item.isSetShortcut {
+          WorkshopInformation(displayedItem: item)
+        }
         if let links = WorkshopLinks(item.id) {
           Link("Open Workshop Page", destination: links.page)
         }

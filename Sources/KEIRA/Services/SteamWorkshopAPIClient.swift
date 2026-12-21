@@ -83,7 +83,7 @@ struct SteamWorkshopAPIClient: Sendable {
         let data = try await responseData(for: request)
         switch query.scope {
         case .collection(let id):
-            let ids = try Self.collectionMembers(data: data, id: id)
+            let ids = try await resolvedMembers(data: data, id: id)
             let page = try query.pageNumber()
             let offset = (page - 1) * query.boundedPageSize
             let batch = Array(ids.dropFirst(offset).prefix(query.boundedPageSize))
@@ -117,7 +117,7 @@ struct SteamWorkshopAPIClient: Sendable {
         switch scope {
         case .collection(let id):
             let parent = try makeQueryRequest(query: request, apiKey: apiKey)
-            let ids = try Self.collectionMembers(data: await responseData(for: parent), id: id)
+            let ids = try await resolvedMembers(data: responseData(for: parent), id: id)
             for start in stride(from: 0, to: ids.count, by: 100) {
                 try Task.checkCancellation()
                 let batch = Array(ids.dropFirst(start).prefix(100))
@@ -272,16 +272,9 @@ struct SteamWorkshopAPIClient: Sendable {
         }
         if query.scope != .collections { payload["creator_appid"] = Self.wallpaperEngineAppID }
         if case .bestOf(let year) = query.scope {
-            var calendar = Calendar(identifier: .gregorian)
-            calendar.timeZone = .current
-            guard (2016...Self.currentYear).contains(year),
-                  let start = calendar.date(from: DateComponents(year: year, month: 1, day: 1)),
-                  let end = calendar.date(byAdding: .year, value: 1, to: start) else {
-                throw SteamWorkshopAPIError.invalidRequest
-            }
+            let range = try Self.yearRange(year)
             payload["date_range_created"] = [
-                "timestamp_start": Int(start.timeIntervalSince1970),
-                "timestamp_end": Int(end.timeIntervalSince1970)
+                "timestamp_start": range.lowerBound, "timestamp_end": range.upperBound
             ]
         }
         let searchText = query.searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -370,16 +363,15 @@ struct SteamWorkshopAPIClient: Sendable {
         return names
     }
 
-    // Public collections by Tim (TheRealTimShady) and Biohazard. Check both
-    // IDs so a matching name or a copied title cannot imply authorship.
-    private static let developerCollections: [(id: String, creator: String)] = [
-        ("3726996007", "76561197980238112"), // Calm & Minimal
-        ("2852303026", "76561197980238112"), // Day / Night Cycle
-        ("2840422685", "76561197980238112"), // Cars
-        ("2833488043", "76561197980238112"), // Vaporwave Aesthetic
-        ("2366342505", "76561197980238112"), // 3D
-        ("845902785", "76561197975619619"),  // Audio Visualizers
-    ]
+    static func yearRange(_ year: Int) throws -> Range<Int> {
+        let calendar = Calendar(identifier: .gregorian)
+        guard (2016...currentYear).contains(year),
+              let start = calendar.date(from: DateComponents(year: year, month: 1, day: 1)),
+              let end = calendar.date(byAdding: .year, value: 1, to: start) else {
+            throw SteamWorkshopAPIError.invalidRequest
+        }
+        return Int(start.timeIntervalSince1970)..<Int(end.timeIntervalSince1970)
+    }
 
     // Wallpaper Engine 2.9.23 Discover uses these submissions as artwork for
     // calendar-year queries. None of these IDs represents a Steam collection.
@@ -392,27 +384,24 @@ struct SteamWorkshopAPIClient: Sendable {
 
     static var currentYear: Int { Calendar(identifier: .gregorian).component(.year, from: Date()) }
 
-    // These desktop calendar collections are not included in the online topic list.
-    static func seasonalCollections(on date: Date) -> [String] {
-        let calendar = Calendar(identifier: .gregorian)
-        let day = calendar.component(.month, from: date) * 100 + calendar.component(.day, from: date)
-        let windows: [(String, Bool)] = [
-            ("1884277090", (320...420).contains(day)), ("1884277844", (619...731).contains(day)),
-            ("1884263373", (923...1023).contains(day)), ("1873353144", (1024...1102).contains(day)),
-            ("1884258271", day >= 1201 || day <= 131)
-        ]
-        return windows.sorted { $0.1 && !$1.1 }.map(\.0)
-    }
-
-    func recommendedCollections(_ feed: WorkshopRecommendations, apiKey: String) async throws -> [SteamWorkshopItem] {
-        let seasonal = Self.seasonalCollections(on: Date())
-        var seen = Set<String>()
-        let featured = (Array(seasonal.prefix(1)) + feed.collections + Array(seasonal.dropFirst()) + ["2383361385"])
-            .filter { seen.insert($0).inserted }
-        let ids = (featured + Self.developerCollections.map(\.id) + Self.yearCovers.map(\.id))
-        let request = try detailsBatchRequest(ids: Array(Set(ids)).sorted(), includeChildren: false, apiKey: apiKey)
-        let data = try await responseData(for: request)
-        var items = try Self.decodeDeveloperCollections(data: data, featured: featured)
+    func recommendedCollections(_ feed: WorkshopRecommendations, apiKey: String?,
+                                showsMatureContent: Bool) async throws -> [SteamWorkshopItem] {
+        // At most 64 feed IDs + 12 desktop sets + 12 alternate covers + 11 yearly covers.
+        let parents = Set(feed.collections + WorkshopSet.catalog.map(\.id)).sorted()
+        let covers = WorkshopSet.catalog.map { feed.collectionCovers[$0.id] ?? $0.cover }
+        let ids = Set(parents + covers + Self.yearCovers.map(\.id)).sorted()
+        let data: Data
+        let membership: [String: [String]]?
+        if let apiKey {
+            data = try await responseData(for: detailsBatchRequest(ids: ids, includeChildren: false, apiKey: apiKey))
+            membership = nil
+        } else {
+            async let details = responseData(for: publicRequest(ids: ids, collections: false))
+            async let members = publicMembers(parents)
+            (data, membership) = try await (details, members)
+        }
+        var items = try Self.decodeDeveloperCollections(data: data, featured: feed.collections,
+            covers: feed.collectionCovers, membership: membership, showsMatureContent: showsMatureContent)
         // New years can appear before the desktop client ships an official cover.
         if let latest = Self.yearCovers.first?.year, Self.currentYear > latest {
             for year in (latest + 1)...Self.currentYear {
@@ -420,7 +409,10 @@ struct SteamWorkshopAPIClient: Sendable {
                 let search = SteamWorkshopQuery(sort: .topRated, requiredTags: ["Approved", "Everyone"],
                                                  excludedTags: ["Anime", "MMD", "Unspecified"],
                                                  pageSize: 1, scope: .bestOf(year))
-                if let cover = try await query(search, apiKey: apiKey).items.first,
+                let page: SteamWorkshopPage?
+                if let apiKey { page = try? await query(search, apiKey: apiKey) }
+                else { page = try? await communityPage(search) }
+                if let cover = page?.items.first,
                    cover.isWorkshopApproved, cover.contentRating == .everyone {
                     items.insert(Self.yearCard(year, cover: cover), at: 0)
                 }
@@ -439,23 +431,43 @@ struct SteamWorkshopAPIClient: Sendable {
             tags: cover.tags, isCollection: true, collectionYear: year)
     }
 
-    static func decodeDeveloperCollections(data: Data, featured: [String] = []) throws -> [SteamWorkshopItem] {
+    static func decodeDeveloperCollections(data: Data, featured: [String] = [],
+                                           covers: [String: String] = [:], membership: [String: [String]]? = nil,
+                                           showsMatureContent: Bool = true) throws -> [SteamWorkshopItem] {
+        let rows = try queryResponse(data: data).publishedFileDetails ?? []
+        let byID = Dictionary(rows.compactMap { row in row.publishedFileID.map { ($0, row) } },
+                              uniquingKeysWith: { first, _ in first })
+        func artwork(_ id: String) -> SteamWorkshopItem? {
+            guard let row = byID[id], row.fileType == nil || row.fileType == 0,
+                  let item = row.item, item.consumerAppID == wallpaperEngineAppID,
+                  membership == nil || (row.result == 1 && item.wallpaperType != nil) else { return nil }
+            return item
+        }
+        let years = yearCovers.compactMap { year, id in artwork(id).map { yearCard(year, cover: $0) } }
         var seen = Set<String>()
-        let ids = (featured + developerCollections.map(\.id) + yearCovers.map(\.id))
-            .filter { seen.insert($0).inserted }
-        let items = try orderedMembers(data: data, ids: ids)
-        let years = yearCovers.compactMap { year, id -> SteamWorkshopItem? in
-            guard let cover = items.first(where: { $0.id == id && !$0.isCollection }) else { return nil }
-            return yearCard(year, cover: cover)
-        }
-        let collections = items.filter { item in
-            guard item.isCollection else { return false }
-            if let known = developerCollections.first(where: { $0.id == item.id }) {
-                return known.creator == item.creatorID
+        let collections = (featured + WorkshopSet.catalog.map(\.id)).compactMap { id -> SteamWorkshopItem? in
+            guard seen.insert(id).inserted else { return nil }
+            let known = WorkshopSet.definition(id)
+            let row = byID[id]
+            if let known, needsCollectionPage(row, id: id) {
+                return artwork(covers[id] ?? known.cover).flatMap { known.shortcut(using: $0) }
             }
-            return featured.contains(item.id)
+            guard var parent = row?.item, parent.consumerAppID == wallpaperEngineAppID,
+                  known == nil || known?.creator == parent.creatorID else { return nil }
+            if let membership {
+                guard row?.result == 1, let members = membership[id], !members.isEmpty,
+                      row?.fileType == nil || parent.isCollection else { return nil }
+                parent.isCollection = true
+                parent.itemCount = members.count
+            }
+            guard parent.isCollection else { return nil }
+            if !showsMatureContent, parent.contentRating == nil, let known,
+               let cover = artwork(covers[id] ?? known.cover) {
+                return known.shortcut(using: cover)
+            }
+            return parent
         }
-        return Array(collections.prefix(3)) + years + collections.dropFirst(3)
+        return collections + years
     }
 
     func recommendedCreators(_ feed: WorkshopRecommendations, apiKey: String) async throws -> [SteamWorkshopItem] {
@@ -470,11 +482,63 @@ struct SteamWorkshopAPIClient: Sendable {
 
     // Steam's matching-file filter uses 1 for collections, while returned
     // EWorkshopFileType values use 2. Validate both the parent and its members.
+    private func resolvedMembers(data: Data, id: String) async throws -> [String] {
+        if WorkshopSet.definition(id)?.hasUnlistedPage == true,
+           let rows = try Self.queryResponse(data: data).publishedFileDetails,
+           Self.needsCollectionPage(rows.first { $0.publishedFileID == id }, id: id) {
+            return try await unlistedMembers(id: id)
+        }
+        return try Self.collectionMembers(data: data, id: id)
+    }
+
+    private static func needsCollectionPage(_ row: RawWorkshopItem?, id: String) -> Bool {
+        WorkshopSet.definition(id)?.hasUnlistedPage == true && (row == nil || row?.result == 9)
+    }
+
+    // Steam reports "file not found" for some desktop sets whose public
+    // Workshop pages still list members. Never forward an API key or cookies.
+    private func unlistedMembers(id: String) async throws -> [String] {
+        guard WorkshopSet.definition(id)?.hasUnlistedPage == true,
+              let url = WorkshopLinks(id)?.page else { throw SteamWorkshopAPIError.invalidRequest }
+        var request = URLRequest(url: url)
+        request.httpShouldHandleCookies = false
+        let (bytes, response) = try await session.bytes(for: request)
+        guard let http = response as? HTTPURLResponse, http.url == url else { throw SteamWorkshopAPIError.invalidResponse }
+        if http.statusCode == 429 { throw SteamWorkshopAPIError.rateLimited }
+        let limit = 1024 * 1024
+        guard http.statusCode == 200, http.expectedContentLength <= limit else { throw SteamWorkshopAPIError.itemUnavailable }
+        var data = Data()
+        for try await byte in bytes {
+            guard data.count < limit else { throw SteamWorkshopAPIError.invalidResponse }
+            data.append(byte)
+        }
+        return try Self.unlistedMembers(data: data, id: id)
+    }
+
+    static func unlistedMembers(data: Data, id: String) throws -> [String] {
+        guard WorkshopSet.definition(id)?.hasUnlistedPage == true, data.count <= 1024 * 1024,
+              let html = String(data: data, encoding: .utf8),
+              let author = html.range(of: #"href="https://steamcommunity.com/id/TheRealTimShady/myworkshopfiles/?section=collections&appid=431960""#),
+              let start = html[author.upperBound...].range(of: #"<div class="collectionChildren">"#),
+              let section = html[start.upperBound...].range(of: "SubscribeCollection( '\(id)', '431960' );")
+        else { throw SteamWorkshopAPIError.itemUnavailable }
+        var seen = Set<String>()
+        let ids = html[section.upperBound...].matches(of: /id="sharedfile_([0-9]{1,20})" class="collectionItem"/)
+            .compactMap { match -> String? in
+                let child = String(match.1)
+                guard child != id, WorkshopLinks(child) != nil, seen.insert(child).inserted else { return nil }
+                return child
+            }
+        guard (1...10_000).contains(ids.count) else { throw SteamWorkshopAPIError.itemUnavailable }
+        return ids
+    }
+
     static func collectionMembers(data: Data, id: String) throws -> [String] {
         let entries = try queryResponse(data: data).publishedFileDetails ?? []
         guard let parent = entries.first(where: { $0.publishedFileID == id }),
               let item = parent.item, item.consumerAppID == wallpaperEngineAppID,
-              item.isCollection else { throw SteamWorkshopAPIError.itemUnavailable }
+              item.isCollection, WorkshopSet.definition(id).map({ $0.creator == item.creatorID }) ?? true
+        else { throw SteamWorkshopAPIError.itemUnavailable }
         guard parent.children.count <= 10_000 else { throw SteamWorkshopAPIError.invalidResponse }
         var seen = Set<String>()
         return parent.children.sorted { $0.order < $1.order }.compactMap { child in
@@ -885,17 +949,35 @@ extension SteamWorkshopAPIClient {
         return item
     }
 
-    func publicCatalog(feed: WorkshopRecommendations, collectionID: String? = nil) async throws -> PublicWorkshopCatalog {
+    func publicCatalog(feed: WorkshopRecommendations, collectionID: String? = nil,
+                       showsMatureContent: Bool = true) async throws -> PublicWorkshopCatalog {
         var seen = Set<String>()
-        let ids = collectionID.map { [$0] } ?? (Self.developerCollections.map(\.id) + feed.collections)
+        let ids = collectionID.map { [$0] } ?? (WorkshopSet.catalog.filter { !$0.hasUnlistedPage }.map(\.id) + feed.collections)
             .filter { seen.insert($0).inserted }
-        async let parents = publicDetails(ids)
-        async let children = publicMembers(ids)
-        let (details, members) = try await (parents, children)
+        let details: [SteamWorkshopItem]
+        var members: [String: [String]]
+        if let collectionID, let known = WorkshopSet.definition(collectionID) {
+            async let metadata = responseData(for: publicRequest(ids: [collectionID, known.cover], collections: false))
+            async let children = publicMembers(ids)
+            let data = try await metadata
+            members = try await children
+            guard let rows = try Self.queryResponse(data: data).publishedFileDetails else {
+                throw SteamWorkshopAPIError.invalidResponse
+            }
+            if Self.needsCollectionPage(rows.first { $0.publishedFileID == collectionID }, id: collectionID) {
+                members[collectionID] = try await unlistedMembers(id: collectionID)
+            }
+            details = try Self.decodeDeveloperCollections(data: data, membership: members,
+                showsMatureContent: showsMatureContent).filter { $0.id == collectionID }
+        } else {
+            async let parents = publicDetails(ids)
+            async let children = publicMembers(ids)
+            (details, members) = try await (parents, children)
+        }
         var catalog = PublicWorkshopCatalog()
         for var parent in details {
             guard let files = members[parent.id], !files.isEmpty else { continue }
-            if let expected = Self.developerCollections.first(where: { $0.id == parent.id }),
+            if let expected = WorkshopSet.definition(parent.id),
                expected.creator != parent.creatorID { continue }
             parent.isCollection = true
             parent.itemCount = files.count
@@ -949,7 +1031,10 @@ extension SteamWorkshopAPIClient {
 // attach credentials or reuse the Steam sign-in browser for these requests.
 extension SteamWorkshopAPIClient {
     static func communityRequest(_ query: SteamWorkshopQuery) throws -> URLRequest {
-        guard query.scope == .wallpapers || query.scope == .collections else { throw SteamWorkshopAPIError.invalidRequest }
+        switch query.scope {
+        case .wallpapers, .collections, .bestOf: break
+        case .collection, .creator: throw SteamWorkshopAPIError.invalidRequest
+        }
         let order: String = switch query.sort {
         case .trending: query.trendingPeriod == .allTime ? "toprated" : "trend"
         case .relevance: "textsearch"
@@ -963,6 +1048,11 @@ extension SteamWorkshopAPIClient {
         var parameters = parts.queryItems ?? []
         parameters.append(.init(name: "p", value: String(try query.pageNumber())))
         parameters.append(.init(name: "browsesort", value: order))
+        if case .bestOf(let year) = query.scope {
+            let range = try yearRange(year)
+            parameters.append(.init(name: "created_date_range_filter_start", value: String(range.lowerBound)))
+            parameters.append(.init(name: "created_date_range_filter_end", value: String(range.upperBound - 1)))
+        }
         if order == "trend" { parameters.append(.init(name: "days", value: String(query.trendingPeriod.rawValue))) }
         for tag in query.requiredTags.sorted() { parameters.append(.init(name: "requiredtags[]", value: tag)) }
         for tag in query.excludedTags.sorted() { parameters.append(.init(name: "excludedtags[]", value: tag)) }
@@ -1007,12 +1097,21 @@ extension SteamWorkshopAPIClient {
                   value["eresult"] as? Int == 1, value["current_page"] as? Int == page,
                   let pages = value["total_pages"] as? Int, let total = value["total_count"] as? Int,
                   pages >= 0, total >= 0, let rows = value["results"] as? [Object], rows.count <= 100 else { continue }
+            var dates: Range<Int>?
+            if case .bestOf(let year) = query.scope {
+                let range = try yearRange(year)
+                guard let applied = options["date_range_created"] as? Object,
+                      applied["timestamp_start"] as? Int == range.lowerBound,
+                      applied["timestamp_end"] as? Int == range.upperBound - 1 else { continue }
+                dates = range
+            }
             let raw = try JSONDecoder().decode([RawWorkshopItem].self, from: JSONSerialization.data(withJSONObject: rows))
             let required = Set(query.requiredTags.map { $0.lowercased() })
             let excluded = Set(query.excludedTags.map { $0.lowercased() })
             let items = raw.compactMap { row -> SteamWorkshopItem? in
                 guard row.consumerAppID == wallpaperEngineAppID, row.fileType == (collections ? 2 : 0),
                       let item = row.item else { return nil }
+                if let dates, !dates.contains(row.createdTimestamp ?? 0) { return nil }
                 let tags = Set(item.tags.map { $0.lowercased() })
                 guard required.isSubset(of: tags), excluded.isDisjoint(with: tags) else { return nil }
                 return item
