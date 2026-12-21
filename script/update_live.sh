@@ -262,8 +262,10 @@ stage_directory="$(new_keira_stage "$dist_directory")" || fail "cannot reserve a
 staged_bundle="$stage_directory/Keira-staged.app"
 staged_provider_bundle="$stage_directory/KeiraWallpaperProvider-staged.app"
 printf '==> Building and validating Keira bundles in %s\n' "$stage_directory"
+# Only this installer owns the per-user lock. Xcode build daemons can
+# outlive the build and otherwise keep descriptor 9 open after we exit.
 KEIRA_PRIVATE_STAGE="${stage_directory##*/}" \
-KEIRA_OPTIMIZE_LIVE_RENDERER="$optimize_renderer" ./script/build_and_run.sh \
+KEIRA_OPTIMIZE_LIVE_RENDERER="$optimize_renderer" ./script/build_and_run.sh 9>&- \
   --build-only \
   --staged \
   --configuration "$configuration"

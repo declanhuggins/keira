@@ -23,6 +23,9 @@ fail() {
   /usr/bin/grep -q 'KEIRA_OPTIMIZE_LIVE_RENDERER:-0' "$build_script" ||
   fail "live updates should use an optimized Scene helper by default"
 
+/usr/bin/grep -Fq './script/build_and_run.sh 9>&-' "$update_script" ||
+  fail "Xcode build daemons must not inherit the live update lock"
+
 /usr/bin/grep -q 'PROVIDER_HOST_BUNDLE=' "$build_script" ||
   fail "the build must produce the stable provider host"
 /usr/bin/grep -q 'PROVIDER_HOST_EXTENSIONS=' "$build_script" ||

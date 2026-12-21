@@ -9,8 +9,6 @@ from script import source_archive as archive
 
 class PackagingTests(unittest.TestCase):
     def test_product_names_in_public_sources(self):
-        # Preserve machine contracts such as build variables, saved Shortcuts
-        # identifiers and the v1 protocol marker. Declarations use title case.
         declaration = re.compile(r"\b(?:class|struct|enum|protocol|func|import|interface|implementation|typealias)\s+\w*KEIRA")
         for name in archive.source_paths(archive.ROOT):
             self.assertNotIn("KEIRA", name)
