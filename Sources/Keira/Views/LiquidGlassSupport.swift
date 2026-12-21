@@ -75,6 +75,16 @@ struct KeiraSidebarMaterial: NSViewRepresentable {
   }
 }
 
+extension View {
+  func toolbarBottomSeparator() -> some View {
+    overlay(alignment: .bottom) {
+      Rectangle().fill(.separator.opacity(0.55)).frame(height: 1)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+  }
+}
+
 /// Native material for compact mode and the accessible split-view fallback.
 struct KeiraToolbarMaterial: NSViewRepresentable {
   func makeNSView(context: Context) -> NSVisualEffectView {

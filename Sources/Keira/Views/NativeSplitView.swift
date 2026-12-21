@@ -644,10 +644,14 @@ struct KeiraNativeSplitView: NSViewControllerRepresentable {
         width: max(0, view.bounds.width - leadingEdge),
         height: height
       )
-      guard target != toolbarBackdropHost.frame else { return }
+      guard target != toolbarBackdropHost.frame else {
+        toolbarBackdropHost.updateSamplingRegion()
+        return
+      }
       CATransaction.begin()
       CATransaction.setDisableActions(true)
       toolbarBackdropHost.frame = target
+      toolbarBackdropHost.updateSamplingRegion()
       CATransaction.commit()
     }
 
@@ -1000,25 +1004,44 @@ struct KeiraNativeSplitView: NSViewControllerRepresentable {
   /// the titlebar controls and pane content beneath it to receive all events.
   final class PassthroughHostingView: NSHostingView<AnyView> {
     private(set) var style: ToolbarBackdrop = .material
+    private var samplingRegion: CGRect?
+
+    override func viewDidMoveToWindow() {
+      super.viewDidMoveToWindow()
+      updateSamplingRegion()
+    }
+
+    func updateSamplingRegion() {
+      guard style == .diffuse, let layer, layer.backgroundFilters != nil, !bounds.isEmpty else { return }
+      // Backdrop filters sample in window coordinates. Clipping the output
+      // alone still lets the blur pull in tiles just below the titlebar.
+      let region = convert(bounds, to: nil)
+      guard region != samplingRegion else { return }
+      samplingRegion = region
+      layer.setValue(CIVector(cgRect: region), forKeyPath: "backgroundFilters.toolbarRegion.inputRectangle")
+    }
 
     static func make(style: ToolbarBackdrop) -> PassthroughHostingView {
-      let host = PassthroughHostingView(rootView: AnyView(Color.clear))
+      let host = PassthroughHostingView(rootView: AnyView(Color.clear.toolbarBottomSeparator()))
       host.style = style
       host.sizingOptions = []
       host.safeAreaRegions = []
       host.wantsLayer = true
       host.layer?.masksToBounds = true
 
-      // Only the outer layer can sample both sibling panes. Blur out details
-      // first, then blend neighboring tiles horizontally without a gray tint.
+      // A single blur across the cropped strip blends adjacent tiles from
+      // both sibling panes without a separate horizontal filter.
       if style == .diffuse, let layer = host.layer,
-        let blur = CIFilter(name: "CIGaussianBlur", parameters: [kCIInputRadiusKey: 24]),
-        let spread = CIFilter(name: "CIMotionBlur", parameters: [kCIInputRadiusKey: 42, kCIInputAngleKey: 0]),
+        let crop = CIFilter(name: "CICrop"),
+        let blur = CIFilter(name: "CIGaussianBlur", parameters: [kCIInputRadiusKey: 32]),
         let color = CIFilter(name: "CIColorControls", parameters: [kCIInputSaturationKey: 1.32])
       {
-        layer.backgroundFilters = [blur, spread, color]
+        // Crop instead of repeating the bottom pixel as a tile enters.
+        // Preserve transparency where the window material shows through.
+        crop.name = "toolbarRegion"
+        layer.backgroundFilters = [crop, blur, color]
       } else {
-        host.rootView = AnyView(KeiraToolbarMaterial().ignoresSafeArea().accessibilityHidden(true))
+        host.rootView = AnyView(KeiraToolbarMaterial().toolbarBottomSeparator().ignoresSafeArea().accessibilityHidden(true))
       }
       return host
     }

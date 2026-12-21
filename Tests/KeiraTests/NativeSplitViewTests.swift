@@ -334,18 +334,14 @@ final class NativeSplitViewTests: XCTestCase {
         XCTAssertEqual(splitView.dividerThickness, 0)
     }
 
-    func testToolbarDiffusionSpreadsColorHorizontallyAndClipsAtPaneEdges() throws {
+    func testToolbarCropsBeforeASingleBlurAndPreservesTransparency() throws {
         let fallback = KeiraNativeSplitView.PassthroughHostingView.make(style: .material)
         XCTAssertNil(fallback.layer?.backgroundFilters)
         let effect = KeiraNativeSplitView.PassthroughHostingView.make(style: .diffuse)
         let layer = try XCTUnwrap(effect.layer)
         let filters = try XCTUnwrap(layer.backgroundFilters as? [CIFilter])
-        let blur = try XCTUnwrap(filters.first { $0.name == "CIGaussianBlur" })
-        let spread = try XCTUnwrap(filters.first { $0.name == "CIMotionBlur" })
-        let color = try XCTUnwrap(filters.first { $0.name == "CIColorControls" })
-        XCTAssertEqual(spread.value(forKey: kCIInputAngleKey) as? Double, 0)
-        let radius = try XCTUnwrap(blur.value(forKey: kCIInputRadiusKey) as? Double)
-        XCTAssertGreaterThan(try XCTUnwrap(spread.value(forKey: kCIInputRadiusKey) as? Double), radius)
+        XCTAssertEqual(filters.map(\.name), ["toolbarRegion", "CIGaussianBlur", "CIColorControls"])
+        let color = try XCTUnwrap(filters.last)
         XCTAssertGreaterThan(try XCTUnwrap(color.value(forKey: kCIInputSaturationKey) as? Double), 1)
         XCTAssertTrue(layer.masksToBounds)
         XCTAssertFalse(effect.isAccessibilityElement())
@@ -393,6 +389,10 @@ final class NativeSplitViewTests: XCTestCase {
             splitView.setPosition(width, ofDividerAt: 0)
             controller.view.layoutSubtreeIfNeeded()
             let bar = try XCTUnwrap(controller.toolbarBackdropFrame)
+            let region = try XCTUnwrap(backdrop.layer?.value(
+                forKeyPath: "backgroundFilters.toolbarRegion.inputRectangle"
+            ) as? CIVector)
+            XCTAssertEqual(region.cgRectValue, controller.view.convert(bar, to: nil))
             XCTAssertEqual(bar.minX, try XCTUnwrap(reportedLeadingEdge), accuracy: 0.01)
             XCTAssertEqual(bar.minX, splitView.subviews[1].frame.minX, accuracy: 0.01)
             XCTAssertEqual(bar.maxX, controller.view.bounds.maxX, accuracy: 0.01)

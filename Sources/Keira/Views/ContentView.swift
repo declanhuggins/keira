@@ -499,6 +499,7 @@ struct ContentView: View {
   @available(macOS 26.0, *)
   private var modernToolbarBackdrop: some View {
     KeiraToolbarMaterial()
+      .toolbarBottomSeparator()
       .ignoresSafeArea()
   }
 
@@ -610,7 +611,7 @@ struct ContentView: View {
       if toolbarLayout.titleClearance > 0 {
         ToolbarItem(placement: .navigation) {
           FadingToolbarTitle(
-            title: libraryTitle, subtitle: librarySubtitle, leading: showsWorkshopDiscovery ? 8 : 12,
+            title: libraryTitle, subtitle: librarySubtitle, leading: showsWorkshopDiscovery ? 8 : 18,
             layout: toolbarLayout, search: searchGeometry
           )
         }
