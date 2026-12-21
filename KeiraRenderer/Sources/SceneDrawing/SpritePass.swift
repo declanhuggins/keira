@@ -50,6 +50,7 @@ final class SpriteBatch {
     private let budget: ParticleFrameBudget
     private var sourcePixels = 0.0
     let bounds: CGRect
+    private let clip: SIMD4<Double>
     var bursts: ParticleBursts?
     fileprivate var flush: ((SpriteBatch) throws -> MTLTexture)?
     fileprivate var intermediate: MTLTexture?
@@ -60,7 +61,28 @@ final class SpriteBatch {
 
     init(_ bounds: CGRect, budget: ParticleFrameBudget = ParticleFrameBudget()) {
         self.bounds = bounds
+        clip = SIMD4(bounds.minX, bounds.minY, bounds.maxX, bounds.maxY)
         self.budget = budget
+    }
+
+    /// A large burst shares its atlas, blend and geometry across every
+    /// launch, including particles continuing onto the next batch window.
+    struct Source {
+        let page: CIImage
+        let additive: Bool
+        let origin, size, center: SIMD2<Double>
+
+        init(_ page: CIImage, extent: CGRect, blend: Blend) throws {
+            self.page = page
+            switch blend {
+            case .normal: additive = false
+            case .filter("CIAdditionCompositing"): additive = true
+            default: throw SceneDrawingError.unsupported("instanced particle blend")
+            }
+            origin = SIMD2(extent.minX, extent.minY)
+            size = SIMD2(extent.width, extent.height)
+            center = SIMD2(extent.midX, extent.midY)
+        }
     }
 
     func append(_ image: CIImage, _ matrix: CGAffineTransform, _ tint: Vector,
@@ -86,22 +108,23 @@ final class SpriteBatch {
     func appendSprite(_ image: CIImage, _ extent: CGRect, _ matrix: CGAffineTransform,
                       _ tint: Vector, _ opacity: Double, _ blend: Blend, page atlas: CIImage? = nil,
                       tile: SIMD4<Float> = SIMD4(0, 0, 1, 1), edges: SIMD2<Float> = .zero) throws -> Bool {
-        let page = atlas ?? image
-        let add: Bool
-        switch blend {
-        case .normal: add = false
-        case .filter("CIAdditionCompositing"): add = true
-        default: throw SceneDrawingError.unsupported("instanced particle blend")
-        }
-        let width = extent.width, height = extent.height
-        let x0 = matrix.tx + matrix.a * extent.minX + matrix.c * extent.minY
-        let y0 = matrix.ty + matrix.b * extent.minX + matrix.d * extent.minY
+        let source = try Source(atlas ?? image, extent: extent, blend: blend)
+        return try append(source, matrix, tint, opacity, tile: tile, edges: edges)
+    }
+
+    func append(_ source: Source, _ matrix: CGAffineTransform, _ tint: Vector,
+                _ opacity: Double, tile: SIMD4<Float> = SIMD4(0, 0, 1, 1), edges: SIMD2<Float> = .zero) throws -> Bool {
+        let page = source.page
+        let add = source.additive
+        let width = source.size.x, height = source.size.y
+        let x0 = matrix.tx + matrix.a * source.origin.x + matrix.c * source.origin.y
+        let y0 = matrix.ty + matrix.b * source.origin.x + matrix.d * source.origin.y
         let ax = matrix.a * width, ay = matrix.b * width
         let bx = matrix.c * height, by = matrix.d * height
-        let right = min(bounds.maxX, x0 + max(0, ax) + max(0, bx))
-        let left = max(bounds.minX, x0 + min(0, ax) + min(0, bx))
-        let top = min(bounds.maxY, y0 + max(0, ay) + max(0, by))
-        let bottom = max(bounds.minY, y0 + min(0, ay) + min(0, by))
+        let right = min(clip.z, x0 + max(0, ax) + max(0, bx))
+        let left = max(clip.x, x0 + min(0, ax) + min(0, bx))
+        let top = min(clip.w, y0 + max(0, ay) + max(0, by))
+        let bottom = max(clip.y, y0 + min(0, ay) + min(0, by))
         guard right > left, top > bottom else { return false }
         guard abs(ax) + abs(bx) < 16_777_216, abs(ay) + abs(by) < 16_777_216 else {
             throw SceneDrawingError.budget("particle coverage")
@@ -151,6 +174,22 @@ final class SpritePass {
     private(set) var cachedBytes = 0
     private var uploadGeneration = 0
     private let bursts = ParticleBursts()
+    private let instanceBuffers = MeshPoseBuffers(limit: 4 * 1024 * 1024)
+
+    /// CI can store a premultiplied 8-bit sRGB sprite without expanding
+    /// the entire sheet to half floats. Keep extended, color-managed and
+    /// straight-alpha inputs in half precision through interpolation.
+    static func uploadFormat(_ image: CIImage) -> MTLPixelFormat {
+        guard let base = image.cgImage, base.bitsPerComponent == 8, base.decode == nil,
+              let space = base.colorSpace,
+              space.name == CGColorSpace.sRGB || space == CGColorSpaceCreateDeviceRGB() else {
+            return .rgba16Float
+        }
+        switch base.alphaInfo {
+        case .none, .noneSkipFirst, .noneSkipLast, .premultipliedFirst, .premultipliedLast: return .rgba8Unorm
+        default: return .rgba16Float
+        }
+    }
 
     init(stream: SceneCommands? = nil) throws {
         let stream = try stream ?? SceneCommands()
@@ -208,8 +247,16 @@ final class SpritePass {
             uploadGeneration = stream.generation
         }
         let bytes = batch.instances.count * MemoryLayout<SpriteBatch.Instance>.stride
-        guard let buffer = device.makeBuffer(bytes: batch.instances, length: bytes, options: .storageModeShared),
-              let commands = stream.commandBuffer() else { throw SceneDrawingError.budget("sprite buffers") }
+        // Occupancy changes each frame. Round the upload to a page so a
+        // changing count does not create a new slot for every length.
+        let length = (bytes + 4095) & ~4095
+        guard let commands = stream.commandBuffer(),
+              let buffer = instanceBuffers.acquire(length: length, for: commands) else {
+            throw SceneDrawingError.budget("sprite buffers")
+        }
+        batch.instances.withUnsafeBytes { data in
+            if let base = data.baseAddress { buffer.contents().copyMemory(from: base, byteCount: bytes) }
+        }
         var sampled = [ObjectIdentifier: MTLTexture]()
         var staged = [(CIImage, MTLTexture)]()
         var stagedBytes = 0
@@ -246,11 +293,12 @@ final class SpritePass {
                 sampled[key] = texture
                 return texture
             }
-            let spec = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float,
+            let format = immutable ? Self.uploadFormat(image) : .rgba16Float
+            let spec = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format,
                 width: Int(rect.width), height: Int(rect.height), mipmapped: false)
             spec.usage = [.shaderRead, .shaderWrite, .renderTarget]
             spec.storageMode = .private
-            guard let tex = immutable ? device.makeTexture(descriptor: spec) : stream.temporary(spec) else {
+            guard let tex = immutable ? device.makeTexture(descriptor: spec) : stream.temporary(spec, reusing: &reused) else {
                 throw SceneDrawingError.budget("sprite attachment")
             }
             context.render(image, to: tex, commandBuffer: commands, bounds: rect, colorSpace: space)

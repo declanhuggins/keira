@@ -132,6 +132,10 @@ final class SceneCommandTests: XCTestCase {
         let original = pixel(gray)[0]
         let bright = try sample(0.5, fused: false)
         XCTAssertGreaterThan(bright, try sample(5, fused: false))
+        // Two 0.75 samples shaped at exponent 0.5 give 0.75 before
+        // centering. The same bright input darkens at high exponents.
+        XCTAssertEqual(Int(bright), 159, accuracy: 2)
+        XCTAssertEqual(Int(try sample(5, fused: true)), 71, accuracy: 2)
         XCTAssertEqual(try sample(0.5, fused: true), bright)
         XCTAssertEqual(try sample(0.5, fused: false, masked: true), original)
     }

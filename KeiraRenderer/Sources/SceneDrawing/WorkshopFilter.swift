@@ -136,7 +136,7 @@ struct WorkshopFilter {
     }
 
     func apply(to input: CIImage, time: Double, pointer: CGPoint, spectrum: [Float],
-               canvas: CIImage, previousLayers: [Int: CIImage] = [:]) throws -> CIImage {
+               canvas: CIImage, previousLayers: [Int: CIImage] = [:], renderer: SurfaceRenderer? = nil) throws -> CIImage {
         let box = input.extent
         guard (1...16_384).contains(box.width), (1...16_384).contains(box.height),
               box.width * box.height <= 16_777_216, box.minX.isFinite, box.minY.isFinite,
@@ -146,6 +146,10 @@ struct WorkshopFilter {
         let frame = WorkshopFrame(rect: box, values: tracks.mapValues { $0.at(time) },
                                   time: time.truncatingRemainder(dividingBy: 432_000),
                                   pointer: CGPoint(x: Double(pointer.x).clamped(to: 0...1), y: Double(pointer.y).clamped(to: 0...1)))
+        if kind == .nitro, let renderer, renderer.texture(for: input) != nil, let noise, map == nil,
+           referenceID == nil, box.origin == .zero, box == box.integral {
+            return try renderer.nitro(input, noise: noise, mask: mask, frame: frame, writeAlpha: (flags["WRITEALPHA"] ?? 0) > 0)
+        }
         let result: CIImage
         if let referenceID, previousLayers[referenceID] == nil {
             throw SceneDrawingError.invalid("unavailable effect layer")
@@ -175,6 +179,9 @@ struct WorkshopFilter {
         default:
             result = try filter(input, frame: frame, map: map?.frame(at: time) ?? noise, spectrum: spectrum)
         }
+        // An idle cursor ripple has no waves. Preserve the exact backing
+        // texture instead of blending the image with itself through a mask.
+        if result === input { return input }
         // A translated or scaled source can have a smaller extent. Keep the
         // entire original layer so the next effect sees stable coordinates.
         let cropped = result.cropped(to: box)

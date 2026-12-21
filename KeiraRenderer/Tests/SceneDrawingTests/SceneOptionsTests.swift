@@ -255,4 +255,72 @@ final class SceneOptionsTests: XCTestCase {
         let invalid = try selected([["text": ["value": "old", "script": "export function update() { eval(); }"]]])
         XCTAssertThrowsError(try strict.textTrack(invalid[0]["text"]))
     }
+
+    func testMissingMixerLaneWithLiveFactorOnlyUsesSavedValueForUnconditionalReads() throws {
+        let writer: Object = ["visible": ["value": true, "script":
+            "export function mediaThumbnailChanged(event) { shared.theme = event.primaryColor; }"]]
+        let factor: Object = ["alpha": ["value": 1, "script":
+            "export function init(v) { shared.factor = 0.5; return v; }"]]
+        let mixer = """
+            export function update(c) {
+                const amount = Math.abs(shared.theme.x * shared.factor);
+                return new Vec3(amount);
+            }
+            """
+        let fallback: Object = ["color": ["value": "1 0 0", "script": mixer]]
+        let guarded: Object = ["color": ["value": "0 1 0", "script":
+            "export function update(c) { return shared.theme && shared.theme.x ? new Vec3(1) : c; }"]]
+        let data = try JSONSerialization.data(withJSONObject: ["objects": [writer, factor, fallback, guarded]])
+        var skipped = 0
+        let scene = try document(data, limit: 1_048_576, sceneScriptEnabled: true,
+                                 onDisabledScript: { skipped += 1 })
+        let objects = try XCTUnwrap(scene["objects"] as? [Object])
+        XCTAssertEqual(skipped, 2)
+        XCTAssertNil((objects[2]["color"] as? Object)?["script"])
+        XCTAssertNotNil((objects[3]["color"] as? Object)?["script"])
+    }
+
+    func testUnsupportedArrayFallbackStopsAtFirstUnsupportedTokenAndNeverExecutes() throws {
+        func parse(_ source: String, saved: Bool = true) throws -> Int {
+            var binding: Object = ["script": source]
+            if saved { binding["value"] = 0.5 }
+            let data = try JSONSerialization.data(withJSONObject: ["objects": [["alpha": binding]]])
+            var skipped = 0
+            let scene = try document(data, limit: 1_048_576, sceneScriptEnabled: true,
+                                     onDisabledScript: { skipped += 1 })
+            let layer = try XCTUnwrap((scene["objects"] as? [Object])?.first)
+            let bindings = try Bindings([:], sceneScriptEnabled: true)
+            let alpha = try bindings.track(layer, "alpha", .white)
+            try bindings.validateScripts(in: scene)
+            try bindings.beginFrame(time: 1, canvas: .zero, size: .zero, pointer: nil)
+            XCTAssertEqual(alpha.at(1).x, 0.5)
+            return skipped
+        }
+        let suffix = String(repeating: ";", count: 2048)
+        let array = "var history = [0, 0]; export function update() { return 1 / 0; }"
+        XCTAssertEqual(try parse(array + suffix), 1)
+        XCTAssertEqual(try parse("let tracks = [[], []]; export function update() { return 1; }"), 1)
+        XCTAssertEqual(try parse("let a = []; export function update() { a[0] += 1; return 1; }"), 1)
+        XCTAssertEqual(try parse("""
+            // var tracks = [0];
+            let labels = ["const tracks = [1];", "ok"];
+            export function update(v) { return labels[1] == "ok" ? v : 0; }
+            """), 0)
+        XCTAssertThrowsError(try parse(array, saved: false))
+        XCTAssertThrowsError(try parse(suffix + array))
+        XCTAssertThrowsError(try parse("// var a = [0];\n" + suffix + array))
+        XCTAssertThrowsError(try parse("let label = 'var a = [0];';" + suffix))
+        XCTAssertThrowsError(try parse(array + String(repeating: " ", count: 16_384)))
+        XCTAssertThrowsError(try SceneScriptProgram(array + suffix))
+    }
+
+    func testEditorMetadataOnlyScriptLeavesSavedValueUntouched() throws {
+        let bindings = try Bindings([:], sceneScriptEnabled: true)
+        let metadata = "'use strict'; export let __workshopId = '123'; /* export function update() {} */"
+        let track = try bindings.track(["alpha": ["value": 0.75, "script": metadata]], "alpha", .zero)
+        try bindings.beginFrame(time: 1, canvas: .zero, size: .zero, pointer: nil)
+        XCTAssertEqual(track.at(1).x, 0.75)
+        XCTAssertThrowsError(try SceneScriptProgram(metadata + " var other = 1;"))
+        XCTAssertThrowsError(try SceneScriptProgram("export let __workshopId = engine.runtime;"))
+    }
 }

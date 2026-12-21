@@ -8,8 +8,9 @@ final class ParticleBursts {
     struct Launch {
         let position: SIMD2<Double>
         let velocity: SIMD2<Double>
-        let random: UInt64
         let lifetime: Double
+        let size, rotation, spin, opacity: Double
+        let color: Vector
     }
 
     static let sizes = 512...32_768

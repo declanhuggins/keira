@@ -8,6 +8,14 @@ struct ScriptVariable {
 }
 
 struct ScriptState {
+    struct Timer {
+        let id: UInt64
+        var deadline: Double
+        let interval: Double?
+        let body: [SceneScriptProgram.Statement]
+        var captured: [[String: ScriptVariable]]
+    }
+
     struct Animation {
         let from, to: Vector
         let start, duration: Double
@@ -27,10 +35,13 @@ struct ScriptState {
     }
 
     var animation: Animation?
+    var timers = [Timer]()
+    var nextTimer: UInt64 = 0
     var value: Vector
     var text: String?
     var randomState: UInt64
     var initialized = false
+    var alignment = [String: String]()
     var hover: ScriptCursor?
     var globals = [String: ScriptVariable]()
 
@@ -105,6 +116,7 @@ final class ScriptEvaluator {
             state.value = animation.sample(frame.time)
             if frame.time >= animation.start + animation.duration { state.animation = nil }
         }
+        if !state.timers.isEmpty { try runTimers() }
         if !state.initialized {
             _ = try execute(slot.program.globals)
             try event(.initialize, argument: current, writesProperty: true)
@@ -157,6 +169,24 @@ final class ScriptEvaluator {
             case .assign(let name, let field, let operation, let expr):
                 let rhs = try evaluate(expr)
                 try assign(name, field: field, operation: operation, rhs: rhs)
+            case .appendNumber(let name, let expression):
+                let value = try evaluate(expression).scalar()
+                try editNumbers(name) { values in
+                    guard values.count < 64 else { throw SceneDrawingError.budget("SceneScript numeric array") }
+                    values.append(value)
+                }
+            case .writeNumber(let name, let counter, let operation, let expression):
+                let index = try Int(exactly: evaluate(.variable(counter)).scalar())
+                let value = try evaluate(expression)
+                try editNumbers(name) { values in
+                    guard let index, values.indices.contains(index) else { throw Value.invalid }
+                    let result = try operation == "=" ? value :
+                        Value.number(values[index]).operation(String(operation.prefix(1)), value)
+                    values[index] = try result.checked().scalar()
+                }
+            case .textureRate(let expression):
+                guard let index = slot.layer else { throw Value.invalid }
+                _ = try frame.textures.update(index, method: nil, args: [evaluate(expression)], frame: frame)
             case .invoke(let expression):
                 _ = try evaluate(expression)
             case .forEach(let name, let item, let index, let body):
@@ -197,12 +227,37 @@ final class ScriptEvaluator {
         scopes.indices.last { scopes[$0][name] != nil }
     }
 
+    /// Flat numeric storage belongs to the staged variable. Arrays do
+    /// not alias across bindings, helper arguments or failed frames.
+    private func editNumbers(_ name: String, _ edit: (inout [Double]) throws -> Void) throws {
+        let index = local(name)
+        guard var variable = index.flatMap({ scopes[$0][name] }) ?? state.globals[name] else { throw Value.invalid }
+        var values: [Double]
+        switch variable.value {
+        case .labels(let list) where list.isEmpty: values = []
+        case .samples(let list): values = list
+        default: throw Value.invalid
+        }
+        try edit(&values)
+        variable.value = .samples(values)
+        if let index { scopes[index][name] = variable } else { state.globals[name] = variable }
+    }
+
     private func assign(_ name: String, field: String?, operation: String, rhs: Value) throws {
         func combine(_ old: Value) throws -> Value {
             guard operation != "=" else { return rhs }
             return try old.operation(String(operation.prefix(1)), rhs).checked()
         }
         if name == "thisLayer" || name == "thisObject" {
+            if name == "thisLayer", slot.layer != nil, operation == "=", case .text(let text) = rhs,
+               let field, field == "horizontalalign" || field == "verticalalign" {
+                if field == "horizontalalign" {
+                    state.alignment[field] = ["center", "right"].contains(text) ? text : "left"
+                } else {
+                    state.alignment[field] = ["top", "bottom"].contains(text) ? text : "center"
+                }
+                return
+            }
             guard field == slot.field else { throw SceneDrawingError.unsupported("cross-property SceneScript assignment") }
             try publish(combine(current))
             return
@@ -216,6 +271,11 @@ final class ScriptEvaluator {
             throw Value.invalid
         }
         if let field {
+            if case .textureAnimation(let layer) = variable.value, field == "rate" {
+                let value = try combine(.number(frame.textures.rate(layer)))
+                _ = try frame.textures.update(layer, method: nil, args: [value], frame: frame)
+                return
+            }
             guard let component = Value.component(field), case .vector(var vector, let width) = variable.value,
                   component < width else { throw Value.invalid }
             vector[component] = try combine(.number(vector[component])).scalar()
@@ -239,12 +299,19 @@ final class ScriptEvaluator {
             switch name {
             case "shared": return .namespace(.shared)
             case "Math": return .namespace(.math)
+            case "Array": return .namespace(.array)
             case "Vec3": return .namespace(.vec3)
             case "Date": return .namespace(.date)
             case "engine": return .namespace(.engine)
             case "scriptProperties": return .namespace(.controls)
             case "input": return .namespace(.input)
-            case "thisLayer", "thisObject": return .namespace(.layer)
+            case "thisScene": return .namespace(.scene)
+            case "thisLayer":
+                if let index = slot.layer, frame.layers[index] != nil {
+                    return scopes.isEmpty ? .undefined : .layer(index)
+                }
+                return .namespace(.layer)
+            case "thisObject": return .namespace(.layer)
             default: throw SceneDrawingError.unsupported("SceneScript identifier")
             }
         case .member(let base, let name): return try member(evaluate(base), name)
@@ -267,10 +334,52 @@ final class ScriptEvaluator {
                 }
                 return .text(labels[index])
             }
+            if case .samples(let values) = value {
+                guard let index = try Int(exactly: index.scalar()), values.indices.contains(index) else { throw Value.invalid }
+                return .number(values[index])
+            }
+            if case .arguments(let args) = value {
+                guard let index = try Int(exactly: index.scalar()), args.indices.contains(index) else { throw Value.invalid }
+                return args[index]
+            }
             guard case .bands(let resolution, let channel) = value else { throw Value.invalid }
             return try frame.audio(channel, resolution: resolution, index: index.scalar())
+        case .sum(let base):
+            let samples = try evaluate(base)
+            let count: Int
+            switch samples {
+            case .samples(let values): count = values.count
+            case .arguments(let args): count = args.count
+            case .bands(let resolution, _): count = resolution
+            default: throw Value.invalid
+            }
+            guard count > 0 else { throw Value.invalid }
+            var total = 0.0
+            for index in 0..<count {
+                try frame.budget.step()
+                switch samples {
+                case .samples(let values): total += values[index]
+                case .arguments(let args): total += try args[index].scalar()
+                case .bands(_, let channel):
+                    total += try frame.audio(channel, resolution: count, index: Double(index)).scalar()
+                default: throw Value.invalid
+                }
+            }
+            return try Value.number(total).checked()
         case .helper(let name, let args):
             return try invoke(name, args.map(evaluate))
+        case .timer(let repeats, let delay, let body):
+            let seconds = try delay.map { try evaluate($0).scalar() / 1000 } ?? 0
+            if repeats && seconds <= 0 { return .undefined }
+            let deadline = frame.time + max(0, seconds)
+            guard !scopes.isEmpty, deadline.isFinite, state.timers.count < 16,
+                  scopes.reduce(0, { $0 + $1.count }) <= 32, state.nextTimer < UInt64.max else {
+                throw SceneDrawingError.budget("SceneScript timers")
+            }
+            state.nextTimer += 1
+            state.timers.append(.init(id: state.nextTimer, deadline: deadline, interval: repeats ? seconds : nil,
+                                      body: body, captured: scopes))
+            return .timerHandle(state.nextTimer)
         case .call(let base, let method, let args):
             let receiver = try base.map { try evaluate($0) }
             return try call(receiver, method, args.map(evaluate)).checked()
@@ -334,12 +443,23 @@ final class ScriptEvaluator {
         case .namespace(.changes): return changes[field] ?? .undefined
         case .namespace(.layer):
             if field == slot.field { return current }
+        case .layer(let index):
+            if index == slot.layer, field == slot.field { return current }
+            guard let layer = frame.layers[index] else { throw Value.invalid }
+            return try layer.value(field, frame: frame).checked()
+        case .textureAnimation(let index):
+            if field == "rate" { return .number(frame.textures.rate(index)) }
+            if field == "frameCount", let layer = frame.layers[index] { return .number(Double(layer.frameEnds.count)) }
         case .audio(let resolution):
             if let channel = Value.Channel(rawValue: field) { return .bands(resolution, channel) }
         case .text(let text):
             if field == "length" { return .number(Double(text.utf16.count)) }
         case .labels(let labels):
             if field == "length" { return .number(Double(labels.count)) }
+        case .samples(let values):
+            if field == "length" { return .number(Double(values.count)) }
+        case .arguments(let args):
+            if field == "length" { return .number(Double(args.count)) }
         case .bands(let resolution, _):
             if field == "length" { return .number(Double(resolution)) }
         case .vector(let vector, let width):
@@ -367,6 +487,18 @@ final class ScriptEvaluator {
             return try Value.construct(method, args)
         }
         switch receiver {
+        case .namespace(.array) where method == .isArray && args.count == 1:
+            switch args[0] {
+            case .samples, .arguments, .labels, .bands: return .boolean(true)
+            default: return .boolean(false)
+            }
+        case .namespace(.scene): return try frame.layers.query(method, args)
+        case .layer(let index) where method == .getParent && args.isEmpty:
+            return frame.layers.reference(frame.layers[index]?.parent)
+        case .layer(let index) where method == .getTextureAnimation && args.isEmpty && index == slot.layer:
+            return frame.layers[index]?.frameEnds.isEmpty == false ? .textureAnimation(index) : .undefined
+        case .textureAnimation(let index):
+            return try frame.textures.update(index, method: method, args: args, frame: frame)
         case .namespace(.math) where method == .random && args.isEmpty: return .number(state.random())
         case .namespace(.math): return try Value.math(method, args)
         case .namespace(.weMath): return try Value.weMath(method, args)
@@ -392,6 +524,8 @@ final class ScriptEvaluator {
             }
         case .text(let string) where method == .slice || method == .substring:
             return try Value.slice(string, args, allowNegative: method == .slice)
+        case .text(let string) where method == .replace:
+            return try Value.replace(string, args)
         case .text, .number, .boolean:
             guard method == .toString, args.isEmpty else { throw Value.invalid }
             return try .text(receiver.string())
@@ -417,15 +551,56 @@ final class ScriptEvaluator {
 }
 
 private extension ScriptEvaluator {
+    /// Run at most one callback per timer per accepted tick. Missed
+    /// intervals advance the deadline without replaying unbounded work.
+    func runTimers() throws {
+        let due = state.timers.filter { $0.deadline <= frame.time }.sorted {
+            $0.deadline == $1.deadline ? $0.id < $1.id : $0.deadline < $1.deadline
+        }
+        for timer in due {
+            try frame.budget.step()
+            guard let index = state.timers.firstIndex(where: { $0.id == timer.id }) else { continue }
+            if let interval = timer.interval {
+                let phase = (frame.time - timer.deadline).truncatingRemainder(dividingBy: interval)
+                state.timers[index].deadline = frame.time + (interval - phase)
+            } else {
+                state.timers.remove(at: index)
+            }
+            scopes = timer.captured
+            defer { scopes.removeAll(keepingCapacity: true) }
+            _ = try executeBlock(timer.body)
+            if let index = state.timers.firstIndex(where: { $0.id == timer.id }) {
+                state.timers[index].captured = scopes
+            }
+        }
+    }
+
     func invoke(_ name: String, _ args: [Value]) throws -> Value {
-        guard let helper = slot.program.helpers[name], helper.parameters.count == args.count,
+        if args.isEmpty, slot.program.helpers[name] == nil {
+            guard case .timerHandle(let id) = try evaluate(.variable(name)) else { throw Value.invalid }
+            state.timers.removeAll { $0.id == id }
+            return .undefined
+        }
+        guard let helper = slot.program.helpers[name], helper.accepts(args.count),
               local(name) == nil, state.globals[name] == nil else { throw Value.invalid }
         // Top-level helpers see their parameters and script globals only.
         // The caller's block locals never become visible to the callee.
         let caller = scopes
         var parameters = [String: ScriptVariable]()
-        for (key, value) in zip(helper.parameters, args) {
+        for (index, key) in helper.parameters.enumerated() {
+            let input = args.indices.contains(index) ? args[index] : .undefined
+            let value = input == .undefined ? helper.defaults[index] ?? .undefined : input
             parameters[key] = ScriptVariable(value: value, constant: false)
+        }
+        if let rest = helper.rest {
+            let tail = Array(args.dropFirst(helper.parameters.count))
+            for value in tail {
+                switch value {
+                case .number, .boolean, .text, .undefined, .vector, .samples, .labels: break
+                default: throw Value.invalid
+                }
+            }
+            parameters[rest] = ScriptVariable(value: .arguments(tail), constant: false)
         }
         scopes = [parameters]
         defer { scopes = caller }

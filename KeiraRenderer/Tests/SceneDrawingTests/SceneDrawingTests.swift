@@ -113,6 +113,30 @@ final class SceneDrawingTests: XCTestCase {
         XCTAssertEqual(pixel(frame, 40, 40), [0, 0, 255, 255])
     }
 
+    func testOrthographicZoomAnimatesAroundTheCameraCenter() throws {
+        let marker: Object = ["image": "red.png", "size": "6 6", "origin": "60 45 0"]
+        let curve: Object = ["options": ["fps": 30, "length": 30, "mode": "single"],
+                             "c0": [["frame": 0, "value": 2], ["frame": 30, "value": 1]]]
+        let scene = try composition([base, marker], general: ["zoom": ["value": 1, "animation": curve]])
+        XCTAssertFalse(scene.isStatic)
+        let near = try scene.frame(at: 0, size: size, pointer: nil)
+        XCTAssertEqual(pixel(near, 70, 50), [255, 0, 0, 255])
+        XCTAssertEqual(pixel(near, 60, 45), [0, 0, 255, 255])
+        let far = try scene.frame(at: 2, size: size, pointer: nil)
+        XCTAssertEqual(pixel(far, 70, 50), [0, 0, 255, 255])
+        XCTAssertEqual(pixel(far, 60, 45), [255, 0, 0, 255])
+    }
+
+    func testOrthographicZoomUsesBoundSettingUnderStretch() throws {
+        let marker: Object = ["image": "red.png", "size": "6 6", "origin": "60 45 0"]
+        let scene = try composition([base, marker], general: ["zoom": ["user": "magnification", "value": 1]])
+        try scene.update(properties: ["magnification": "2"])
+        XCTAssertTrue(scene.isStatic)
+        let wide = try scene.frame(at: 0, size: CGSize(width: 200, height: 80), pointer: nil, stretch: true)
+        XCTAssertEqual(pixel(wide, 140, 50), [255, 0, 0, 255])
+        XCTAssertEqual(pixel(wide, 120, 45), [0, 0, 255, 255])
+    }
+
     func testAuthoredParallaxSeparatesOriginFromMouseAndMovesChildrenOnce() throws {
         let background: Object = ["image": "blue.png", "size": "100 80", "parallaxDepth": "0 0"]
         let parent: Object = ["id": 12, "image": "red.png", "size": "4 4", "origin": "70 30 0"]
@@ -648,6 +672,31 @@ extension SceneDrawingTests {
         XCTAssertEqual(try sample(["bounds": "0 0"], flags: ["PULSEALPHA": 0]), 255)
     }
 
+    func testReducedRippleFiltersFineDetailsBeforeDisplacingTheSurface() throws {
+        try requireMetal()
+        let white: [UInt8] = [255, 255, 255, 255], black: [UInt8] = [0, 0, 0, 255]
+        let stripe = white + black + black + white
+        let bytes = Data(Array(repeating: stripe, count: 100 * 320).joined())
+        let rgb = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let image = CIImage(bitmapData: bytes, bytesPerRow: 1600, size: CGSize(width: 400, height: 320),
+                            format: .RGBA8, colorSpace: rgb)
+        try context.writePNGRepresentation(of: image, to: directory.appendingPathComponent("stripes.png"),
+                                           format: .RGBA8, colorSpace: rgb)
+        let effect: Object = ["file": "effects/waterripple/effect.json",
+                              "passes": [["constantshadervalues": ["ripplestrength": 0.1]]]]
+        let resources = SceneResources(try SceneArchive(manifestURL: write("scene.json", ["objects": [base]])))
+        let ripple = try XCTUnwrap(LayerEffect(effect, bindings: Bindings([:]), resources: resources))
+        XCTAssertTrue(ripple.samplesSource(at: 0.51))
+        XCTAssertFalse(ripple.samplesSource(at: 0.5))
+        XCTAssertFalse(ripple.samplesSource(at: 0.49))
+        let layer: Object = ["image": "stripes.png", "size": "100 80", "effects": [effect]]
+        let graph = try composition([layer])
+        for time in [0.0, 0.5] {
+            let output = try graph.frame(at: time, size: size, pointer: nil)
+            XCTAssertEqual(Int(pixel(output, 50, 40)[0]), 128, accuracy: 2)
+        }
+    }
+
     func testRippleScaleAliasAndIndependentScrollClock() throws {
         try requireMetal()
         let path = try write("scene.json", ["objects": [base]])
@@ -837,6 +886,53 @@ extension SceneDrawingTests {
         }
     }
 
+    func testQuarterBlurReconstructsAtZeroScaleAndCombinesInsideFinalMask() throws {
+        try requireMetal()
+        let resources = try SceneResources(SceneArchive(manifestURL: write("scene.json", [:])))
+        let area = CGRect(x: 0, y: 0, width: 64, height: 64)
+        let mask = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 32, height: 64))
+            .composited(over: CIImage(color: .black).cropped(to: area))
+        try context.writePNGRepresentation(of: mask, to: directory.appendingPathComponent("matte.png"),
+                                           format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
+        let input = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 16, height: 64))
+            .composited(over: CIImage(color: .blue).cropped(to: area))
+        let pass: Object = ["constantshadervalues": ["scale": "0 0"]]
+        let output: Object = ["constantshadervalues": ["compositecolor": "1 0 0"],
+                              "textures": [NSNull(), "matte.png", NSNull()] as [Any]]
+        let blur = try CompositionBlur([[:], pass, pass, output], bindings: Bindings([:]), resources: resources)
+        let image = try blur.apply(input, time: 0, magnification: CGSize(width: 1, height: 1))
+        XCTAssertEqual(pixel(image, 4, 4), [255, 0, 0, 255])
+        XCTAssertEqual(pixel(image, 48, 4), [0, 0, 255, 255])
+        XCTAssertGreaterThan(pixel(image, 16, 4)[0], 5)
+        XCTAssertLessThan(pixel(image, 16, 4)[0], 175)
+        for invalid in [["_rt_canvas"], ["", "_rt_canvas"], ["", "../escape.png"]] {
+            XCTAssertThrowsError(try CompositionBlur([[:], pass, pass, ["textures": invalid]],
+                                                     bindings: Bindings([:]), resources: resources))
+        }
+    }
+
+    func testQuarterBlurUnderCutoutAndPreservedAlpha() throws {
+        try requireMetal()
+        let resources = try SceneResources(SceneArchive(manifestURL: write("scene.json", [:])))
+        let area = CGRect(x: 0, y: 0, width: 96, height: 64)
+        let input = CIImage(color: .white).cropped(to: CGRect(x: 32, y: 16, width: 32, height: 32))
+            .composited(over: CIImage(color: .clear).cropped(to: area))
+        func draw(_ mode: Int, alpha: Int = 1) throws -> CIImage {
+            let out: Object = ["combos": ["COMPOSITE": mode, "BLURALPHA": alpha, "BLENDMODE": 7],
+                               "constantshadervalues": ["compositealpha": 0.5]]
+            let blur = try CompositionBlur([[:], [:], [:], out], bindings: Bindings([:]), resources: resources)
+            return try blur.apply(input, time: 0, magnification: CGSize(width: 1, height: 1))
+        }
+        XCTAssertEqual(pixel(try draw(0, alpha: 0), 30, 30)[3], 0)
+        for mode in [1, 2, 3] {
+            let image = try draw(mode)
+            XCTAssertEqual(pixel(image, 48, 30)[3], mode == 3 ? 0 : 255)
+            XCTAssertGreaterThan(pixel(image, 30, 30)[3], 5)
+            XCTAssertLessThan(pixel(image, 30, 30)[3], 128)
+        }
+        XCTAssertThrowsError(try draw(4))
+    }
+
     func testProceduralShaftsProduceLightOnlyInsideQuad() throws {
         try requireMetal()
         let pass: Object = ["constantshadervalues": ["point0": "0.2 0.2", "point1": "0.8 0.2",
@@ -848,6 +944,24 @@ extension SceneDrawingTests {
         XCTAssertGreaterThan(pixel(output, 50, 40)[0], 30)
         XCTAssertEqual(pixel(output, 5, 40), [0, 0, 255, 255])
         XCTAssertThrowsError(try composition([base, ["shape": "quad"]]))
+    }
+
+    func testRadialLightHonorsAngularSectorRadiusAndAdditiveExposure() throws {
+        try requireMetal()
+        let settings: Object = ["rayradius": 0.22, "rayfeather": "0.01 0.02", "noiseamount": 0,
+                                "rayscale": "0 0", "colorastart": "1 0 0", "colorend": "1 0 0",
+                                "rayzstartangle": 0.75, "rayzzendangle": 0.25]
+        let pass: Object = ["constantshadervalues": settings, "combos": ["DIRECTDRAW": 1, "RAYMODE": 1]]
+        let effect: Object = ["file": "effects/lightshafts/effect.json", "passes": [pass]]
+        let scene = try composition([base, ["shape": "quad", "effects": [effect]]])
+        let output = try scene.frame(at: 0, size: size, pointer: nil)
+        // Radius excludes the center of the light. The sector crosses
+        // zero turns and lights only the right-hand annulus.
+        XCTAssertEqual(pixel(output, 58, 40), [0, 0, 255, 255])
+        let lit = pixel(output, 77, 40)
+        XCTAssertGreaterThan(lit[0], 30)
+        XCTAssertEqual(lit[2], 255)
+        XCTAssertEqual(pixel(output, 23, 40), [0, 0, 255, 255])
     }
 
     func testUnsizedLightQuadUsesTopOriginWithinProjection() throws {

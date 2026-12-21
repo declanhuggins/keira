@@ -101,8 +101,10 @@ extension WorkshopFilter {
             let scale = (v["cursorscale"] ?? .white) * (v["cursorscalemultiplier"] ?? .white)
             let cap = v["cursorscalelimit"] ?? .white
             let dx = abs(cap.x).clamped(to: 0...4), dy = abs(cap.y).clamped(to: 0...4)
-            return shifted(((Double(f.pointer.x) - 0.5) * scale.x).clamped(to: -dx...dx) * 0.1,
-                           ((0.5 - Double(f.pointer.y)) * scale.y).clamped(to: -dy...dy) * 0.1)
+            // The signed cursor spans -1...1. A unit of iris travel moves
+            // one thousandth of the layer, in the image's own coordinates.
+            return shifted(((2 * Double(f.pointer.x) - 1) * scale.x).clamped(to: -dx...dx) * 0.001,
+                           ((2 * Double(f.pointer.y) - 1) * scale.y).clamped(to: -dy...dy) * 0.001)
         case .swing:
             let a = v["point0"] ?? .zero, z = v["point1"] ?? Vector(1,0,0,0)
             let pivot = a + (z - a) * f.factor("center", 0.5)

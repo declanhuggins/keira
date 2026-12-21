@@ -107,19 +107,34 @@ struct WorkshopGradient {
             let pivotX = sample[5].x.clamped(to: -2...3), pivotY = sample[6].x.clamped(to: -2...3)
             let low = sample[7].x.clamped(to: -2...2)
             let high = max(low + 0.001, sample[8].x.clamped(to: 0.001...3))
-            let start = max(0, -low) / (high - low)
-            let inside = sample[3].x < 0 ? alpha : 0.0, outside = alpha - inside
+            // The thresholds describe squared UV distance, normalized so
+            // the corner of a centered, unit-scale layer is one. Convert
+            // the linear radius to that interval before smoothing the fade.
             let unit = max(box.width, box.height)
+            let radius = sqrt(0.5 * scale) * unit
+            let inner = sqrt(max(0, low)), outer = sqrt(high)
+            let span = outer - inner, range = high - low
             guard let gradient = CIFilter(name: "CIRadialGradient", parameters: [
                 "inputCenter": CIVector(x: offset * unit, y: offset * unit),
-                "inputRadius0": max(0, low) * 0.7 * scale * unit, "inputRadius1": high * 0.7 * scale * unit,
-                "inputColor0": color(0, inside + (outside - inside) * start), "inputColor1": color(0, outside)
+                "inputRadius0": inner * radius, "inputRadius1": outer * radius,
+                "inputColor0": CIColor.clear, "inputColor1": CIColor.white
             ])?.outputImage else { throw SceneDrawingError.unsupported("radial gradient") }
+            let start = sample[3].x < 0 ? alpha : 0.0, delta = alpha - 2 * start
+            let tint = color(0, 1)
+            let field = gradient.applyingFilter("CIColorPolynomial", parameters: [
+                "inputAlphaCoefficients": CIVector(x: max(0, -low) / range, y: 2 * inner * span / range,
+                                                    z: span * span / range, w: 0)
+            ]).applyingFilter("CIColorPolynomial", parameters: [
+                "inputRedCoefficients": CIVector(x: tint.red, y: 0, z: 0, w: 0),
+                "inputGreenCoefficients": CIVector(x: tint.green, y: 0, z: 0, w: 0),
+                "inputBlueCoefficients": CIVector(x: tint.blue, y: 0, z: 0, w: 0),
+                "inputAlphaCoefficients": CIVector(x: start, y: 0, z: 3 * delta, w: -2 * delta)
+            ])
             let transform = CGAffineTransform(a: box.width / unit, b: -skew * box.height / unit,
                                               c: skew * box.width / unit, d: box.height / unit,
                                               tx: box.minX - pivotY * skew * box.width,
                                               ty: box.minY + pivotX * skew * box.height)
-            return atop(gradient.transformed(by: transform).cropped(to: box))
+            return atop(field.transformed(by: transform).cropped(to: box))
         case .blend(let writeAlpha):
             guard let overlay else { throw SceneDrawingError.invalid("gradient sampler") }
             let amount = sample[0].x.clamped(to: 0...1), opacity = sample[1].x.clamped(to: 0...1)

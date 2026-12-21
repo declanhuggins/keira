@@ -54,11 +54,11 @@ struct WorkshopLens {
         secondary = maps[2]
     }
 
-    func apply(to input: CIImage, time: Double, pointer: CGPoint) throws -> CIImage {
+    func apply(to input: CIImage, time: Double, pointer: CGPoint, canvasScale: Double) throws -> CIImage {
         let box = input.extent
         guard (1...16_384).contains(box.width), (1...16_384).contains(box.height),
               box.width * box.height <= 16_777_216, box.minX.isFinite, box.minY.isFinite,
-              time.isFinite, pointer.x.isFinite, pointer.y.isFinite else {
+              time.isFinite, pointer.x.isFinite, pointer.y.isFinite, canvasScale.isFinite, canvasScale > 0 else {
             throw SceneDrawingError.budget("lens dimensions")
         }
         let controls = inputs.map { $0.at(time) }
@@ -68,7 +68,9 @@ struct WorkshopLens {
         if flare {
             result = try sun(input, time: time, pointer: pointer, controls: controls)
         } else {
-            let radius = (controls[1].x * 12).clamped(to: 0...32)
+            // Project layers read the rendered canvas. Convert the authored
+            // radius to those pixels before enforcing the filter budget.
+            let radius = (controls[1].x * 12 * canvasScale).clamped(to: 0...32)
             guard radius > 0.01 else { return input }
             let power = controls[2].x.clamped(to: 0.5...5)
             var source = input.clampedToExtent()

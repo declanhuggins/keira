@@ -32,13 +32,22 @@ on the selected layers still run, including clock, date and language changes.
 The provider can retain a serialized value for an unsupported cursor or
 media callback, layer lookup, texture animation lookup or string replacement
 on selected layer and effect properties. This requires an explicit saved value.
-A tint that reads vector components only from skipped writers or directly
-forwards a missing color can retain its saved value. A text queue that
-depends entirely on missing media labels can also retain saved text. A
-live writer or a script-defined alternate value keeps the binding active. Particle instance rate uses the saved rate
-to keep births reproducible on a seek. These substitutions leave property
-overrides intact and count toward the reported skipped bindings. Budget
-violations, general syntax errors and runtime failures still fail playback.
+A tint that starts by reading an unavailable vector component or directly
+forwards a missing media color can retain its saved value. A text queue
+that depends entirely on missing media labels can also retain saved text.
+A live writer or a script-defined alternate value keeps the binding active.
+Particle instance rate uses the saved rate to keep births reproducible on
+a seek. These substitutions preserve user overrides and count toward the
+reported skipped bindings.
+
+Some audio analyzers use mutable history arrays. A numeric or nested array
+literal or an unsupported indexed assignment can trigger the same counted
+fallback. The parser stops at the unsupported construct and discards the
+entire binding's program, including its initializers. Quoted examples and
+comments do not trigger array fallback. The entire source still counts
+toward the document and per-script byte limits. Reaching the token limit
+before recognizing an unsupported construct fails loading. Ordinary syntax
+errors and runtime failures still fail playback.
 
 ## Runtime
 
@@ -60,6 +69,28 @@ fail the frame before publishing any of that frame’s script values.
   undefined values. Scripts read earlier writes in binding order. The
   scene publishes the shared changes together with all property outputs,
   and discards them on a failed frame or rewind.
+- [Scene lookups](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/IScene.html)
+  support `thisScene.getLayer` by zero-based index or editor name, with a
+  string ID as fallback. `getLayerByID` and `getLayerCount` use the selected
+  graph. [Layer references](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/ILayer.html)
+  support `getParent()` chains, name, local origin, scale, angles in degrees,
+  authored size, visibility, alpha and color. Missing references use the
+  interpreter's undefined value. References read the last published script
+  values and sample timelines at the current time. They cannot mutate other
+  layers or escape through `shared`. A binding can assign its own
+  [text alignment](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/ITextLayer.html)
+  via `thisLayer.horizontalalign` or `thisLayer.verticalalign`.
+  When `limitwidth` is enabled, a `maxwidth` track can reflow a label.
+  Core Text wraps at word and grapheme boundaries. Wrapped and explicit
+  lines share the 64-line limit and existing raster size limits.
+- [Texture animation](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/ITextureAnimation.html)
+  supports `thisLayer.getTextureAnimation()` on decoded atlas frames.
+  Scripts can inspect `frameCount`, `rate`, `getFrame()` and `isPlaying()`,
+  select a zero-based frame with `setFrame()`, change speed, and call
+  `play()`, `pause()`, `stop()` or `join()`. A local playback clock follows
+  authored frame durations until it rejoins the shared clock. Rewinding
+  resets private clocks. Frame indices must be valid integers and the
+  absolute speed factor cannot exceed 1,000.
 - [User property changes](https://docs.wallpaperengine.io/en/scene/scenescript/reference/event/applyUserProperties.html)
   deliver all properties on startup and changed keys during live edits.
   The launch protocol supplies strings, so the renderer infers booleans,
@@ -75,6 +106,17 @@ fail the frame before publishing any of that frame’s script values.
   target for the current binding, an optional start value, a duration and
   delay in seconds or milliseconds, and linear or quadratic easing. A newer
   animation replaces the existing one. Callbacks and cancellation handles
+  for animations are unsupported.
+- [Engine timers](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/IEngine.html)
+  use playback time in milliseconds. `engine.setTimeout` accepts an optional
+  delay and `engine.setInterval` requires a delay. A nonpositive interval
+  returns an empty handle. Callbacks can be named zero-argument helpers or
+  `() => { ... }` blocks. Locals are captured by value. Call the variable
+  that received the timer handle to cancel it. Timers run before the next
+  due update and coalesce missed intervals into one callback per tick.
+  A rewind discards all timers. A failed frame rolls back timer changes.
+  Each binding can retain up to 16 timers with at most 32 captured
+  variables each. Top-level scheduling and nested callback declarations
   are unsupported.
 - Numeric timelines accept both a common keyframe list and independent
   exported `c0` through `c3` channels with `options`. The latter support
@@ -114,11 +156,16 @@ fail the frame before publishing any of that frame’s script values.
   `instanceof String` check. See the [feature map](../docs/SCENE_FEATURE_COVERAGE.md)
   for remaining API gaps.
 
-- Direct calls can refer to a named, non-exported, top-level function declared
+- Empty numeric lists support up to 64 values appended with `push`.
+  Audio smoothers can update existing elements by bounded loop index,
+  test `Array.isArray` and sum a list with a simple addition reducer.
+  [Buffer tests](Tests/SceneDrawingTests/SceneScriptBufferTests.swift)
+  cover rewinding, size limits and unsupported writes.
+- Direct calls can refer to a named top-level helper declared
   anywhere in the same script. The [resize event guide](https://docs.wallpaperengine.io/en/scene/scenescript/reference/event/resizeScreen.html)
   shows this pattern. Helpers see their parameters, their own locals and the
-  script globals. Arguments are passed by value. Calls require the declared
-  number of arguments. The loader rejects cycles, missing targets and calls
+  script globals. Arguments are passed by value. Helpers may declare literal defaults and a bounded rest parameter.
+  Required arguments must be present. The loader rejects cycles, missing targets and calls
   to exported event handlers.
 - Counted `for` loops accept one integer `let` or `var` counter, a comparison
   of that counter with a bound, and a unit step toward the bound. For example,
@@ -134,12 +181,15 @@ fail the frame before publishing any of that frame’s script values.
   spherical coordinates, cross products and refraction. Vector angles are in
   degrees. Normalizing a zero vector returns zero to preserve finite output.
 - A single-item string array can supply a date separator during concatenation.
+- An otherwise empty script that contains only the editor's string
+  `__workshopId` declaration leaves the authored property unchanged.
 - [Clock scripts](https://docs.wallpaperengine.io/en/scene/scenescript/tutorial/basics.html)
   can use `Date.now()` and `new Date()` with `getTime()`, `getHours()`,
   `getMinutes()`, `getSeconds()`, `getMilliseconds()`, `getDay()`, `getDate()`,
   `getMonth()` and `getFullYear()`. Text bindings accept a string or scalar
   return value. Clock formatting supports concatenation, `toString()`,
-  `slice()`, `substring()` and fixed literal arrays of up to 64 labels.
+  `slice()`, `substring()`, a first literal match with `replace()` and fixed
+  literal arrays of up to 64 labels.
   Regular expressions, locale formatting and media callbacks are unsupported.
   `Math.random()` uses a deterministic sequence for each binding and restarts
   on rewind.

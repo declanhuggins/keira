@@ -5,7 +5,7 @@ import Foundation
 /// Values never reference arbitrary objects. A namespace names a fixed set of
 /// fields and an audio handle contains only a resolution and side.
 enum ScriptValue: Equatable {
-    enum Namespace { case engine, input, math, weMath, weColor, weVector, date, user, changes, layer, controls, vec3, shared }
+    enum Namespace { case engine, input, math, weMath, weColor, weVector, date, user, changes, scene, layer, controls, vec3, shared, array }
     enum Channel: String { case left, right, average }
 
     case undefined
@@ -14,11 +14,16 @@ enum ScriptValue: Equatable {
     case text(String)
     case vector(Vector, Int)
     case cursor(ScriptCursor)
+    case layer(Int)
+    case textureAnimation(Int)
+    case timerHandle(UInt64)
     case namespace(Namespace)
     case audio(Int)
     case bands(Int, Channel)
     case timestamp(epochMilliseconds: Double, localMilliseconds: Int, calendar: DateComponents)
     case labels([String])
+    case samples([Double])
+    case arguments([ScriptValue])
 
     static let invalid = SceneDrawingError.invalid("SceneScript value")
 
@@ -210,6 +215,40 @@ extension ScriptValue {
             return nil
         }
         return try? scalar()
+    }
+
+    /// Literal String.replace replaces the first match only. Expand
+    /// JavaScript's non-capture substitutions without regular expressions.
+    static func replace(_ string: String, _ args: [Self]) throws -> Self {
+        guard args.count == 2, case .text(let search) = args[0] else { throw invalid }
+        let match = search.isEmpty ? string.startIndex..<string.startIndex : string.range(of: search, options: .literal)
+        guard let match else { return .text(string) }
+        let replacement = try args[1] == .undefined ? "undefined" : args[1].string()
+        let prefix = string[..<match.lowerBound], suffix = string[match.upperBound...]
+        var result = Array(prefix.utf8)
+        let limit = 4096 - suffix.utf8.count
+        let bytes = Array(replacement.utf8)
+        var i = 0
+        while i < bytes.count {
+            let next = bytes[i] == 36 && i + 1 < bytes.count ? bytes[i + 1] : 0
+            let piece: Substring
+            switch next {
+            case 36: piece = "$"
+            case 38: piece = string[match]
+            case 39: piece = suffix
+            case 96: piece = prefix
+            default:
+                guard result.count < limit else { throw SceneDrawingError.budget("SceneScript text") }
+                result.append(bytes[i])
+                i += 1
+                continue
+            }
+            guard piece.utf8.count <= limit - result.count else { throw SceneDrawingError.budget("SceneScript text") }
+            result.append(contentsOf: piece.utf8)
+            i += 2
+        }
+        result.append(contentsOf: suffix.utf8)
+        return .text(String(decoding: result, as: UTF8.self))
     }
 
     static func slice(_ string: String, _ args: [Self], allowNegative: Bool) throws -> Self {

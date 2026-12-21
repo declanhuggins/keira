@@ -54,6 +54,54 @@ final class ParticleChildTests: XCTestCase {
         XCTAssertEqual(try centers(graph, at: 0.5), [20, 13, 11, 22])
     }
 
+    func testIndependentChildUsesLayerEmissionAndEachParticlesOwnAtlasFrame() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        // Red and blue tiles, each displayed for half a lifetime.
+        var file = Data("TEXV0005\0TEXI0001\0".utf8)
+        func append(_ value: UInt32) { withUnsafeBytes(of: value.littleEndian) { file.append(contentsOf: $0) } }
+        [0, 4, 2, 1, 2, 1, 0].forEach(append)
+        file += Data("TEXB0003\0".utf8)
+        [1, UInt32.max, 1, 2, 1, 0, 0, 8].forEach(append)
+        file += Data([255, 0, 0, 255, 0, 0, 255, 255])
+        file += Data("TEXS0003\0".utf8)
+        [2, 1, 1].forEach(append)
+        for x in [Float(0), 1] {
+            append(0)
+            [0.5, x, 0, 1, 0, 0, 1].forEach { append($0.bitPattern) }
+        }
+        try file.write(to: folder.appending(path: "tiles.tex"))
+        let root: Object = [
+            "material": "tiles.tex", "children": [["name": "child.json"]],
+            "emitter": [["name": "boxrandom", "rate": 0]]
+        ]
+        let child: Object = [
+            "material": "tiles.tex", "emitter": [["name": "boxrandom", "rate": 4]],
+            "initializer": [["name": "velocityrandom", "min": "10 0 0"]],
+            "operator": [["name": "movement"]]
+        ]
+        let url = folder.appending(path: "root.json")
+        try JSONSerialization.data(withJSONObject: root).write(to: url)
+        try JSONSerialization.data(withJSONObject: child).write(to: folder.appending(path: "child.json"))
+        let resources = try SceneResources(SceneArchive(manifestURL: url))
+        let graph = try SpriteSystem("root.json", layer: ["instanceoverride": ["count": 0.5, "speed": 2.0]],
+                                     resources: resources, bindings: Bindings([:]))
+        let bounds = CGRect(x: 0, y: 0, width: 64, height: 32)
+        var canvas = CIImage(color: .black).cropped(to: bounds)
+        for time in [1.25, 2.25, 1.25] {
+            let batch = SpriteBatch(bounds)
+            XCTAssertTrue(try graph.draw(graph.material.texture.first, time: time,
+                                         transform: .init(translationX: 10, y: 10),
+                                         blend: .normal, canvas: &canvas, batch: batch))
+            // Two births per second, ages 0.75 and 0.25 at 20 units/sec.
+            XCTAssertEqual(batch.instances.map { $0.placement.x + $0.axes.x * 0.5 }, [25, 15])
+            XCTAssertEqual(batch.instances.map { $0.tile.x }, [0.5, 0])
+            XCTAssertEqual(batch.runs.map(\.immutable), [true])
+            XCTAssertNil(batch.immutableSource)
+        }
+    }
+
     func testChildInstanceLimitAndProbability() throws {
         let graph = try system([["name": "child.json", "type": "eventfollow", "maxcount": 2]], burst: 6)
         XCTAssertEqual(graph.capacity, 8)

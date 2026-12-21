@@ -155,6 +155,32 @@ final class SceneImageMaterialTests: XCTestCase {
         XCTAssertEqual(try sample("spot", planar: true).directionAndCone.z, 1, accuracy: 0.0001)
     }
 
+    func testImageDepthFlagsCanPreservePaintOrderAcrossWarpedLayers() throws {
+        try requireMeshOutput()
+        func render(near: Object = [:], far: Object = [:]) throws -> [UInt8] {
+            for (name, state) in [("red", near), ("blue", far)] {
+                var pass = state
+                pass["shader"] = "genericimage3"
+                pass["textures"] = [name + ".png"]
+                let data = try JSONSerialization.data(withJSONObject: ["passes": [pass]])
+                try data.write(to: directory.appendingPathComponent(name + ".json"))
+            }
+            // Tilt the images to exercise the mesh path with nonzero vertex Z.
+            let layers: [Object] = [
+                ["image": "red.json", "origin": "12 12 4", "angles": "0 0.1 0"],
+                ["image": "blue.json", "origin": "12 12 0", "angles": "0 0.1 0"]
+            ]
+            let url = directory.appendingPathComponent("scene.json")
+            try JSONSerialization.data(withJSONObject: ["objects": layers]).write(to: url)
+            return try pixel(SceneComposition(archive: SceneArchive(manifestURL: url)))
+        }
+        XCTAssertEqual(try render(), [255, 0, 0, 255])
+        XCTAssertEqual(try render(near: ["depthwrite": "disabled"]), [0, 0, 255, 255])
+        XCTAssertEqual(try render(far: ["depthtest": "disabled"]), [0, 0, 255, 255])
+        XCTAssertEqual(try render(near: ["depthtesting": "disabled"], far: ["depthwriting": "disabled"]),
+                       [255, 0, 0, 255])
+    }
+
     func testGenericImage2ReflectionMaskAndQualitySwitch() throws {
         try requireMeshOutput()
         func load(_ map: String, enabled: Bool = true) throws -> SceneComposition {
@@ -167,6 +193,27 @@ final class SceneImageMaterialTests: XCTestCase {
         XCTAssertLessThan(reflection[0], 80)
         XCTAssertEqual(try pixel(load("black.png")), [255, 0, 0, 255])
         XCTAssertEqual(try pixel(load("blue.png", enabled: false)), [255, 0, 0, 255])
+    }
+
+    func testUnlitImageReflectionRespectsMetalTintAndPartialMaskAtHighGain() throws {
+        try requireMeshOutput()
+        let mask = CIImage(color: CIColor(red: 0, green: 0, blue: 0.25))
+            .cropped(to: CGRect(origin: .zero, size: size))
+        try context.writePNGRepresentation(of: mask, to: directory.appendingPathComponent("partial.png"),
+                                           format: .RGBA8, colorSpace: XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)))
+        func render(_ map: String, metal: Double, gain: Double) throws -> [UInt8] {
+            let image = try scene("genericimage2", maps: ["red.png", NSNull(), map],
+                                  flags: ["REFLECTION": 1, "VERSION": 2],
+                                  parameters: ["reflectivity": gain, "metallic": metal, "roughness": 0])
+            return try pixel(image)
+        }
+        // Green light reflected by a saturated red metal loses its green channel.
+        XCTAssertGreaterThan(try render("blue.png", metal: 0, gain: 1)[1], 230)
+        XCTAssertLessThan(try render("blue.png", metal: 1, gain: 1)[1], 5)
+        let regular = try render("partial.png", metal: 0, gain: 1)
+        let bright = try render("partial.png", metal: 0, gain: 2)
+        XCTAssertGreaterThan(bright[1], regular[1])
+        XCTAssertEqual(bright[0], regular[0])
     }
 
     func testGenericImage3SpecularTintAndNormalMap() throws {

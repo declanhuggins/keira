@@ -34,6 +34,7 @@ struct LayerEffect {
     private var trail: TemporalBlur?
     private var fluid: FluidEffect?
     private var relativeRadius = false
+    private var coarseBlur: CompositionBlur?
     private var blurScale: Track?
     var requiresCompletion: Bool {
         // Other Core Image filters only build lazy graphs. Foreign fragment
@@ -41,15 +42,29 @@ struct LayerEffect {
         !programs.isEmpty || trail != nil || fluid != nil
     }
     var generatesAudioBars: Bool { audioBars != nil }
+    func emitsBars(at time: Double) -> Bool { generatesAudioBars && visible.at(time).x != 0 }
+
+    // These operations only remap samples, so a silent bar generator
+    // followed by one of them still contributes exactly transparent black.
+    var preservesSilence: Bool {
+        guard programs.isEmpty, following.isEmpty, filter == nil else { return false }
+        if let surface { return surface.isScroll }
+        return operation == .fisheye || operation == .scroll
+    }
+
+    var isFixedImageFilter: Bool {
+        isStatic && independentOfCanvas && referenceID == nil && fragmentCount == 0 && !usesSpectrum
+    }
+    var directLight: Bool { surface?.directLight == true }
     var independentOfCanvas: Bool { programs.isEmpty && filter?.independentOfCanvas != false }
     var referenceID: Int? { surface?.referenceID ?? filter?.referenceID }
     var usesSpectrum: Bool { audioBars != nil || surface?.usesSpectrum == true || filter?.usesSpectrum == true || following.contains(where: \.usesSpectrum) }
     var passCount: Int { fluid == nil ? max(1, programs.count) : FluidEffect.passCount }
-    var samplesSource: Bool {
-        visible.isConstant && visible.at(0).x != 0 && surface?.samplesSource == true && referenceID == nil
+    func samplesSource(at scale: CGFloat) -> Bool {
+        visible.isConstant && visible.at(0).x != 0 && surface?.samplesSource(at: scale) == true && referenceID == nil
     }
 
-    var fragmentCount: Int { programs.count + (surface == nil && fluid == nil ? 0 : 1) }
+    var fragmentCount: Int { programs.count + (surface == nil && fluid == nil && coarseBlur == nil ? 0 : 1) }
 
     /// Two consecutive unconditional Metal passes keep just the second
     /// texture in the lazy canvas. The first texture is only a temporary
@@ -76,6 +91,7 @@ struct LayerEffect {
               angle.isConstant, programs.allSatisfy(\.isStatic) else { return false }
         if let surface { return surface.isStatic && following.allSatisfy(\.isStatic) }
         if let filter { return filter.isStatic }
+        if let coarseBlur { return coarseBlur.isStatic }
         if let colorGrade { return colorGrade.isStatic }
         if let gradient { return gradient.isStatic }
         if let lens { return lens.isStatic }
@@ -123,7 +139,9 @@ struct LayerEffect {
         let fluidLayout = path.lowercased() == FluidEffect.path
         let authored = try effect.objects("passes", limit: fluidLayout ? FluidEffect.passCount : 16)
         let parameters0 = authored.first?["constantshadervalues"] as? Object ?? [:]
-        if fluidLayout {
+        if operation == .blur && parts[1] == "blur" && authored.count == 4 {
+            coarseBlur = try CompositionBlur(authored, bindings: bindings, resources: resources)
+        } else if fluidLayout {
             fluid = try FluidEffect(effect, passes: authored, resources: resources)
         } else if name == "tintwave", let pass = try SampledEffectLayout.tint.resolve(
             path: originalPath, overrides: authored, resources: resources, bindings: bindings
@@ -155,7 +173,7 @@ struct LayerEffect {
             }
         }
         if surface != nil || filter != nil || audioBars != nil || colorGrade != nil || gradient != nil ||
-            lens != nil || trail != nil || fluid != nil {
+            lens != nil || trail != nil || fluid != nil || coarseBlur != nil {
             programs = []
             mask = nil
             angle = Track(.zero)
@@ -309,16 +327,18 @@ struct LayerEffect {
                pointer: CGPoint = CGPoint(x: 0.5, y: 0.5), parallaxPointer: CGPoint? = nil,
                previousLayers: [Int: CIImage] = [:], target: CGRect? = nil, pointScroll: Bool = false,
                artwork: CIImage? = nil, filtered: Bool = false, sourceTint: Vector = .white,
-               normalized: Bool = false, canvasScale: Double = 1) throws -> CIImage {
+               normalized: Bool = false, canvasScale: Double = 1, magnification: CGSize = CGSize(width: 1, height: 1),
+               renderer: SurfaceRenderer? = nil) throws -> CIImage {
         guard visible.at(time).x != 0 else { return input }
         if let filter {
             return try filter.apply(to: input, time: time, pointer: pointer, spectrum: spectrum, canvas: canvas,
-                                    previousLayers: previousLayers)
+                                    previousLayers: previousLayers, renderer: renderer)
         }
+        if let coarseBlur { return try coarseBlur.apply(input, time: time, magnification: magnification) }
         if let audioBars { return try audioBars.apply(to: input, time: time, spectrum: spectrum) }
         if let colorGrade { return try colorGrade.apply(to: input, time: time) }
         if let gradient { return try gradient.apply(to: input, time: time) }
-        if let lens { return try lens.apply(to: input, time: time, pointer: pointer) }
+        if let lens { return try lens.apply(to: input, time: time, pointer: pointer, canvasScale: canvasScale) }
         if let trail { return try trail.apply(to: input, at: time) }
         if let fluid { return try fluid.apply(to: input, time: time, pointer: pointer) }
         if let surface {
@@ -397,7 +417,16 @@ struct LayerEffect {
             // Multi-pass composition filters specify the radius on the
             // authored canvas. A reduced framebuffer covers the same area.
             let factor = blurScale == nil ? 1 : canvasScale
-            result = input.clampedToExtent().applyingGaussianBlur(sigma: (value * width * factor).clamped(to: 0...64))
+            let sigma = (value * width * factor).clamped(to: 0...64)
+            // Below this threshold a Gaussian's nearest off-center
+            // contribution is below half-precision's smallest subnormal.
+            if sigma < 0.1 { return input }
+            if let renderer, sigma <= 4, input.extent == input.extent.integral,
+               input.extent.origin == .zero, input.extent.width * input.extent.height <= 4_194_304,
+               renderer.stream.texture(for: input) != nil {
+                return try renderer.blur(input, sigma: sigma, mask: mask, time: time)
+            }
+            result = input.clampedToExtent().applyingGaussianBlur(sigma: sigma)
         case .bloom:
             result = input.clampedToExtent().applyingFilter("CIBloom", parameters: [
                 kCIInputRadiusKey: width, kCIInputIntensityKey: value.clamped(to: 0...4)

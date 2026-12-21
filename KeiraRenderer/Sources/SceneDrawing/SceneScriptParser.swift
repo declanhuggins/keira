@@ -6,6 +6,7 @@ import Foundation
 /// resolved function in this document. Module names can only designate
 /// built-in namespaces. No load, dynamic dispatch or host bridge occurs.
 struct SceneScriptProgram {
+    static let unsupportedArray = "mutable or numeric SceneScript arrays"
     enum Event: String {
         case initialize = "init", update, applyUserProperties, resizeScreen
         case cursorEnter, cursorMove, cursorLeave
@@ -18,11 +19,21 @@ struct SceneScriptProgram {
     struct Handler {
         let parameters: [String]
         let body: [Statement]
+        var defaults = [Int: ScriptValue]()
+        var rest: String?
+
+        func accepts(_ count: Int) -> Bool {
+            if count > parameters.count { return rest != nil }
+            return (count..<parameters.count).allSatisfy { defaults[$0] != nil }
+        }
     }
 
     enum Statement {
         case declare(String, Expression?, constant: Bool)
         case assign(String, field: String?, operation: String, Expression)
+        case appendNumber(String, Expression)
+        case writeNumber(String, index: String, operation: String, Expression)
+        case textureRate(Expression)
         case animate(Animation)
         case branch(Expression, [Statement], [Statement])
         case block([Statement])
@@ -51,8 +62,10 @@ struct SceneScriptProgram {
         case variable(String)
         case member(Expression, String)
         case index(Expression, Expression)
+        case sum(Expression)
         case call(Expression?, Method, [Expression])
         case helper(String, [Expression])
+        case timer(repeats: Bool, delay: Expression?, body: [Statement])
         case unary(String, Expression)
         case binary(String, Expression, Expression)
         case conditional(Expression, Expression, Expression)
@@ -60,14 +73,16 @@ struct SceneScriptProgram {
     }
 
     enum Method: String {
-        case Vec2, Vec3, Vec4
+        case getParent, getLayer, getLayerByID, getLayerCount
+        case getTextureAnimation, setFrame, getFrame, isPlaying, play, pause, stop, join
+        case Vec2, Vec3, Vec4, isArray
         case rgb2hsv, hsv2rgb, normalizeColor, expandColor
         case angleVector2, vectorAngle2
         case sin, cos, tan, asin, acos, atan, atan2, abs, floor, ceil, round, sqrt, exp, log, pow, min, max, sign
         case isDesktopDevice, isMobileDevice, isWallpaper, isScreensaver, isPortrait, isLandscape, isRunningInEditor
         case registerAudioBuffers, hasOwnProperty, now
         case Date, getTime, getHours, getMinutes, getSeconds, getMilliseconds
-        case getDay, getDate, getMonth, getFullYear, slice, substring
+        case getDay, getDate, getMonth, getFullYear, slice, substring, replace
         case random, trunc, hypot, log2, log10, cbrt
         case copy, add, subtract, multiply, divide, mix, dot, length, lengthSqr, normalize, negate, clamp, distance
         case distanceSqr, reflect, refract, project, angle, angleBetween, perpendicular, rotate, cross
@@ -86,6 +101,8 @@ struct SceneScriptProgram {
     let handlers: [Event: Handler]
     let helpers: [String: Handler]
     let sharedReads: Set<String>
+    let referencesLayers: Bool
+    let controlsTexture: Bool
 
     init(_ source: String) throws {
         var parser = try Parser(source)
@@ -93,6 +110,8 @@ struct SceneScriptProgram {
         controls = parser.controls
         helpers = parser.helpers
         sharedReads = parser.sharedReads
+        referencesLayers = parser.referencesLayers
+        controlsTexture = parser.controlsTexture
     }
 }
 
@@ -104,9 +123,14 @@ private struct Parser {
     private(set) var controls = [String: ScriptValue]()
     private(set) var helpers = [String: Program.Handler]()
     private(set) var sharedReads = Set<String>()
+    private(set) var referencesLayers = false
+    private(set) var controlsTexture = false
     private var currentFunction = ""
+    private var timerCallback = false
+    private var timerHandles = Set<String>()
     private var dependencies = [String: Set<String>]()
-    private var argumentCounts = [String: Int]()
+    private var argumentCounts = [String: Set<Int>]()
+    private var loopCounters = [String]()
     private let tokens: [String]
     private var index = 0
     private var expressionNodes = 0
@@ -183,6 +207,16 @@ private struct Parser {
             guard i - start <= 256, result.count < 2048 else {
                 throw SceneDrawingError.budget("SceneScript tokens")
             }
+            // A declaration beginning with a numeric or nested list
+            // cannot be an immutable label array. Reject at this token,
+            // before allocating or parsing the rest of an unsupported
+            // audio history. Comments and string contents are opaque.
+            let n = result.count
+            if n >= 4, result[n - 1] == "[", result[n - 2] == "=",
+               ["var", "let", "const"].contains(result[n - 4]),
+               result[n - 3].utf8.first.map(Self.letter) == true, digit(b) || b == 91 {
+                throw SceneDrawingError.unsupported(Program.unsupportedArray)
+            }
             result.append(String(decoding: bytes[start..<i], as: UTF8.self))
         }
         tokens = result
@@ -213,6 +247,7 @@ private struct Parser {
     mutating func parse() throws -> ([Statement], [Program.Event: Program.Handler]) {
         var globals = [Statement]()
         var handlers = [Program.Event: Program.Handler]()
+        var exportedHelpers = Set<String>()
         if take("'use strict'") || take("\"use strict\"") { take(";") }
         while !token.isEmpty {
             if take(";") { continue }
@@ -249,23 +284,42 @@ private struct Parser {
             let name = try identifier()
             try require("(")
             var parameters = [String]()
+            var defaults = [Int: ScriptValue]()
+            var rest: String?
             if !take(")") {
                 repeat {
+                    let variadic = take(".")
+                    if variadic {
+                        try require(".")
+                        try require(".")
+                    }
                     let parameter = try identifier()
                     guard parameters.count < 8, !parameters.contains(parameter) else { throw Self.syntax }
+                    if variadic {
+                        guard token == ")" else { throw Self.syntax }
+                        rest = parameter
+                        break
+                    }
+                    if take("=") { defaults[parameters.count] = try literal(expression()) }
                     parameters.append(parameter)
                 } while take(",")
                 try require(")")
             }
             guard token == "{" else { throw Self.syntax }
             currentFunction = name
-            let handler = try Program.Handler(parameters: parameters, body: block(0))
+            let handler = try Program.Handler(parameters: parameters, body: block(0), defaults: defaults, rest: rest)
             currentFunction = ""
-            if exported {
-                guard let event = Program.Event(rawValue: name), handlers[event] == nil,
-                      parameters.count <= 1 else { throw Self.syntax }
+            if exported, let event = Program.Event(rawValue: name) {
+                guard handlers[event] == nil, parameters.count <= 1, rest == nil, defaults.isEmpty else { throw Self.syntax }
                 handlers[event] = handler
             } else {
+                // A formatting helper can carry an export marker. Accept
+                // only local calls and never reinterpret host callbacks.
+                if exported {
+                    guard !name.hasPrefix("media"), !name.hasPrefix("cursor"),
+                          !name.hasPrefix("key") else { throw Self.syntax }
+                    exportedHelpers.insert(name)
+                }
                 guard Program.Event(rawValue: name) == nil, helpers[name] == nil,
                       !["eval", "Function", "engine", "Math", "input", "thisLayer", "thisObject"].contains(name)
                 else { throw Self.syntax }
@@ -273,7 +327,13 @@ private struct Parser {
                 helpers[name] = handler
             }
         }
-        guard !handlers.isEmpty else { throw Self.syntax }
+        // A creator can comment out the last handler and leave only the
+        // editor's asset identifier. There is no global code to execute.
+        if handlers.isEmpty, helpers.isEmpty, globals.count == 1,
+           case .declare("__workshopId", .literal(.text)?, _) = globals[0] {
+            return ([], [:])
+        }
+        guard !handlers.isEmpty, exportedHelpers.isSubset(of: argumentCounts.keys) else { throw Self.syntax }
         try validateCalls()
         return (globals, handlers)
     }
@@ -288,6 +348,7 @@ private struct Parser {
             let name = try identifier()
             let value = try take("=") ? expression() : nil
             guard !constant || value != nil else { throw Self.syntax }
+            if case .timer? = value { timerHandles.insert(name) }
             result.append(.declare(name, value, constant: constant))
         } while take(",")
         take(";")
@@ -327,6 +388,20 @@ private struct Parser {
         }
         let start = index
         let name = try identifier()
+        if name == "thisLayer" || name == "thisScene" { referencesLayers = true }
+        if token == "[", index + 3 < tokens.count, tokens[index + 2] == "]",
+           ["=", "+=", "-=", "*=", "/=", "%=", "++", "--"].contains(tokens[index + 3]) {
+            // Restrict writes to a counter owned by an enclosing bounded
+            // loop. The evaluator also checks the array's current length.
+            let counter = tokens[index + 1], operation = tokens[index + 3]
+            guard loopCounters.contains(counter), operation.hasSuffix("=") else {
+                throw SceneDrawingError.unsupported(Program.unsupportedArray)
+            }
+            index += 4
+            let rhs = try expression()
+            take(";")
+            return .writeNumber(name, index: counter, operation: operation, rhs)
+        }
         if take("(") {
             expressionNodes = 0
             let invocation = try helperCall(name, depth: 1)
@@ -334,7 +409,37 @@ private struct Parser {
             return .invoke(invocation)
         }
         let field = try take(".") ? identifier() : nil
+        if field == "push", take("(") {
+            let value = try expression()
+            try require(")")
+            take(";")
+            return .appendNumber(name, value)
+        }
         if name == "engine" && field == "animate" { return try animation() }
+        if name == "engine", field == "setTimeout" || field == "setInterval" {
+            index = start
+            let value = try expression()
+            guard case .timer = value else { throw Self.syntax }
+            take(";")
+            return .invoke(value)
+        }
+        if field == "getTextureAnimation", name == "thisLayer", token == "(",
+           tokens[index...].starts(with: ["(", ")", ".", "rate", "="]) {
+            controlsTexture = true
+            index += 5
+            let value = try expression()
+            take(";")
+            return .textureRate(value)
+        }
+        if token == "(", let field,
+           ["getTextureAnimation", "setFrame", "play", "pause", "stop", "join"].contains(field) {
+            index = start
+            let value = try expression()
+            guard case .call(_, let method, _) = value,
+                  [.setFrame, .play, .pause, .stop, .join].contains(method) else { throw Self.syntax }
+            take(";")
+            return .invoke(value)
+        }
         if field == "forEach", take("(") {
             try require("(")
             let item = try identifier()
@@ -361,6 +466,7 @@ private struct Parser {
         }
         index += 1
         let operand: Expression = try operation == "++" || operation == "--" ? .literal(.number(1)) : expression()
+        if operation == "=", field == nil, case .timer = operand { timerHandles.insert(name) }
         take(";")
         return .assign(name, field: field, operation: operation, operand)
     }
@@ -411,6 +517,7 @@ private struct Parser {
             }
         } else {
             let name = try identifier()
+            if name == "thisLayer" || name == "thisScene" { referencesLayers = true }
             left = try take("(") ? helperCall(name, depth: depth + 1) : .variable(name)
         }
         while true {
@@ -424,7 +531,29 @@ private struct Parser {
                     throw SceneDrawingError.unsupported("SceneScript cursor buttons")
                 }
                 if take("(") {
+                    if field == "reduce" {
+                        // Only the side-effect-free addition reducer is
+                        // supported. Arbitrary closures cannot run here.
+                        try require("(")
+                        let sum = try identifier()
+                        try require(",")
+                        let item = try identifier()
+                        guard sum != item else { throw Self.syntax }
+                        try require(")")
+                        try require("=>")
+                        try require(sum)
+                        try require("+")
+                        try require(item)
+                        try require(")")
+                        left = .sum(left)
+                        continue
+                    }
+                    if case .variable("engine") = left, field == "setTimeout" || field == "setInterval" {
+                        left = try timer(repeats: field == "setInterval", depth: depth + 1)
+                        continue
+                    }
                     guard let method = Program.Method(rawValue: field) else { throw Self.syntax }
+                    if method == .getTextureAnimation { controlsTexture = true }
                     left = try .call(left, method, arguments(depth + 1))
                 } else {
                     left = .member(left, field)
@@ -609,10 +738,35 @@ private extension Parser {
 }
 
 private extension Parser {
+    /// A callback is a closed block in this program or a statically
+    /// resolved helper. No arbitrary values can become call targets.
+    mutating func timer(repeats: Bool, depth: Int) throws -> Expression {
+        guard !currentFunction.isEmpty, !timerCallback else { throw Self.syntax }
+        timerCallback = true
+        defer { timerCallback = false }
+        let body: [Statement]
+        if take("(") {
+            try require(")")
+            try require("=>")
+            guard token == "{" else { throw Self.syntax }
+            let outer = expressionNodes
+            body = try block(1)
+            expressionNodes = outer
+        } else {
+            let name = try identifier()
+            argumentCounts[name, default: []].insert(0)
+            dependencies[currentFunction, default: []].insert(name)
+            body = [.invoke(.helper(name, []))]
+        }
+        let delay = try take(",") ? parseExpression(0, depth: depth) : nil
+        guard !repeats || delay != nil else { throw Self.syntax }
+        try require(")")
+        return .timer(repeats: repeats, delay: delay, body: body)
+    }
+
     mutating func helperCall(_ name: String, depth: Int) throws -> Expression {
         let values = try arguments(depth)
-        if let previous = argumentCounts[name], previous != values.count { throw Self.syntax }
-        argumentCounts[name] = values.count
+        argumentCounts[name, default: []].insert(values.count)
         dependencies[currentFunction, default: []].insert(name)
         return .helper(name, values)
     }
@@ -621,8 +775,14 @@ private extension Parser {
     /// leaves per pass to reject cycles, including in uncalled helpers, and to
     /// bound the longest call chain independently of declaration order.
     func validateCalls() throws {
-        for (name, count) in argumentCounts where helpers[name]?.parameters.count != count {
-            throw SceneDrawingError.unsupported("SceneScript function or argument count")
+        guard timerHandles.isDisjoint(with: helpers.keys), timerHandles.isDisjoint(with: ["eval", "Function"]) else {
+            throw Self.syntax
+        }
+        for (name, counts) in argumentCounts {
+            if counts == [0], timerHandles.contains(name) { continue }
+            guard let helper = helpers[name], counts.allSatisfy(helper.accepts) else {
+                throw SceneDrawingError.unsupported("SceneScript function or argument count")
+            }
         }
         var pending = Set(helpers.keys)
         for _ in 0..<8 {
@@ -659,6 +819,8 @@ private extension Parser {
             }
         }
         try require(")")
+        loopCounters.append(name)
+        defer { loopCounters.removeLast() }
         return try .countedLoop(name: name, start: start, condition: condition, delta: delta, body: block(depth + 1))
     }
 }

@@ -40,6 +40,35 @@ final class SceneScriptLanguageTests: XCTestCase {
             """, width: 1))
     }
 
+    func testLiteralReplacementAndExportedFormattingHelper() throws {
+        let bindings = try Bindings(["nickname": "Jo"], sceneScriptEnabled: true,
+                                    clock: SceneWallClock(zone: try XCTUnwrap(TimeZone(secondsFromGMT: 0))))
+        let text = try bindings.textTrack(["value": "Clock", "script": """
+            export function update() {
+                const now = new Date();
+                const clock = pad(now.getHours()) + ":" + pad(now.getMinutes());
+                thisLayer.text = (clock + " $ $").replace("$", engine.userProperties.nickname);
+            }
+            export function pad(n) {
+                if (n < 10) { n = "0" + n; }
+                return n;
+            }
+            """])
+        try bindings.beginFrame(time: 0, canvas: size, size: size, pointer: nil, date: Date(timeIntervalSince1970: 420))
+        XCTAssertEqual(text.value, "00:07 Jo $")
+        XCTAssertEqual(try ScriptValue.replace("abc", [.text("b"), .text("$$$&$'$\u{60}")]), .text("a$bcac"))
+        XCTAssertEqual(try ScriptValue.replace("abc", [.text("x"), .undefined]), .text("abc"))
+        XCTAssertEqual(try ScriptValue.replace("abc", [.text(""), .text("😀")]), .text("😀abc"))
+        XCTAssertThrowsError(try ScriptValue.replace(String(repeating: "x", count: 4096), [.text("x"), .text("$'")]))
+        for helper in ["cursorDown", "mediaPlaybackChanged", "keyDown"] {
+            XCTAssertThrowsError(try SceneScriptProgram("""
+                export function \(helper)(x) { return x; }
+                export function update(x) { return \(helper)(x); }
+                """))
+        }
+        XCTAssertThrowsError(try SceneScriptProgram("export function unused() {} export function update(v) {return v;}"))
+    }
+
     func testOnlyBuiltInModulesCanBeImported() throws {
         let result = try render("""
             import * as Numbers from 'WEMath';

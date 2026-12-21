@@ -36,6 +36,9 @@ struct SurfaceEffect {
     private var projectionCorners: [Track]?
     private var shaftRadius: Track?
     private var shaftExponent: Track?
+    private var shaftStyle: (mode: Int, corner: Int, softness: Track, frequency: Track)?
+    private var shaftArc: (start: Track, end: Track)?
+    private(set) var directLight = false
     private let frequencies: (Double, Double)
     var usesSpectrum: Bool { audio != nil }
     var isStatic: Bool {
@@ -44,6 +47,8 @@ struct SurfaceEffect {
         if operation == .shine && inputs[9].at(0).x != 0 { return false }
         if projectionCorners?.allSatisfy(\.isConstant) == false { return false }
         if shaftRadius?.isConstant == false || shaftExponent?.isConstant == false { return false }
+        if shaftStyle?.softness.isConstant == false || shaftStyle?.frequency.isConstant == false { return false }
+        if shaftArc?.start.isConstant == false || shaftArc?.end.isConstant == false { return false }
         if operation == .waterwaves, inputs[4].at(0).x != 0 && inputs[6].at(0).x != 0 { return false }
         if operation == .waterripple, map != nil, inputs[4].at(0).x != 0 { return false }
         return inputs.allSatisfy(\.isConstant) && writeCloudAlpha?.isConstant != false && mask?.isAnimated != true && map?.isAnimated != true &&
@@ -131,7 +136,7 @@ struct SurfaceEffect {
         }
         referenceID = layerID
         let usesStockPhase = kind == .foliagesway && (parameters["speeduv"] != nil || parameters["speed"] == nil)
-        if textures[2] == nil, usesStockPhase || kind == .shine {
+        if textures[2] == nil, usesStockPhase || kind == .shine || kind == .shafts {
             // The scene can omit the built-in noise field. A supplied map
             // still takes precedence and missing shared assets stay optional.
             do { textures[2] = try resources.image("util/noise") }
@@ -195,7 +200,15 @@ struct SurfaceEffect {
         case .fringe:
             inputs = try [track("centerfalloff", 1), track("strength", 0.1), track("center", 0.5, 0.5)]
         case .shafts:
-            shaftRadius = try track("rayradius", 1)
+            guard let mode = Int(exactly: try bindings.scalar(combos, "RAYMODE")), (0...2).contains(mode),
+                  let corner = Int(exactly: try bindings.scalar(combos, "RAYCORNER")), (0...3).contains(corner)
+            else { throw SceneDrawingError.invalid("light shaft direction") }
+            directLight = try bindings.scalar(combos, "DIRECTDRAW") != 0
+            shaftStyle = try (mode, corner, track("raysmoothness", 0.5), track("noisescale", 1))
+            if mode == 1 {
+                shaftArc = try (track("rayzstartangle", 0), track("rayzzendangle", 1))
+            }
+            shaftRadius = try track("rayradius", 0)
             shaftExponent = try track("colorwexponent", 1)
             inputs = try [track("rayspeed", 0.3), track("colorwintensity", 1), track("point0", 0, 0),
                           track("point1", 1, 0), track("point2", 1, 1), track("point3", 0, 1),
@@ -267,9 +280,13 @@ struct SurfaceEffect {
         renderer = try resources.surfaceRenderer()
     }
 
-    var samplesSource: Bool {
+    func samplesSource(at scale: CGFloat) -> Bool {
         switch operation {
-        case .shake, .waterwaves, .foliagesway, .waterripple, .depthparallax, .twirl, .iris, .scroll: true
+        // Water normals can jump across many original texels between
+        // adjacent pixels. At half size and below, filter a full level
+        // before the warp. The reduced source is cached across frames.
+        case .waterripple: scale > 0.5
+        case .shake, .waterwaves, .foliagesway, .depthparallax, .twirl, .iris, .scroll: true
         default: false
         }
     }
@@ -285,7 +302,13 @@ struct SurfaceEffect {
         }
     }
 
-    var startsChain: Bool { canFuse || operation == .vhs }
+    // Multi-sample operations must still start their own chain. A later
+    // warp can move the lookup coordinates of all their input samples.
+    var startsChain: Bool {
+        canFuse || operation == .vhs || operation == .waterflow || operation == .perspective || operation == .shake
+    }
+
+    var isScroll: Bool { operation == .scroll }
 
     /// Give each repetition its own texels before point-sampling the
     /// finished layer. A tiny tile is otherwise thinned to a few columns.
@@ -373,9 +396,18 @@ struct SurfaceEffect {
         if operation == .perspective {
             SurfaceMotion.project(inputs.map { $0.at(time) }, into: &uniforms)
         }
-        if let shaftRadius, let shaftExponent {
+        if let shaftRadius, let shaftExponent, let shaftStyle {
             uniforms[11].y = Float(shaftRadius.at(time).x.clamped(to: 0...1))
             uniforms[11].z = Float(shaftExponent.at(time).x.clamped(to: 0.01...16))
+            uniforms[1].w = Float(shaftStyle.mode)
+            uniforms[11].w = directLight ? 1 : 0
+            uniforms[2].y = Float(shaftStyle.corner)
+            uniforms[2].z = Float(shaftStyle.softness.at(time).x.clamped(to: 0...1))
+            uniforms[2].w = Float(shaftStyle.frequency.at(time).x.clamped(to: 0...64))
+            if let shaftArc {
+                uniforms[1].y = Float(shaftArc.start.at(time).x.clamped(to: 0...1))
+                uniforms[1].z = Float(shaftArc.end.at(time).x.clamped(to: 0...1))
+            }
         }
         if operation == .scroll {
             let phase = scrollPhase(at: time)
@@ -421,7 +453,10 @@ final class SurfaceRenderer {
     private let pipeline: MTLComputePipelineState
     private let chain: MTLComputePipelineState
     private let motion: MTLComputePipelineState
+    private let singleMotion: MTLComputePipelineState
     private let shine: MTLComputePipelineState
+    private let gaussian: MTLComputePipelineState
+    private let quarter: MTLComputePipelineState
     let space = CGColorSpace(name: CGColorSpace.extendedSRGB)!
     private struct SourceKey: Hashable {
         let owner: ObjectIdentifier
@@ -442,6 +477,44 @@ final class SurfaceRenderer {
     private var uploads: [MapKey: (CIImage, MTLTexture)] = [:]
     private(set) var cachedMapBytes = 0
     private var lastOutput: (image: CIImage, texture: MTLTexture)?
+
+    func reuse(_ image: CIImage, _ texture: MTLTexture) {
+        if stream.active { lastOutput = (image, texture) }
+    }
+
+    private func checkUploads() {
+        if uploadGeneration != stream.generation {
+            sourcesByImage.removeAll()
+            cachedSourceBytes = 0
+            uploads.removeAll()
+            cachedMapBytes = 0
+            uploadGeneration = stream.generation
+        }
+    }
+
+    /// Only for decoded normalized artwork without a tint or crop.
+    func originalTexture(for image: CIImage) throws -> MTLTexture? {
+        checkUploads()
+        let size = image.extent
+        guard size.origin == .zero, size == size.integral,
+              (1...16_384).contains(size.width), (1...16_384).contains(size.height) else { return nil }
+        let key = SourceKey(owner: ObjectIdentifier(image), width: Int(size.width), height: Int(size.height),
+                            direct: false, filtered: false, tint: .white)
+        if let cached = sourcesByImage[key] { return cached.1 }
+        let remaining = 64 * 1024 * 1024 - cachedSourceBytes
+        guard sourcesByImage.count < 128, key.width * key.height * 4 <= remaining else { return nil }
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .rgba8Unorm, width: key.width, height: key.height, mipmapped: false)
+        descriptor.storageMode = .private
+        descriptor.usage = [.shaderRead, .shaderWrite, .renderTarget]
+        guard let texture = device.makeTexture(descriptor: descriptor), texture.allocatedSize <= remaining,
+              let commands = stream.commandBuffer() else { return nil }
+        context.render(image, to: texture, commandBuffer: commands, bounds: size, colorSpace: space)
+        try stream.submit(commands, pixels: key.width * key.height)
+        sourcesByImage[key] = (image, texture)
+        cachedSourceBytes += texture.allocatedSize
+        return texture
+    }
 
     func texture(for image: CIImage) -> MTLTexture? {
         guard lastOutput?.image === image else { return nil }
@@ -472,8 +545,14 @@ final class SurfaceRenderer {
             throw SceneDrawingError.invalid("surface motion program")
         }
         motion = try card.makeComputePipelineState(function: warp)
+        guard let one = library.makeFunction(name: "singleMotion") else { throw SceneDrawingError.invalid("single motion") }
+        singleMotion = try card.makeComputePipelineState(function: one)
         guard let rays = library.makeFunction(name: "shinePass") else { throw SceneDrawingError.invalid("shine program") }
         shine = try card.makeComputePipelineState(function: rays)
+        guard let blur = library.makeFunction(name: "surfaceBlur") else { throw SceneDrawingError.invalid("surface blur") }
+        gaussian = try card.makeComputePipelineState(function: blur)
+        guard let coarse = library.makeFunction(name: "quarterBlur") else { throw SceneDrawingError.invalid("coarse blur") }
+        quarter = try card.makeComputePipelineState(function: coarse)
     }
 
     /// Close a lazy graph of at most 32 effects. Half floats preserve
@@ -532,13 +611,7 @@ final class SurfaceRenderer {
     func apply(_ images: [CIImage?], uniforms: [SIMD4<Float>], target: CGRect? = nil,
                immutableMaps: UInt32 = 0, normalizedMaps: UInt32 = 0, artwork: CIImage? = nil, filtered: Bool = false,
                sourceTint: Vector = .white, normalized: Bool = false) throws -> CIImage {
-        if uploadGeneration != stream.generation {
-            sourcesByImage.removeAll()
-            cachedSourceBytes = 0
-            uploads.removeAll()
-            cachedMapBytes = 0
-            uploadGeneration = stream.generation
-        }
+        checkUploads()
         guard let image = images.first ?? nil, let commands = stream.commandBuffer() else {
             throw SceneDrawingError.invalid("surface input")
         }
@@ -562,7 +635,8 @@ final class SurfaceRenderer {
             return result
         }
         let destination = target ?? image.extent.integral
-        let warpsOnly = stride(from: 0, to: uniforms.count, by: 12).allSatisfy { offset in
+        let paintFirst = length > 1 && uniforms[0].x == Float(SurfaceEffect.Kind.paint.rawValue)
+        let motionOnly = stride(from: paintFirst ? 12 : 0, to: uniforms.count, by: 12).allSatisfy { offset in
             let op = uniforms[offset].x
             switch op {
             case Float(SurfaceEffect.Kind.shake.rawValue): return images[offset / 4 + 3] == nil
@@ -575,7 +649,7 @@ final class SurfaceRenderer {
         // A pure UV warp cannot extend the range of its input. Restrict
         // byte storage to verified normalized art and non-amplifying tints.
         let bounded = normalized && artwork != nil && max(sourceTint.x, sourceTint.y, sourceTint.z) <= 1
-        let output = try buffer(destination, format: warpsOnly && bounded ? .rgba8Unorm : .rgba16Float,
+        let output = try buffer(destination, format: motionOnly && !paintFirst && bounded ? .rgba8Unorm : .rgba16Float,
                                 transient: true)
         var staged: [MapKey: (CIImage, MTLTexture)] = [:]
         var stagedBytes = 0
@@ -592,7 +666,7 @@ final class SurfaceRenderer {
             // Ordinary masks only supply red-channel coverage. Shake and
             // water flow carry an extra vector component (sometimes alpha).
             let operation = uniforms[(slot / 3) * 12].x
-            let scalar = slot % 3 == 0 && operation != Float(SurfaceEffect.Kind.shake.rawValue)
+            let scalar = slot % 3 == 0 && operation != Self.nitroMode && operation != Float(SurfaceEffect.Kind.shake.rawValue)
                 && operation != Float(SurfaceEffect.Kind.waterflow.rawValue)
             let key = MapKey(image: ObjectIdentifier(original), limit: factor < 1 ? Int(limit) : 0, scalar: scalar)
             if cacheable, let cached = uploads[key] ?? staged[key] {
@@ -675,11 +749,45 @@ final class SurfaceRenderer {
             }
             sources[3] = b
         }
+        if length == 1, uniforms[0].x == Self.coarseMode {
+            let w = max(1, ceil(destination.width / (4 * CGFloat(uniforms[1].z))))
+            let h = max(1, ceil(destination.height / (4 * CGFloat(uniforms[1].w))))
+            let reduced = CGRect(x: 0, y: 0, width: w, height: h)
+            let a = try buffer(reduced, transient: true)
+            let b = try buffer(reduced, transient: true)
+            for (index, pair) in [(source, a), (a, b), (b, a)].enumerated() {
+                guard let pass = commands.makeComputeCommandEncoder() else { throw SceneDrawingError.invalid("blur pass") }
+                pass.setComputePipelineState(quarter)
+                var stage = UInt32(index)
+                uniforms.withUnsafeBytes { pass.setBytes($0.baseAddress!, length: $0.count, index: 0) }
+                pass.setBytes(&stage, length: MemoryLayout<UInt32>.stride, index: 1)
+                pass.setTexture(pair.0, index: 0)
+                pass.setTexture(pair.1, index: 1)
+                pass.dispatchThreads(MTLSize(width: a.width, height: a.height, depth: 1),
+                                     threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
+                pass.endEncoding()
+            }
+            sources[2] = a
+        }
+        let blur = uniforms[0].x == Self.blurMode && length == 1
+        if blur {
+            let scratch = try buffer(destination, transient: true)
+            guard let horizontal = commands.makeComputeCommandEncoder() else { throw SceneDrawingError.invalid("blur encoder") }
+            horizontal.setComputePipelineState(gaussian)
+            uniforms.withUnsafeBytes { horizontal.setBytes($0.baseAddress!, length: $0.count, index: 0) }
+            horizontal.setTexture(source, index: 0)
+            horizontal.setTexture(scratch, index: 1)
+            horizontal.dispatchThreads(MTLSize(width: output.width, height: output.height, depth: 1),
+                                       threadsPerThreadgroup: MTLSize(width: 16, height: 16, depth: 1))
+            horizontal.endEncoding()
+            sources[2] = scratch
+        }
         guard let encoder = commands.makeComputeCommandEncoder() else { throw SceneDrawingError.invalid("surface encoder") }
-        encoder.setComputePipelineState(warpsOnly ? motion : (length > 1 ? chain : pipeline))
+        let state = length > 1 ? (motionOnly ? motion : chain) : (motionOnly ? singleMotion : pipeline)
+        encoder.setComputePipelineState(state)
         uniforms.withUnsafeBytes { encoder.setBytes($0.baseAddress!, length: $0.count, index: 0) }
         for (i, source) in sources.enumerated() { encoder.setTexture(source, index: i) }
-        if length > 1 || warpsOnly {
+        if length > 1 {
             encoder.setBytes(&length, length: MemoryLayout<UInt32>.stride, index: 1)
             for slot in sources.count..<25 { encoder.setTexture(sources[0], index: slot) }
             encoder.setTexture(output, index: 25)
@@ -859,7 +967,9 @@ final class SurfaceRenderer {
                 float zoom = 1.0f / (1.0f + 0.2f * sensitivity);
                 return 0.5f + radial * (zoom + u[2].xy * (0.1f * sensitivity * saturate(sensitivity) * weight));
             }
-            float2 eye = (u[11].xy - 0.5) * float2(1,-1);
+            // The parallax pointer already carries the camera's Y convention.
+            // Its full travel spans half a unit around the optical center.
+            float2 eye = (u[11].xy - 0.5f) * 0.5f;
             if (u[4].x < 0.5) {
                 shift = (eye - radial) * u[2].xy * 0.08 * (2 * map.sample(edge,uv).r - 1);
             } else {
@@ -869,7 +979,10 @@ final class SurfaceRenderer {
                 float blend = sensitivity < 0 ? 1 : saturate(sensitivity);
                 float2 axis = 0.1 * u[2].xy;
                 float2 lateral = eye * (sensitivity < 0 ? 1 : -1) * mix(1.0f, sensitivity, blend);
-                float2 start = 0.5 + radial / (1 + 0.2 * max(0.0f, sensitivity)) - axis * lateral * u[3].x;
+                // Reversed depth moves samples inward. Preserve the camera's
+                // framing instead of cropping the image a second time.
+                float margin = 0.2f * max(0.0f, sensitivity);
+                float2 start = 0.5 + radial / (1 + margin) - axis * lateral * u[3].x;
                 float2 ray = axis * weight * (lateral + radial * (sensitivity * blend));
                 // Walk from the nearest plane to the first crossing. Interpolate
                 // inside the last interval so shallow gradients do not form steps.
@@ -897,16 +1010,26 @@ final class SurfaceRenderer {
         float2 density = float2(extent.x / extent.y, 1) * clamp(u[3].x, 0.001f, 1024.0f);
         float frame = floor(u[0].y * u[1].x * 24);
         float2 pos = uv * density + fract(float2(0.321f, 0.759f) * frame);
-        float3 signal;
+        // Shape the product of two noise fields before centering. Raising
+        // signed, centered noise to a power loses the exposure change at
+        // high exponents on full-screen film overlays.
+        float2 second = pos * 0.5f + float2(0.25f, 0.75f);
+        float3 signal, detail;
         if (int(u[0].w) & 2) {
             signal = map.sample(repeatNoise, pos).rgb;
+            detail = map.sample(repeatNoise, second).rgb;
         } else {
             float2 cell = floor(pos * 256);
             signal = float3(grain(cell), grain(cell + 137), grain(cell - 231));
+            float2 coarse = floor(second * 256);
+            detail = float3(grain(coarse), grain(coarse + 137), grain(coarse - 231));
         }
-        if (u[5].x > 0.5f) signal = float3(dot(signal, float3(0.299f, 0.587f, 0.114f)));
-        float3 variation = 2 * saturate(signal) - 1;
-        return sign(variation) * pow(abs(variation), float3(clamp(u[4].x, 0.01f, 16.0f)));
+        if (u[5].x > 0.5f) {
+            float3 luma(0.299f, 0.587f, 0.114f);
+            signal = float3(dot(signal, luma));
+            detail = float3(dot(detail, luma));
+        }
+        return pow(saturate(signal * detail), float3(clamp(u[4].x, 0.01f, 16.0f))) - 0.5f;
     }
 
     float4 pointColor(float2 uv, float2 extent, float4 base, constant float4 *u,
@@ -923,7 +1046,7 @@ final class SurfaceRenderer {
             float3 tinted = blendRGB(base.rgb / max(base.a,0.000001),u[3].xyz,int(u[4].x));
             return float4(mix(base.rgb,base.a*tinted,coverage),base.a);
         } else if (mode == 13) {
-            result.rgb += filmSignal(uv, extent, u, map) * (strength * 0.1f * result.a);
+            result.rgb += filmSignal(uv, extent, u, map) * (strength * 0.5f * result.a);
         } else if (mode == 6) {
             float noise = (flags & 2) ? map.sample(tile,uv + u[0].y*u[11].x).r : 0;
             float wave = 0.5 + 0.5 * sin(t + u[4].x + noise * u[10].x);
@@ -941,6 +1064,19 @@ final class SurfaceRenderer {
         return mix(base, result, saturate(weight));
     }
 
+    // A single warp never needs to bind 24 map slots or loop through a
+    // dynamic array. Small puppets can have dozens of these draws.
+    kernel void singleMotion(texture2d<float> source [[texture(0)]], texture2d<float> mask [[texture(1)]],
+                             texture2d<float> map [[texture(2)]], texture2d<float> direction [[texture(3)]],
+                             texture2d<float, access::write> dest [[texture(4)]],
+                             constant float4 *values [[buffer(0)]], uint2 xy [[thread_position_in_grid]]) {
+        constexpr sampler edge(coord::normalized, address::clamp_to_edge, filter::linear);
+        float2 extent = float2(dest.get_width(), dest.get_height());
+        float2 uv = (float2(xy) + 0.5f) / extent;
+        float4 color = source.sample(edge,warpUV(uv,extent,values,mask,map,direction));
+        dest.write(all(isfinite(color)) ? clamp(color,0.0f,64.0f) : source.sample(edge,uv),xy);
+    }
+
     // Pure displacement chains require a single source sample. Avoid
     // reserving the color kernel's per-pixel stack of eight positions.
     kernel void surfaceMotion(texture2d<float> source [[texture(0)]],
@@ -950,15 +1086,48 @@ final class SurfaceRenderer {
                               uint2 xy [[thread_position_in_grid]]) {
         constexpr sampler edge(coord::normalized, address::clamp_to_edge, filter::linear);
         float2 extent = float2(dest.get_width(), dest.get_height());
-        float2 start = (float2(xy) + 0.5f) / extent;
-        float2 uv = start;
-        for (int i=int(length)-1; i>=0; --i) {
+        float2 uv = (float2(xy) + 0.5f) / extent;
+        bool paint = int(values[0].x) == 26;
+        for (int i=int(length)-1; i>=int(paint); --i) {
             uv = warpUV(uv, extent, values + 12*i, maps[3*i], maps[3*i+1], maps[3*i+2]);
-            if (length > 1) uv = clamp(uv, 0.5f/extent, 1-0.5f/extent);
+            uv = clamp(uv, 0.5f/extent, 1-0.5f/extent);
         }
         float4 color = source.sample(edge,uv);
-        if (length == 1) color = all(isfinite(color)) ? clamp(color,0.0f,64.0f) : source.sample(edge,start);
+        if (paint) {
+            float4 mixed = pointColor(uv,extent,color,values,maps[0],maps[1]);
+            if (all(isfinite(mixed))) color = clamp(mixed,0.0f,64.0f);
+        }
         dest.write(color,xy);
+    }
+
+    // These operators read the original and a second location. Evaluate
+    // both at the position requested by the downstream displacement.
+    float4 spatial(float2 uv, texture2d<float> source, texture2d<float> mask, texture2d<float> map,
+                   constant float4 *u, float4 base) {
+        constexpr sampler edge(coord::normalized, address::clamp_to_edge, filter::linear);
+        constexpr sampler tile(coord::normalized, address::repeat, filter::linear);
+        int mode = int(u[0].x), flags = int(u[0].w);
+        float t = u[0].y * u[1].x, strength = u[2].x * u[0].z;
+        float4 matte = (flags & 1) ? mask.sample(edge, uv) : float4(1);
+        float weight = saturate(matte.r);
+        float4 result = base;
+        if (mode == 5) {
+            // Like shake, the painted vector uses an upper-left origin.
+            float2 flow = (flags & 1) ? (surfaceVector(matte, flags) - 0.498f) * float2(2,-2) : float2(0);
+            float phase = (flags & 2) ? map.sample(tile, uv * u[3].x).r : 0;
+            float a = fract(t + phase), b = fract(a + 0.5);
+            float2 travel = flow * strength * 0.05;
+            result = mix(source.sample(edge,uv - (b-0.5)*travel),
+                         source.sample(edge,uv - (a-0.5)*travel),1 - abs(a*2-1));
+            weight = saturate(length(flow));
+        } else {
+            // Corners define the destination quad in top-origin editor UVs.
+            float2 p = float2(uv.x,1-uv.y);
+            if (u[5].y > 0 && projectSurface(p,u) && all(p >= 0) && all(p <= 1))
+                result = source.sample(edge, float2(p.x,1-p.y));
+            else result = float4(0);
+        }
+        return mix(base, result, saturate(weight));
     }
 
     // Work backward through sampling coordinates, then forward through
@@ -984,7 +1153,14 @@ final class SurfaceRenderer {
         float4 color = source.sample(edge,uv);
         for (uint i=0; i<length; ++i) {
             constant float4 *u = values + 12*i;
-            if (i == 0 && int(u[0].x) == 12) {
+            if (i == 0 && int(u[0].x) == 1 && (int(u[0].w) & 4)) {
+                float2 position = warpUV(positions[0],extent,u,maps[0],maps[1],maps[2]);
+                float coverage = saturate(maps[2].sample(edge,position).r);
+                color = mix(source.sample(edge,positions[0]), source.sample(edge,position), coverage);
+            } else if (i == 0 && (int(u[0].x) == 5 || int(u[0].x) == 14)) {
+                float4 mixed = spatial(uv,source,maps[0],maps[1],u,color);
+                if (all(isfinite(mixed))) color = clamp(mixed,0.0f,64.0f);
+            } else if (i == 0 && int(u[0].x) == 12) {
                 float4 vhs = tapeSample(source,maps[1],uv,extent,u);
                 float weight = (int(u[0].w) & 1) ? saturate(maps[0].sample(edge,uv).r) : 1;
                 color = mix(color, vhs, weight);
@@ -1040,6 +1216,10 @@ final class SurfaceRenderer {
         target.write(float4(isfinite(intensity) ? clamp(intensity, 0.0f, 64.0f) : 0), xy);
     }
 
+    \(MetalLayerFilters.source)
+
+    \(MetalLightShafts.source)
+
     kernel void surface(texture2d<float> source [[texture(0)]], texture2d<float> mask [[texture(1)]],
                         texture2d<float> map [[texture(2)]], texture2d<float> direction [[texture(3)]],
                         texture2d<float, access::write> dest [[texture(4)]],
@@ -1057,15 +1237,16 @@ final class SurfaceRenderer {
         float2 aspect = float2(extent.y / extent.x,1);
         float2 shift = 0;
         float4 result = base;
-        if (mode == 5) {
-            // Like shake, the painted vector uses an upper-left origin.
-            float2 flow = (flags & 1) ? (surfaceVector(matte, flags) - 0.498f) * float2(2,-2) : float2(0);
-            float phase = (flags & 2) ? map.sample(tile, uv * u[3].x).r : 0;
-            float a = fract(t + phase), b = fract(a + 0.5);
-            float2 travel = flow * strength * 0.05;
-            result = mix(source.sample(edge,uv - (b-0.5)*travel),
-                         source.sample(edge,uv - (a-0.5)*travel),1 - abs(a*2-1));
-            weight = saturate(length(flow));
+        if (mode == 29) {
+            result = nitroSample(base, map, uv, u);
+            weight = dot(matte.rgb,float3(0.2126,0.7152,0.0722)) * u[5].z;
+        } else if (mode == 31) {
+            result = combineBlur(base, map, uv, extent, u);
+        } else if (mode == 30) {
+            result = blurred(map, uv, float2(0, 1/extent.y), u);
+        } else if (mode == 5 || mode == 14) {
+            result = spatial(uv,source,mask,map,u,base);
+            weight = 1;
         } else if (mode == 7) {
             constexpr sampler point(coord::normalized, address::repeat, filter::nearest);
             float2 p = uv * u[3].xy + float2(u[1].x, u[2].x);
@@ -1094,19 +1275,13 @@ final class SurfaceRenderer {
         } else if (mode == 12) {
             result = tapeSample(source,map,uv,extent,u);
         } else if (mode == 13) {
-            result.rgb += filmSignal(uv, extent, u, map) * (strength * 0.1f * result.a);
+            result.rgb += filmSignal(uv, extent, u, map) * (strength * 0.5f * result.a);
         } else if (mode == 28) {
             result.rgb = sampledTint(map, u, uv, aspect.x, base.rgb);
             weight = 1;
         } else if (mode == 27) {
             result = sampledGrain(source, map, u, uv, extent.x / extent.y, base, weight);
             weight = 1;
-        } else if (mode == 14) {
-            // Corners define the destination quad in top-origin editor UVs.
-            float2 p = float2(uv.x,1-uv.y);
-            if (u[5].y > 0 && projectSurface(p,u) && all(p >= 0) && all(p <= 1))
-                result = source.sample(edge, float2(p.x,1-p.y));
-            else result = float4(0);
         } else if (mode == 15 || mode == 16) {
             float2 local = (uv - 0.5 - u[5].xy) / max(abs(u[6].xy),float2(0.001));
             float2 sampleAt = float2(dot(local,float2(v.x,-v.y)),dot(local,v.yx)) + 0.5;
@@ -1201,16 +1376,12 @@ final class SurfaceRenderer {
                 q -= float2(residual.x*dy.y - residual.y*dy.x, dx.x*residual.y-dx.y*residual.x)/det;
             }
             if (valid && all(q >= 0) && all(q <= 1)) {
-                float2 feather = max(abs(u[9].xy),float2(0.0001));
-                float2 fade = smoothstep(float2(0),feather,min(q,1-q));
-                float phase = q.x * 80 * u[10].x + t;
-                float bands = 0.5 + 0.25 * (sin(phase) + sin(phase*2.7 + q.y*u[10].y));
-                // Estimate the fraction of a band covered by a ray instead
-                // of treating every shaft as an opaque sheet of light.
-                float alpha = saturate(strength * u[11].y * fade.x * fade.y * (1-q.y) *
-                                       mix(1.0,bands,saturate(u[11].x)));
-                float3 rgb = mix(u[7].xyz,u[8].xyz,pow(q.y, u[11].z));
-                result = float4(rgb * alpha,alpha) + base*(1-alpha);
+                float4 shaft = lightShaft(q,t,u,map);
+                // A direct layer already carries coverage in its RGB. The
+                // image effect illuminates the existing layer inside its matte.
+                result = u[11].w > 0 || base.a == 0
+                    ? shaft + base * (1-shaft.a)
+                    : float4(base.rgb + shaft.rgb * base.a, base.a);
             }
         }
         if (mode == 24) {

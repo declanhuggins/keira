@@ -24,8 +24,30 @@ final class PlacedArtwork {
         return entry.texture
     }
 
+    func moving(_ image: CIImage, source: CIImage, index: Int, renderer: SurfaceRenderer, modulation: Vector,
+                byteSource: Bool, mipmapped: Bool) throws -> MTLTexture? {
+        guard image.extent.origin == .zero else { return nil }
+        // Negative keys distinguish source images from fitted results. Keep
+        // only the latest glyph bitmap if a label changes with the clock.
+        let key = ~index
+        if let saved = entries[key], saved.source !== source {
+            bytes -= saved.texture.allocatedSize
+            entries.removeValue(forKey: key)
+        }
+        let stored = try place(image, index: key, transform: .identity, source: source, renderer: renderer,
+                               modulation: modulation, filtered: mipmapped, byteSource: byteSource, mipmapped: mipmapped)
+        if let placed = self.texture(for: stored, index: key) { return placed }
+        // A raw, immutable source can share the upload already used by
+        // surface passes. Crops, tints and mip chains need their own keys.
+        if !mipmapped, byteSource, image === source {
+            return try renderer.originalTexture(for: image)
+        }
+        return nil
+    }
+
     func place(_ input: CIImage, index: Int, transform: CGAffineTransform, source: CIImage,
-               renderer: SurfaceRenderer, modulation: Vector = .white, filtered: Bool = false) throws -> CIImage {
+               renderer: SurfaceRenderer, modulation: Vector = .white, filtered: Bool = false,
+               byteSource: Bool = false, mipmapped: Bool = false) throws -> CIImage {
         let stream = renderer.stream
         if generation != stream.generation {
             entries.removeAll()
@@ -42,9 +64,10 @@ final class PlacedArtwork {
         }
         let capacity = 48 * 1024 * 1024
         guard entries.count < 32, bounds == bounds.integral, !bounds.isEmpty,
-              bounds.width * bounds.height * 8 <= CGFloat(capacity - bytes) else { return input }
+              bounds.width <= 16_384, bounds.height <= 16_384,
+              bounds.width * bounds.height * (byteSource ? 4 : 8) <= CGFloat(capacity - bytes) else { return input }
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .rgba16Float, width: Int(bounds.width), height: Int(bounds.height), mipmapped: false)
+            pixelFormat: byteSource ? .rgba8Unorm : .rgba16Float, width: Int(bounds.width), height: Int(bounds.height), mipmapped: mipmapped)
         descriptor.storageMode = .private
         descriptor.usage = [.shaderRead, .shaderWrite, .renderTarget]
         guard let texture = stream.queue.device.makeTexture(descriptor: descriptor),
@@ -52,7 +75,12 @@ final class PlacedArtwork {
               let image = CIImage(mtlTexture: texture, options: [.colorSpace: renderer.space]),
               let buffer = stream.commandBuffer() else { return input }
         renderer.context.render(input, to: texture, commandBuffer: buffer, bounds: bounds, colorSpace: renderer.space)
-        try stream.submit(buffer, pixels: texture.width * texture.height)
+        if texture.mipmapLevelCount > 1 {
+            guard let blit = buffer.makeBlitCommandEncoder() else { throw SceneDrawingError.invalid("label mipmaps") }
+            blit.generateMipmaps(for: texture)
+            blit.endEncoding()
+        }
+        try stream.submit(buffer, pixels: texture.width * texture.height * (mipmapped ? 2 : 1))
         let result = image.transformed(by: CGAffineTransform(translationX: bounds.minX, y: bounds.minY))
         entries[index] = Entry(source: source, transform: transform, modulation: modulation,
                                filtered: filtered, image: result, texture: texture)

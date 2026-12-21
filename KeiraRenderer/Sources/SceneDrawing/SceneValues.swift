@@ -140,11 +140,13 @@ private struct SavedScriptBindings {
             let lookup = source.contains(#/\bthisLayer\.(?:getParent|getTextureAnimation)\s*\(/#)
                 || source.contains(#/\bthisScene\.(?:createLayer|getLayer)\s*\(/#)
                 || source.contains(#/\b\w+\.replace\s*\(/#)
-            if callback || lookup {
+            if callback || lookup || source.contains("[") {
                 do {
                     _ = try SceneScriptProgram(source)
-                } catch SceneDrawingError.unsupported {
-                    unsupported.insert(source)
+                } catch SceneDrawingError.unsupported(let feature) {
+                    if callback || lookup || feature == SceneScriptProgram.unsupportedArray {
+                        unsupported.insert(source)
+                    }
                 }
             }
             for match in source.matches(of: #/\bshared\.(\w+)\s*=(?!=)/#) {
@@ -163,11 +165,34 @@ private struct SavedScriptBindings {
         for source in sources where !unsupported.contains(source) && source.contains("shared") {
             let program = try SceneScriptProgram(source)
             let reads = program.sharedReads
+            // A color mixer may also use live inputs, such as a fade
+            // speed. An unconditional first read of a missing vector lane
+            // still cannot run. Leave guarded reads and defaults intact.
+            if let first = program.handlers[.update]?.body.first {
+                switch first {
+                case .declare(_, let value?, _), .result(let value?):
+                    if Self.needsVector(value, missing: missing) { missingTint.insert(source) }
+                default: break
+                }
+            }
             guard !reads.isEmpty, reads.isSubset(of: missing) else { continue }
-            if source.contains(#/\bshared\.\w+\.[xyzw]\b/#) { missingTint.insert(source) }
             guard reads.count == 1, let key = reads.first, mediaWrites.contains(key) else { continue }
             if Self.forwardsColor(program, key: key) { missingTint.insert(source) }
             if Self.queuesText(program, key: key) { missingText.insert(source) }
+        }
+    }
+
+    private static func needsVector(_ value: SceneScriptProgram.Expression, missing: Set<String>) -> Bool {
+        switch value {
+        case .member(.member(.variable("shared"), let field), let lane):
+            return missing.contains(field) && ScriptValue.component(lane) != nil
+        case .call(.variable("Math")?, _, let args), .call(nil, _, let args):
+            return args.contains { needsVector($0, missing: missing) }
+        case .binary(let op, let a, let b):
+            return needsVector(a, missing: missing) ||
+                (op != "&&" && op != "||" && needsVector(b, missing: missing))
+        case .unary(_, let a): return needsVector(a, missing: missing)
+        default: return false
         }
     }
 
@@ -342,6 +367,17 @@ struct Bindings {
     private let clock: SceneWallClock
     var usesSpectrum: Bool { scripts?.usesSpectrum == true }
     var cursorLayers: Set<Int> { scripts?.cursorLayers ?? [] }
+
+    func setScriptLayers(_ layers: [ScriptLayer]) {
+        scripts?.setLayers(layers)
+    }
+
+    func scriptAlignment(for index: Int, field: String) -> String? {
+        scripts?.alignment(for: index, field: field)
+    }
+
+    func controlsTexture(for index: Int) -> Bool { scripts?.controlsTexture(for: index) == true }
+    func scriptFrame(for index: Int) -> Int? { scripts?.textureFrame(for: index) }
 
     func inLayer<T>(_ index: Int, _ read: () throws -> T) rethrows -> T {
         scripts?.currentLayer = index
@@ -549,6 +585,12 @@ extension Vector {
 }
 
 struct Track {
+    /// Sample the last published state. A rewind must not expose values
+    /// from the future to a sibling binding's initializer.
+    func scriptSample(at time: Double, rewind: Bool) -> Vector {
+        guard let script else { return at(time) }
+        return script.timeline?.at(time) ?? (rewind ? script.base : script.value)
+    }
     private enum Mode: String { case loop, mirror, single, timeOfDay = "time_of_day" }
     private enum Curve: String { case linear, step, smooth }
     private struct Key {

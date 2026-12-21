@@ -22,7 +22,7 @@ final class SceneCanvas {
 
     final class Batch {
         private let pipeline: MTLRenderPipelineState
-        private let renderer: SurfaceRenderer
+        let renderer: SurfaceRenderer
         private let bounds: CGRect
         private var draws: [(MTLTexture, Placement)] = []
         private let clear: MTLClearColor
@@ -35,21 +35,20 @@ final class SceneCanvas {
                                            clear.z.clamped(to: 0...1), 1)
         }
 
+        private static func blendCode(_ blend: Blend, _ mode: Int?) -> Int? {
+            if let mode { return (1...32).contains(mode) ? mode : nil }
+            switch blend {
+            case .normal: return 0
+            case .filter("CIAdditionCompositing"): return -2
+            default: return nil
+            }
+        }
+
         /// Return false before encoding if a layer needs the regular CI graph.
         func append(_ texture: MTLTexture, transform: CGAffineTransform, alpha: Double = 1,
                     blend: Blend = .normal, mode: Int? = nil, footprint: CGFloat = 1, sampling: SceneLayerSampling? = nil,
                     clip: CGRect = .zero) -> Bool {
-            let code: Int
-            if let mode {
-                guard (1...32).contains(mode) else { return false }
-                code = mode
-            } else {
-                switch blend {
-                case .normal: code = 0
-                case .filter("CIAdditionCompositing"): code = -2
-                default: return false
-                }
-            }
+            guard let code = Self.blendCode(blend, mode) else { return false }
             let w = CGFloat(texture.width), h = CGFloat(texture.height)
             let sx = 2 / bounds.width, sy = -2 / bounds.height
             let x = SIMD4<Float>(Float(transform.a * w * sx), Float(transform.c * h * sx),
@@ -57,11 +56,39 @@ final class SceneCanvas {
             var y = SIMD4<Float>(Float(transform.b * w * sy), Float(transform.d * h * sy),
                                  Float(transform.ty * sy + 1), 0)
             guard x.x.isFinite, x.y.isFinite, x.z.isFinite, y.x.isFinite, y.y.isFinite, y.z.isFinite else { return false }
-            if footprint > 1.00001, w >= 2, h >= 2, let sampling,
+            if footprint > 2, texture.mipmapLevelCount > 1 {
+                guard sampling?.reservePyramid(for: CGSize(width: w, height: h)) == true else { return false }
+                y.w = -Float(log2(footprint))
+            } else if footprint > 1.00001, w >= 2, h >= 2, let sampling,
                sampling.reserveHalfLevel(CGSize(width: w, height: h), clip: clip, fractional: footprint < 2) {
                 y.w = Float(log2(footprint))
             }
             draws.append((texture, Placement(x: x, y: y, color: SIMD4(repeating: Float(alpha.clamped(to: 0...1))))))
+            return true
+        }
+
+        var hasBackdrop: Bool { !initial || !draws.isEmpty }
+
+        private var overlayPixels = 1_048_576
+
+        func appendOverlay(_ image: CIImage, blend: Blend, mode: Int?) throws -> Bool {
+            let clip = image.extent
+            guard Self.blendCode(blend, mode) != nil, clip == clip.integral, !clip.isEmpty, bounds.contains(clip),
+                  clip.width * clip.height <= CGFloat(overlayPixels) else { return false }
+            let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat: .rgba16Float, width: Int(clip.width), height: Int(clip.height), mipmapped: false)
+            descriptor.storageMode = .private
+            descriptor.usage = [.renderTarget, .shaderRead, .shaderWrite]
+            let stream = renderer.stream
+            var reused = 0
+            guard let texture = stream.temporary(descriptor, reusing: &reused),
+                  let commands = stream.commandBuffer(),
+                  append(texture, transform: .init(translationX: clip.minX, y: clip.minY),
+                         blend: blend, mode: mode) else { return false }
+            let pixels = texture.width * texture.height
+            overlayPixels -= pixels
+            renderer.context.render(image, to: texture, commandBuffer: commands, bounds: clip, colorSpace: renderer.space)
+            try stream.submit(commands, pixels: pixels - reused)
             return true
         }
 
@@ -139,7 +166,8 @@ final class SceneCanvas {
     fragment float4 canvasFragment(CanvasVertex v [[stage_in]], texture2d<float> image [[texture(0)]],
                                    float4 base [[color(0)]]) {
         constexpr sampler bilinear(coord::normalized, address::clamp_to_edge, filter::linear);
-        float4 top = image.sample(bilinear, v.uv);
+        constexpr sampler trilinear(coord::normalized, address::clamp_to_edge, filter::linear, mip_filter::linear);
+        float4 top = v.options.y < 0 ? image.sample(trilinear, v.uv, level(-v.options.y)) : image.sample(bilinear, v.uv);
         if (v.options.y > 0) {
             // Evaluate the four neighboring half-resolution texels on
             // demand, matching the two separate bilinear transforms.

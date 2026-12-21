@@ -118,3 +118,103 @@ final class SceneCanvasTests: XCTestCase {
         XCTAssertEqual(credit, 256)
     }
 }
+
+extension SceneCanvasTests {
+    func testAReplacedCaptionCannotReuseTheOldMipsOrTint() throws {
+        let renderer = try makeRenderer()
+        let cache = PlacedArtwork()
+        let red = CIImage(color: .red).cropped(to: rect)
+        let blue = CIImage(color: .blue).cropped(to: rect)
+        func moving(_ input: CIImage, _ color: Vector = .white) throws -> MTLTexture? {
+            try cache.moving(input, source: input, index: 5, renderer: renderer,
+                             modulation: color, byteSource: false, mipmapped: true)
+        }
+        let first = try XCTUnwrap(moving(red))
+        XCTAssertTrue(try moving(red) === first)
+        XCTAssertNil(try moving(red, .zero))
+        let second = try XCTUnwrap(moving(blue))
+        XCTAssertFalse(first === second)
+        XCTAssertGreaterThan(second.mipmapLevelCount, 1)
+        XCTAssertEqual(cache.bytes, second.allocatedSize)
+        let batch = try XCTUnwrap(renderer.canvas?.batch(renderer: renderer, bounds: rect, clear: .zero))
+        let output = try renderer.renderFrame {
+            var canvas = CIImage(color: .black).cropped(to: rect)
+            XCTAssertTrue(batch.append(second, transform: .init(scaleX: 0.25, y: 0.25),
+                                       footprint: 4, sampling: SceneLayerSampling(), clip: rect))
+            let overlay = CIImage(color: .red).cropped(to: CGRect(x: 7, y: 5, width: 3, height: 2))
+            XCTAssertTrue(try batch.appendOverlay(overlay, blend: .normal, mode: nil))
+            try batch.flush(over: &canvas)
+            return canvas
+        }
+        let bytes = samples(output, renderer)
+        XCTAssertEqual(bytes[(15 * 16 + 1) * 4 + 2], 255)
+        XCTAssertEqual(bytes[(10 * 16 + 7) * 4], 255)
+        XCTAssertEqual(bytes[(10 * 16 + 6) * 4], 0)
+    }
+
+    func testMaskedMetalBlurPreservesOriginalAndMatchesGaussian() throws {
+        let renderer = try makeRenderer()
+        let left = CGRect(x: 0, y: 0, width: 8, height: 16)
+        let input = CIImage(color: .white).cropped(to: left).composited(over: CIImage(color: .black).cropped(to: rect))
+        let matte = CIImage(color: .green).cropped(to: left).composited(over: CIImage(color: .red).cropped(to: rect))
+        let result = try renderer.renderFrame {
+            let uploaded = try renderer.flatten(input, bounds: rect, asCanvas: true)
+            return try renderer.blur(uploaded, sigma: 1.5, mask: Texture(matte), time: 0)
+        }
+        let expected = input.clampedToExtent().applyingGaussianBlur(sigma: 1.5).cropped(to: rect)
+        let actual = samples(result, renderer), reference = samples(expected, renderer)
+        for x in 0..<16 {
+            let i = (8 * 16 + x) * 4
+            if x < 8 { XCTAssertEqual(actual[i], 255) }
+            else { XCTAssertEqual(Int(actual[i]), Int(reference[i]), accuracy: 3) }
+        }
+    }
+
+    func testNitroScreenPreservesSilhouetteAndUsesMask() throws {
+        let renderer = try makeRenderer()
+        let input = CIImage(color: CIColor(red: 0, green: 0, blue: 0, alpha: 0.5)).cropped(to: rect)
+        let white = CIImage(color: .white).cropped(to: rect)
+        let black = CIImage(color: .black).cropped(to: rect)
+        let frame = WorkshopFrame(rect: rect, values: [:], time: 1, pointer: .zero)
+        func render(_ mask: CIImage?, write: Bool = false) throws -> [UInt8] {
+            let image = try renderer.renderFrame {
+                try renderer.nitro(input, noise: white, mask: mask.map(Texture.init), frame: frame, writeAlpha: write)
+            }
+            return Array(samples(image, renderer).prefix(4))
+        }
+        XCTAssertEqual(try render(black), [0, 0, 0, 128])
+        XCTAssertEqual(try render(nil), [128, 128, 128, 128])
+        XCTAssertEqual(try render(white, write: true), [255, 255, 255, 255])
+    }
+}
+
+extension SceneCanvasTests {
+    func testFusedSpatialSamplingMatchesSeparatePasses() throws {
+        let renderer = try makeRenderer()
+        let left = CGRect(x: 0, y: 0, width: 8, height: 16)
+        let input = CIImage(color: .blue).cropped(to: left).composited(over: CIImage(color: .red).cropped(to: rect))
+        let gray = CIImage(color: CIColor(red: 0.25, green: 0.75, blue: 0.5)).cropped(to: rect)
+        let matte = CIImage(color: CIColor(red: 0.5, green: 0.5, blue: 0.5)).cropped(to: rect)
+        var shift = [SIMD4<Float>](repeating: .zero, count: 12)
+        shift[0] = SIMD4(Float(SurfaceEffect.Kind.iris.rawValue), 0, 1, 0)
+        shift[6].x = 1.0 / 16
+        for kind in [SurfaceEffect.Kind.shake, .perspective, .waterflow, .paint] {
+            var pass = [SIMD4<Float>](repeating: .zero, count: 12)
+            pass[0] = SIMD4(Float(kind.rawValue), 0.25, 1, kind == .shake ? 7 : 3)
+            pass[1].x = 0.5
+            pass[2].x = 1
+            pass[3].x = 1
+            if kind == .perspective {
+                SurfaceMotion.project([Vector(0, 0, 0, 0), Vector(0.9, 0, 0, 0),
+                                       Vector(0.8, 1, 0, 0), Vector(0, 1, 0, 0)], into: &pass)
+            }
+            if kind == .paint { pass[4].y = 1 }
+            let inputs: [CIImage?] = [input, gray, matte, kind == .shake ? matte : nil]
+            let first = try renderer.apply(inputs, uniforms: pass)
+            let separate = try renderer.apply([first, nil, nil, nil], uniforms: shift)
+            let fused = try renderer.apply(inputs + [nil, nil, nil], uniforms: pass + shift)
+            let diff = zip(samples(fused, renderer), samples(separate, renderer)).map { abs(Int($0) - Int($1)) }
+            XCTAssertLessThanOrEqual(diff.max() ?? 0, 1, "Chain beginning with \(kind)")
+        }
+    }
+}

@@ -44,6 +44,7 @@ final class SceneScriptBinding {
     let width: Int
     let initialState: ScriptState
     let timeline: Track?
+    var layer: Int?
     var cursorLayer: Int?
     var state: ScriptState
     var value: Vector { state.value }
@@ -87,6 +88,11 @@ final class SceneScriptBinding {
 final class SceneScripts {
     private var bindings: [SceneScriptBinding] = []
     var currentLayer: Int?
+    private var layers = ScriptLayers()
+    private var previousLayers: ScriptLayers?
+    private var bindingsByLayer = [Int: [SceneScriptBinding]]()
+    private var textureLayers = Set<Int>()
+    private var textures = ScriptTextureAnimations()
     private(set) var cursorLayers = Set<Int>()
     var usesSpectrum: Bool { bindings.contains { $0.program.usesSpectrum } }
     private var previousBindings: [SceneScriptBinding]
@@ -100,9 +106,40 @@ final class SceneScripts {
     private var shared: ScriptShared
     private var canHoldFrame = false
 
+    func setLayers(_ layers: [ScriptLayer]) {
+        defer { previousLayers = nil }
+        guard !bindings.isEmpty else { return }
+        self.layers = ScriptLayers(layers)
+        // Selecting a different dormant group can reuse graph indices.
+        // Re-resolve any handles kept by an initializer or captured timer.
+        if let previousLayers, !self.layers.matchesLayout(of: previousLayers) {
+            textures = ScriptTextureAnimations()
+            for slot in bindings where slot.program.referencesLayers { slot.state = slot.initialState }
+        }
+    }
+
+    func alignment(for layer: Int, field: String) -> String? {
+        guard let slots = bindingsByLayer[layer] else { return nil }
+        for slot in slots.reversed() {
+            if let value = slot.state.alignment[field] { return value }
+        }
+        return nil
+    }
+
+    func textureFrame(for layer: Int) -> Int? {
+        guard textureLayers.contains(layer), let time = lastTime, let timing = layers[layer]?.frameEnds else { return nil }
+        return textures.selectedFrame(layer: layer, at: time, timing: timing)
+    }
+
+    func controlsTexture(for layer: Int) -> Bool {
+        textureLayers.contains(layer)
+    }
+
     init(properties: [String: String], previous: SceneScripts?) {
         previousBindings = previous?.bindings ?? []
+        previousLayers = previous?.layers
         shared = ScriptShared(previous?.shared)
+        textures = ScriptTextureAnimations(previous?.textures)
         lastTime = previous?.lastTime
         lastSize = previous?.lastSize
         applied = previous?.applied ?? [:]
@@ -121,6 +158,8 @@ final class SceneScripts {
         let slot = try SceneScriptBinding(source, field: field, base: base, width: width,
                                           previous: old, overrides: overrides, seed: UInt64(bindings.count + 1),
                                           text: text, timeline: timeline)
+        slot.layer = currentLayer
+        if old?.layer != currentLayer { slot.state = slot.initialState }
         if slot.program.usesCursorEvents {
             guard let layer = currentLayer else { throw SceneDrawingError.unsupported("cursor event without layer") }
             slot.cursorLayer = layer
@@ -128,6 +167,10 @@ final class SceneScripts {
             if old?.cursorLayer != layer { slot.state.hover = nil }
         }
         bindings.append(slot)
+        if let layer = currentLayer {
+            bindingsByLayer[layer, default: []].append(slot)
+            if slot.program.controlsTexture { textureLayers.insert(layer) }
+        }
         return slot
     }
 
@@ -166,7 +209,8 @@ final class SceneScripts {
                                 size: size, pointer: pointer, spectrum: spectrum, properties: properties,
                                 changed: rewind ? properties : changed, resized: lastSize != nil && lastSize != size,
                                 clock: clock, shared: ScriptShared(rewind ? nil : shared), budget: budget,
-                                cursorHits: cursorHits)
+                                cursorHits: cursorHits, layers: layers, rewind: rewind,
+                                textures: ScriptTextureAnimations(rewind ? nil : textures))
         // Publish all outputs together. Repeated track reads in the same draw
         // (including inherited poses) never invoke the script again.
         let states: [ScriptState]
@@ -187,6 +231,7 @@ final class SceneScripts {
         for (slot, state) in zip(bindings, states) { slot.state = state }
         canHoldFrame = true
         shared = frame.shared
+        textures = frame.textures
         lastTime = time
         lastSize = size
         lastPointer = pointer
@@ -237,6 +282,9 @@ struct ScriptFrame {
     let shared: ScriptShared
     let budget: ScriptBudget
     var cursorHits: [Int: ScriptCursor] = [:]
+    var layers = ScriptLayers()
+    var rewind = false
+    var textures = ScriptTextureAnimations()
 
     var screenPosition: Vector {
         let x = min(1, max(0, pointer?.x ?? 0.5))

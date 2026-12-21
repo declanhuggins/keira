@@ -390,6 +390,7 @@ final class SceneResources {
         }
         result.lighting = lit
         result.imageLighting = genericImage && lit
+        if genericImage { result.imageState = ImageMeshState(pass) }
         result.unlit = shader == "unlit"
         result.roughness = try bindings.scalar(parameters, "roughness", 0.7).clamped(to: 0.04...1)
         result.metalness = try bindings.scalar(parameters, parameters["metalness"] == nil ? "metallic" : "metalness")
@@ -593,6 +594,7 @@ struct Material {
     var brightness = 1.0
     var lighting = false
     var imageLighting = false
+    var imageState: ImageMeshState?
     var unlit = false
     var roughness = 0.7
     var metalness = 0.0
@@ -630,11 +632,14 @@ struct Material {
         let font = try resources.font(name, pointSize: pointSize, text: content.isConstant ? content.initial : nil)
         let horizontal = try object.text("horizontalalign", default: "center").lowercased()
         let vertical = try object.text("verticalalign", default: "center").lowercased()
+        let limited = try bindings.scalar(object, "limitwidth") != 0
+        let width = try bindings.track(object, "maxwidth", Vector(repeating: 500))
         let freeLabel = name.contains("/") && vertical == "center" &&
-            object["limitwidth"] as? Bool != true && object["blockalign"] as? Bool != true &&
+            !limited && object["blockalign"] as? Bool != true &&
             object["opaquebackground"] as? Bool != true
         let caption = try SceneCaption(content, font: font.face, labelAlignment: freeLabel ? horizontal : nil,
-                                       fontData: font.data, deferred: hidden)
+                                       fontData: font.data, deferred: hidden,
+                                       maxWidth: limited ? width : nil, alignment: horizontal)
         if hidden {
             // Large editor notes do not need a backing bitmap. A layer
             // reference still samples the real caption through image(),
@@ -645,7 +650,7 @@ struct Material {
             return result
         }
         var result = Material(texture: Texture(try caption.image()))
-        if !content.isConstant { result.caption = caption }
+        if !content.isConstant || (limited && !width.isConstant) { result.caption = caption }
         return result
     }
 }
@@ -655,14 +660,19 @@ struct Material {
 final class SceneCaption {
     private let content: SceneTextTrack
     private let font: CTFont
-    private var last: (String, CIImage)?
+    private var last: (text: String, width: CGFloat?, alignment: String, image: CIImage)?
+    var currentImage: CIImage? { last?.image }
+    private let maxWidth: Track?
+    private let alignment: String
 
     private let labelAlignment: String?
 
     private let fontData: Data?
 
     init(_ content: SceneTextTrack, font: CTFont, labelAlignment: String? = nil, fontData: Data? = nil,
-         deferred: Bool = false) throws {
+         deferred: Bool = false, maxWidth: Track? = nil, alignment: String = "center") throws {
+        self.maxWidth = maxWidth
+        self.alignment = alignment
         self.fontData = fontData
         self.labelAlignment = labelAlignment
         self.content = content
@@ -670,15 +680,17 @@ final class SceneCaption {
         if deferred {
             _ = try Self.lines(content.initial)
         } else {
-            last = (content.initial, try render(content.initial))
+            _ = try image()
         }
     }
 
-    func image() throws -> CIImage {
+    func image(at time: Double = 0, horizontal: String? = nil) throws -> CIImage {
         let value = content.value
-        if let last, last.0 == value { return last.1 }
-        let image = try render(value)
-        last = (value, image)
+        let width = maxWidth.map { CGFloat($0.at(time).x.clamped(to: 1...8192)) }
+        let alignment = horizontal ?? self.alignment
+        if let last, last.text == value, last.width == width, last.alignment == alignment { return last.image }
+        let image = try render(value, widthLimit: width, alignment: alignment)
+        last = (value, width, alignment, image)
         return image
     }
 
@@ -689,19 +701,36 @@ final class SceneCaption {
         return lines
     }
 
-    private func render(_ value: String) throws -> CIImage {
-        let lines = try Self.lines(value)
-        let runs = lines.map {
-            CTLineCreateWithAttributedString(NSAttributedString(string: $0, attributes: [
+    private func render(_ value: String, widthLimit: CGFloat?, alignment: String) throws -> CIImage {
+        var runs = [CTLine]()
+        for text in try Self.lines(value) {
+            let line = NSAttributedString(string: text, attributes: [
                 .init(kCTFontAttributeName as String): font,
                 .init(kCTForegroundColorAttributeName as String): CGColor(gray: 1, alpha: 1)
-            ]))
+            ])
+            guard runs.count < 64 else { throw SceneDrawingError.budget("text line count") }
+            guard let widthLimit, line.length > 0 else {
+                runs.append(CTLineCreateWithAttributedString(line))
+                continue
+            }
+            // Core Text returns UTF-16 boundaries. Never split a composed
+            // character by indexing into its Swift string representation.
+            let typesetter = CTTypesetterCreateWithAttributedString(line)
+            var start = 0
+            while start < line.length {
+                guard runs.count < 64 else { throw SceneDrawingError.budget("text line count") }
+                let length = CTTypesetterSuggestLineBreak(typesetter, start, widthLimit)
+                guard length > 0 else { throw SceneDrawingError.invalid("text wrap") }
+                runs.append(CTTypesetterCreateLine(typesetter, CFRange(location: start, length: length)))
+                start += length
+            }
         }
         let advance = ceil(CTFontGetAscent(font) + CTFontGetDescent(font) + CTFontGetLeading(font))
         let label = runs.count == 1 ? labelAlignment.flatMap {
             SceneGlyphLine(runs[0], text: value, font: font, alignment: $0)
         } : nil
-        let width = label?.size.width ?? ceil(runs.map { CTLineGetTypographicBounds($0, nil, nil, nil) }.max() ?? 0)
+        let measured = label?.size.width ?? ceil(runs.map { CTLineGetTypographicBounds($0, nil, nil, nil) }.max() ?? 0)
+        let width = min(measured, ceil(widthLimit ?? measured))
         let height = label?.size.height ?? advance * Double(runs.count)
         guard width > 0, height > 0, width <= 8192, height <= 8192, width * height <= 4_194_304,
               let context = CGContext(data: nil, width: Int(width), height: Int(height), bitsPerComponent: 8,
@@ -714,7 +743,9 @@ final class SceneCaption {
         } else {
             for (i, line) in runs.enumerated() {
                 let baseline = height - Double(i) * advance - CTFontGetAscent(font)
-                context.textPosition = CGPoint(x: 0, y: baseline)
+                let flush = alignment == "right" ? 1.0 : alignment == "center" ? 0.5 : 0
+                let x = runs.count > 1 ? CTLineGetPenOffsetForFlush(line, flush, width) : 0
+                context.textPosition = CGPoint(x: x, y: baseline)
                 CTLineDraw(line, context)
             }
         }

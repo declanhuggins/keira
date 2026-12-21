@@ -91,6 +91,19 @@ func meshRotation(_ degrees: Vector) -> simd_float4x4 {
     return simd_float4x4(z * y * x)
 }
 
+/// A warped 2D image may have noncoplanar vertices even if the layer is
+/// positioned at Z = 0. Honor the image material's depth state so these
+/// vertices don't cut holes in subsequently painted layers.
+struct ImageMeshState {
+    let testsDepth: Bool
+    let writesDepth: Bool
+
+    init(_ pass: Object) {
+        testsDepth = ((pass["depthtest"] ?? pass["depthtesting"]) as? String)?.lowercased() != "disabled"
+        writesDepth = ((pass["depthwrite"] ?? pass["depthwriting"]) as? String)?.lowercased() != "disabled"
+    }
+}
+
 struct MeshDraw {
     let index: Int
     let transform: simd_float4x4
@@ -115,6 +128,7 @@ struct MeshDraw {
     var additive = false
     var cameraShift: CGPoint = .zero
     var imageLighting = false
+    var imageState: ImageMeshState?
     var tileColor = false
     var tileNormals = false
     var surfaceTexture: MTLTexture? = nil
@@ -187,6 +201,7 @@ final class MeshPass {
 
     private let device: MTLDevice
     private let stream: SceneCommands
+    private lazy var imageTransfer = MeshColorTransfer(device: device)
     private var uploadGeneration = 0
     private(set) var colorAttachment: MTLTexture?
     func releaseAttachment() { colorAttachment = nil }
@@ -372,11 +387,29 @@ final class MeshPass {
             ? CGColorSpace(name: CGColorSpace.extendedSRGB) : nil
         let outputColor = encoded ?? linear
         let seeded = draws.contains(where: \.additive)
+        let needsReflection = draws.contains(where: { $0.reflection > 0 })
+        let transfer = displayBlending && encoded == nil && needsReflection && !seeded &&
+            camera == nil && stream.hasOrderedConsumer && draws.allSatisfy { !$0.perspective && $0.program == nil }
+            ? imageTransfer : nil
         // A projected shadow can extend beyond every source vertex.
         let compactPose = camera == nil && !lights.contains { $0.effects.x > 0 }
-        let region = compactPose ? Self.puppetBounds(draws, size: size) : CGRect(origin: .zero, size: size)
-        let output = try texture(region.size, .rgba16Float, seeded ? [.renderTarget, .shaderRead, .shaderWrite]
-                                                           : [.renderTarget, .shaderRead], transient: true)
+        let full = CGRect(origin: .zero, size: size)
+        let footprint = compactPose ? Self.puppetBounds(draws, size: size) : full
+        // Large unlit puppet batches use ordinary premultiplied source-over
+        // in display space. Draw into the previous exclusive canvas directly
+        // and keep the independent, cleared depth buffer for this batch.
+        let destination = flat && !seeded && compactPose && stream.hasOrderedConsumer &&
+            footprint.width * footprint.height >= size.width * size.height * 0.25 &&
+            background.extent == full ? stream.texture(for: background) : nil
+        var backdrop: MTLTexture?
+        if let destination, !draws.contains(where: { $0.surfaceTexture === destination }) {
+            backdrop = stream.takeCanvas(background)
+        }
+        let region = backdrop != nil ? full : footprint
+        let usage: MTLTextureUsage = seeded || transfer != nil ? [.renderTarget, .shaderRead, .shaderWrite]
+                                                               : [.renderTarget, .shaderRead]
+        let output = try backdrop ?? texture(region.size, .rgba16Float, usage, transient: true)
+        if backdrop != nil { reusedPixels += output.width * output.height }
         if seeded {
             context.render(background, to: output, commandBuffer: buffer, bounds: CGRect(origin: .zero, size: size),
                            colorSpace: outputColor)
@@ -384,7 +417,7 @@ final class MeshPass {
         let z = try texture(region.size, .depth32Float, .renderTarget)
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = output
-        pass.colorAttachments[0].loadAction = seeded ? .load : .clear
+        pass.colorAttachments[0].loadAction = seeded || backdrop != nil ? .load : .clear
         pass.colorAttachments[0].storeAction = .store
         pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0)
         pass.depthAttachment.texture = z
@@ -394,7 +427,6 @@ final class MeshPass {
 
         // Keep the original path for batches that already fit. Even when
         // minifying, bound source work as well as actual GPU allocations.
-        let needsReflection = draws.contains(where: { $0.reflection > 0 })
         let mirrorPlane = camera != nil && draws.contains(where: { $0.reflected })
             ? draws.first(where: { $0.program?.reflection == true })?.transform.columns.3.y : nil
         let mirrorScale = min(1, 1024 / max(size.width, size.height))
@@ -419,7 +451,8 @@ final class MeshPass {
         var pending = [UploadKey: (source: CIImage, texture: MTLTexture)]()
         var pendingPixels = 0
         func upload(_ input: CIImage, projected: CGSize? = nil, normal: Bool = false,
-                    albedo: Bool = false, channels: Bool = false) throws -> MTLTexture {
+                    albedo: Bool = false, channels: Bool = false,
+                    source: MTLTexture? = nil, scale: Double = 1) throws -> MTLTexture {
             var bounds = input.extent.integral
             let size = Self.uploadSize(bounds.size, projected: compact ? projected : nil)
             let mipmapped = albedo && (projected.map { size.width > $0.width || size.height > $0.height } ?? true)
@@ -442,15 +475,19 @@ final class MeshPass {
                 image = sampling.place(centered, by: scale, croppedTo: bounds)
             }
             let result = try texture(size, channels ? .rgba8Unorm : .rgba16Float, [.shaderRead, .shaderWrite, .renderTarget],
-                                     mipmapped: mipmapped && sampling.reservePyramid(for: size))
+                                     mipmapped: mipmapped && sampling.reservePyramid(for: size),
+                                     transient: !retain && source != nil && transfer != nil)
             if channels {
                 let target = CIRenderDestination(mtlTexture: result, commandBuffer: buffer)
                 target.colorSpace = CGColorSpace(name: CGColorSpace.sRGB)
                 target.alphaMode = .unpremultiplied
                 try context.startTask(toRender: image, from: bounds, to: target, at: .zero)
             } else {
-                context.render(image, to: result, commandBuffer: buffer, bounds: bounds,
-                               colorSpace: normal ? (CGColorSpace(name: CGColorSpace.sRGB) ?? linear) : outputColor)
+                let converted = source.flatMap { transfer?.linearize($0, to: result, scale: scale, in: buffer) }
+                if converted != true {
+                    context.render(image, to: result, commandBuffer: buffer, bounds: bounds,
+                                   colorSpace: normal ? (CGColorSpace(name: CGColorSpace.sRGB) ?? linear) : outputColor)
+                }
             }
             if result.mipmapLevelCount > 1 {
                 guard let blit = buffer.makeBlitCommandEncoder() else { throw SceneDrawingError.invalid("mesh mips") }
@@ -493,7 +530,8 @@ final class MeshPass {
                 guard pixels <= Self.uploadLimit else { throw SceneDrawingError.budget("model texture samples") }
                 return Array(repeating: texture, count: 5)
             }
-            let base = try upload(draw.color, projected: projected, albedo: true)
+            let base = try upload(draw.color, projected: projected, albedo: true,
+                                  source: compact ? nil : draw.surfaceTexture)
             return try [base, draw.normals.map { try upload($0, projected: projected, normal: true,
                                                   channels: draw.normalEncoding > 1) } ?? base,
                         draw.emissive.map { try upload($0, projected: projected) } ?? base,
@@ -503,7 +541,8 @@ final class MeshPass {
         let reflection: MTLTexture?
         if needsReflection {
             let downscale = min(1, 1024 / max(size.width, size.height))
-            reflection = try upload(background.transformed(by: CGAffineTransform(scaleX: downscale, y: downscale)))
+            reflection = try upload(background.transformed(by: CGAffineTransform(scaleX: downscale, y: downscale)),
+                                    source: stream.texture(for: background), scale: downscale)
         } else {
             reflection = nil
         }
@@ -554,6 +593,7 @@ final class MeshPass {
                 uniforms.viewport.y = Float(mirrorSize.height)
             }
             if flat { uniforms.playback.z = 1 }
+            if draw.imageState != nil && !draw.lighting { uniforms.playback.w = 1 }
             if let program = draw.program, shadow == nil {
                 uniforms.playback = SIMD4(Float(time.truncatingRemainder(dividingBy: 432_000)), Float(program.id),
                                           reflected || encoded != nil ? 1 : 0, 0)
@@ -645,8 +685,8 @@ final class MeshPass {
                 let draw = draws[index], textures = inputs[index]
                 if reflected && (!draw.reflected || draw.program?.reflection == true) { continue }
                 encoder.setRenderPipelineState(draw.additive ? additivePipeline : pipeline)
-                let test = draw.program?.testsDepth ?? true
-                let write = draw.program?.writesDepth ?? true
+                let test = draw.program?.testsDepth ?? draw.imageState?.testsDepth ?? true
+                let write = draw.program?.writesDepth ?? draw.imageState?.writesDepth ?? true
                 encoder.setDepthStencilState(test ? (write ? depth : readOnlyDepth) : (write ? writeOnlyDepth : nil))
                 encoder.setCullMode(draw.program?.cullsBack == true ? .back : .none)
                 try encode(draw, textures: textures, shadow: nil, encoder: encoder, reflected: reflected)
@@ -667,15 +707,21 @@ final class MeshPass {
             try encodePass(descriptor, reflected: true)
         }
         try encodePass(pass, reflected: false)
+        // Convert after depth testing and blending to preserve linear lighting
+        // across overlapping triangles. The next SDR draw can reuse its canvas.
+        var displaySpace = encoded
+        if let transfer, let space = CGColorSpace(name: CGColorSpace.extendedSRGB),
+           transfer.display(output, in: buffer) { displaySpace = space }
         try stream.submit(buffer, pixels: pixels + output.width * output.height - reusedPixels)
-        guard let image = CIImage(mtlTexture: output, options: [.colorSpace: outputColor]) else {
+        guard let image = CIImage(mtlTexture: output, options: [.colorSpace: displaySpace ?? outputColor]) else {
             throw SceneDrawingError.invalid("Metal mesh output")
         }
         if !pending.isEmpty {
             maps.merge(pending) { old, _ in old }
             mapPixels += pendingPixels
         }
-        colorAttachment = encoded != nil ? output : nil
+        colorAttachment = displaySpace != nil && backdrop == nil ? output : nil
+        if backdrop != nil { stream.registerCanvas(image, texture: output) }
         if region.origin == .zero { return image }
         return image.transformed(by: CGAffineTransform(translationX: region.minX, y: region.minY))
     }
@@ -689,7 +735,7 @@ final class MeshPass {
     struct Params {
         float4x4 model, camera;
         float4 eye, viewport, ambient, surface, specular, emission, maps, projection, flags, shadow;
-        float time, program, displayOutput, padding;
+        float time, program, displayOutput, unlitImage;
         float4 modulation, sky, lightPosition, lightColor;
         float spectrum[16];
         float4 controls[12];
@@ -898,7 +944,17 @@ final class MeshPass {
                          + background.sample(linearSampler, coord + blur.yx).rgb
                          + background.sample(linearSampler, coord - blur.yx).rgb) * 0.125;
             float amount = p.flags.w * reflectedWeight * detail;
-            result = mix(result, sampleColor * p.specular.rgb * max(1.0f, amount),
+            float gain = max(1.0f, amount);
+            if (p.unlitImage > 0) {
+                // An unlit metallic image still tints reflected light. Its
+                // premultiplied colour keeps translucent artwork from
+                // reflecting the scene like an opaque silver surface.
+                sampleColor *= mix(float3(1.0f), texel.rgb, metalness);
+                // Brightening a reflection must not expand its painted mask.
+                amount = saturate(p.flags.w) * reflectedWeight * detail;
+                gain = max(1.0f, p.flags.w);
+            }
+            result = mix(result, sampleColor * p.specular.rgb * gain,
                          saturate(amount * (1 - 0.5 * roughness)));
         }
         if (!imageLight) result += glow;

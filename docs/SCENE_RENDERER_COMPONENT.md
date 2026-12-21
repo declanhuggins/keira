@@ -37,7 +37,7 @@ always select the in-tree provider. See [licensing](../LICENSING.md).
 | Materials | Image layers, masks, acyclic layer inputs, masked distortion, temporal blur, selected Workshop layouts, limited multi-pass fragment programs, numeric shader variants, texture dimensions, material defaults and framebuffer reads | Custom vertex programs, general macros and functions, arbitrary GLSL, complex render targets |
 | Geometry | OBJ and inline triangles, selected MDLV surfaces, MDLS rigs, MDLA clips, skinned Puppet meshes, perspective, depth, lights, shadow projection, reflection and scattering controls, HDR tone mapping and bloom | Unseen model layouts, bone opacity semantics, exact deformation, physically based materials, hardware EDR and matching advanced light transport |
 | Media | Local movie textures with a scene clock, bounded media streams, authored sound including local FLAC and system-decoded Ogg Vorbis, rate, mute, pause and resume | Codec coverage, seeking under pressure, spatial sound and script-triggered playback |
-| Scripts | Opt-in [restricted interpreter and path controls](../KeiraRenderer/SCENESCRIPT.md), local functions, counted loops, vector math, project defaults and live overrides, time, 2D hover, audio inputs and three built-in modules | General JavaScript, arbitrary imports, cross-layer events, click handling and [other missing APIs](SCENE_FEATURE_COVERAGE.md) |
+| Scripts | Opt-in [restricted interpreter and path controls](../KeiraRenderer/SCENESCRIPT.md), local functions, counted loops, vector math, project defaults and live overrides, timers, read-only layer lookup, text alignment and width, texture animation, 2D hover, audio inputs and three built-in modules | General JavaScript, arbitrary imports, cross-layer events, click handling and [other missing APIs](SCENE_FEATURE_COVERAGE.md) |
 | Display | Screen-paced animation, fixed render scales and adaptive scaling, dormant static scenes, preview, export and token-checked native IOSurface publication | Screen transitions, real Lock Screen attachment, sleep, HDR displays, quality settings across GPU families |
 | Protocol | Live project changes, rollback on rejected loads, property and presentation controls, volume, optional asynchronous first-frame PNGs, pause, parent exit and control-pipe EOF | Real project switching under pressure and cold-start measurements |
 
@@ -64,6 +64,22 @@ texture as coverage after both axes. Two-channel flow and shake maps use
 the two stored components, including the component stored as alpha.
 Puppet attachments inherit visibility independently of the rig's own paint
 opacity. Procedural light quads without an explicit size use the projection.
+
+[Light shafts](https://docs.wallpaperengine.io/en/scene/effects/effect/lightshafts.html)
+follow the authored quadrilateral. Radial shafts leave a clear center and
+can cross zero turns. Corner and linear modes follow different paths through
+the noise field. The procedural field, exposure and falloff approximate
+the desktop appearance. The exact ray phases and gradient maps can differ.
+
+[Blur](https://docs.wallpaperengine.io/en/scene/effects/effect/blur.html)
+uses two alternating reduced textures. Its final pass applies tint, alpha,
+mask and the requested normal, blend, under or cutout mode. Project layers
+use their authored pixel footprint while fullscreen layers use the output.
+Orthographic zoom and cursor depth are evaluated separately. Two-dimensional
+image meshes honor explicit depth-test and write settings. Metallic image
+reflections retain the surface tint, and the strength of a reflection is
+independent of its mask coverage.
+
 System font aliases use the same 300 dpi point conversion as packaged fonts.
 Missing Consolas, Comic Sans MS, Cambria and Arial faces fall back to Menlo,
 Chalkboard SE, Georgia and Helvetica respectively.
@@ -82,18 +98,26 @@ queue as `consumingQueue` must submit all reads there before requesting
 another frame. Omit this argument to retain a frame independently.
 
 Decoded source and mask uploads each have a limit of 64 MiB and 128 entries.
-The renderer also retains up to 48 MiB of fixed, reduced background layers
+The renderer also retains up to 48 MiB of artwork and caption textures
 and reuses up to 64 MiB of private scratch on the ordered presentation path.
 The caches exclude animated source images, video and framebuffer reads.
+A moving camera can reuse local artwork and mipmaps. Text replacements
+invalidate cached glyph textures. Color, scale and filtering changes cannot
+reuse stale placements. The compositor can resolve small overlays separately
+within a shared one-megapixel allowance per frame.
 Reduced-resolution 2D puppets use the chosen scale for intermediate filters.
 Unlit image puppets retain the surrounding SDR blending space. Multi-pass
-composition blur scales with the viewport. Eligible mesh batches restrict
+composition blur scales with the viewport. An SDR canvas can run two
+separable Metal passes for a Gaussian blur up to sigma 4. The red mask
+applies to the final result. Eligible mesh batches restrict
 their render targets to the visible bounds. Animated puppets share their
 validated triangle indices and upload only distinct skinned vertices. A
 16 MiB pose buffer cache waits for GPU completion before reusing a slot.
 
 Apple GPUs can blend fitted SDR layers in one render pass. Unchanged
-attachments can continue through compatible sprite passes and SDR bloom.
+attachments can continue through compatible sprite passes, unlit 2D
+puppets and SDR bloom. Reflective image puppets still shade in linear
+color. Separate conversion passes preserve the surrounding SDR canvas.
 The ordered consumer can use a direct full-frame copy or Lanczos upscale to
 BGRA. A crop, host color adjustment or incompatible surface retains the
 ordinary presentation path. Core Image remains in use for decoding,

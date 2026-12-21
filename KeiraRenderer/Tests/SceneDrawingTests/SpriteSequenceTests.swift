@@ -98,6 +98,43 @@ final class SpriteSequenceTests: XCTestCase {
         }
     }
 
+    func testCompactSpriteUploadsRequirePremultipliedSDRArtwork() throws {
+        let sRGB = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let p3 = try XCTUnwrap(CGColorSpace(name: CGColorSpace.displayP3))
+        let provider = try XCTUnwrap(CGDataProvider(data: Data([96, 48, 8, 128, 32, 16, 4, 64]) as CFData))
+        func image(_ space: CGColorSpace, _ alpha: CGImageAlphaInfo) throws -> CIImage {
+            let base = try XCTUnwrap(CGImage(width: 2, height: 1, bitsPerComponent: 8, bitsPerPixel: 32,
+                bytesPerRow: 8, space: space, bitmapInfo: CGBitmapInfo(rawValue: alpha.rawValue), provider: provider,
+                decode: nil, shouldInterpolate: true, intent: .defaultIntent))
+            return CIImage(cgImage: base)
+        }
+        let source = try image(sRGB, .premultipliedLast)
+        XCTAssertEqual(SpritePass.uploadFormat(source), .rgba8Unorm)
+        XCTAssertEqual(SpritePass.uploadFormat(try image(p3, .premultipliedLast)), .rgba16Float)
+        XCTAssertEqual(SpritePass.uploadFormat(try image(sRGB, .last)), .rgba16Float)
+        XCTAssertEqual(SpritePass.uploadFormat(source.tint(.white, alpha: 0.5)), .rgba16Float)
+
+        let pass = try SpritePass()
+        let view = CGRect(x: 0, y: 0, width: 12, height: 3)
+        let background = CIImage(color: .blue).cropped(to: view)
+        let context = CIContext()
+        func pixels(immutable: Bool) throws -> [UInt8] {
+            let batch = pass.batch(view, over: background, normalMap: nil, refraction: 0, budget: ParticleFrameBudget())
+            if immutable { batch.immutableSource = source }
+            try batch.append(source, CGAffineTransform(scaleX: 6, y: 3), .white, 1, .normal)
+            let image = try pass.draw(batch, over: background, normalMap: nil, refraction: 0)
+            var bytes = [UInt8](repeating: 0, count: 12 * 3 * 4)
+            context.render(image, toBitmap: &bytes, rowBytes: 48, bounds: view, format: .RGBA8, colorSpace: sRGB)
+            return bytes
+        }
+        let reference = try pixels(immutable: false)
+        XCTAssertEqual(pass.cachedBytes, 0)
+        let compact = try pixels(immutable: true)
+        XCTAssertGreaterThan(pass.cachedBytes, 0)
+        for (a, b) in zip(reference, compact) { XCTAssertLessThanOrEqual(abs(Int(a) - Int(b)), 1) }
+        XCTAssertEqual(try pixels(immutable: true), compact)
+    }
+
     func testMaskTilesShareDrawAndUploadWithoutNeighborBleed() throws {
         let frames = frames()
         let sequence = try XCTUnwrap(SpriteSequence(frames, spec: [:], bindings: Bindings([:]), coverage: true))

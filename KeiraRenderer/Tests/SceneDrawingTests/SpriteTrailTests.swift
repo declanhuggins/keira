@@ -89,7 +89,7 @@ final class SpriteTrailTests: XCTestCase {
         let other = try sample(0.1, instance: 2, cache: cache)
         XCTAssertNotEqual(first.first?.placement, other.first?.placement)
         XCTAssertEqual(cache.count, 1024)
-        for time in [1.9, 0.35, 0.1] {
+        for time in [1.9, 0.35, 0.1, 0.0, 2.5] {
             let warm = try sample(time, instance: 1, cache: cache)
             let cold = try sample(time, instance: 1, cache: nil)
             XCTAssertEqual(warm.count, cold.count)
@@ -103,6 +103,9 @@ final class SpriteTrailTests: XCTestCase {
         let exhausted = ParticleFrameBudget()
         try exhausted.simulate(65_536, work: 1)
         XCTAssertThrowsError(try sample(0.1, instance: 1, cache: cache, budget: exhausted))
+        let noPixels = ParticleFrameBudget()
+        try noPixels.draw(area: 134_217_728, startsRun: false)
+        XCTAssertThrowsError(try sample(0.1, instance: 1, cache: cache, budget: noPixels))
     }
 
     func testRepulsionAndInvalidPointReferences() throws {
@@ -128,16 +131,36 @@ final class SpriteTrailTests: XCTestCase {
         if let attraction {
             operators.append(["name": "controlpointattract", "controlpoint": 1, "threshold": 100, "scale": attraction])
         }
+        if spray {
+            operators += [
+                ["name": "alphafade", "fadeintime": 0.2, "fadeouttime": 0.8],
+                ["name": "alphachange", "startvalue": 1, "endvalue": 0.5],
+                ["name": "sizechange", "startvalue": 0.5, "endvalue": 1.5],
+                ["name": "colorchange", "startvalue": "0.5 1 0", "endvalue": "1 0.5 1"],
+                ["name": "angularmovement", "drag": 0.3, "force": "0 0 -20"]
+            ]
+        }
         let emission: Object = spray
             ? ["name": "sphererandom", "instantaneous": count, "rate": 0, "distancemax": 10, "speedmax": 20]
             : ["name": "boxrandom", "instantaneous": count, "rate": 0]
+        var initializers: [Object] = [
+            ["name": "lifetimerandom", "min": spray ? 1 : 3, "max": 3],
+            ["name": "rotationrandom", "min": "0 0 \(spin)"],
+            ["name": "velocityrandom", "min": "\(speed) \(rise) 0"]
+        ]
+        if spray {
+            initializers += [
+                ["name": "sizerandom", "min": 2, "max": 10],
+                ["name": "alpharandom", "min": 0.25, "max": 0.8],
+                ["name": "colorrandom", "min": "1 0 0", "max": "0 1 1", "exponent": 2],
+                ["name": "angularvelocityrandom", "min": "0 0 -60", "max": "0 0 60"]
+            ]
+        }
         let setup: Object = [
             "renderer": [renderer], "material": "stamp.png", "operator": operators,
             "controlpoint": [["id": 1, "flags": 1]],
             "emitter": [emission],
-            "initializer": [["name": "lifetimerandom", "min": spray ? 1 : 3, "max": 3] as Object,
-                            ["name": "rotationrandom", "min": "0 0 \(spin)"],
-                            ["name": "velocityrandom", "min": "\(speed) \(rise) 0"]]
+            "initializer": initializers
         ]
         let url = directory.appending(path: "layer.json")
         try JSONSerialization.data(withJSONObject: setup).write(to: url)
