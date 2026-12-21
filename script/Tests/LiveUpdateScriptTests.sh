@@ -23,6 +23,9 @@ fail() {
   /usr/bin/grep -q 'KEIRA_OPTIMIZE_LIVE_RENDERER:-0' "$build_script" ||
   fail "live updates should use an optimized Scene helper by default"
 
+/usr/bin/grep -Fq './script/build_and_run.sh 9>&-' "$update_script" ||
+  fail "Xcode build daemons must not inherit the live update lock"
+
 /usr/bin/grep -q 'PROVIDER_HOST_BUNDLE=' "$build_script" ||
   fail "the build must produce the stable provider host"
 /usr/bin/grep -q 'PROVIDER_HOST_EXTENSIONS=' "$build_script" ||
@@ -88,6 +91,19 @@ fi
     [[ -f "$support/KEIRA/preserved" ]] || fail "lost case-sensitive storage"
   fi
   normalize_keira_directory "$support"
+  mkdir -p "$fixture/KEIRA.saver/Contents" "$fixture/KEIRAShaderTranslations"
+  cp "$repository_root/ScreenSaver/Resources/Info.plist" "$fixture/KEIRA.saver/Contents/"
+  touch "$fixture/KEIRAShaderTranslations/preserved"
+  normalize_keira_directory "$fixture" .saver
+  normalize_keira_directory "$fixture" ShaderTranslations
+  if [[ -e "$support/Keira" ]]; then
+    [[ -f "$fixture/KeiraShaderTranslations/preserved" ]] || fail "lost shader cache"
+    ls -1 "$fixture" | grep -Fxq KeiraShaderTranslations || fail "shader cache casing"
+    ls -1 "$fixture" | grep -Fxq Keira.saver || fail "screen saver casing"
+  else
+    [[ -d "$fixture/KEIRA.saver" && -f "$fixture/KEIRAShaderTranslations/preserved" ]] ||
+      fail "moved case-sensitive files"
+  fi
   dist="$fixture/Build products"
   first="$(new_keira_stage "$dist")"
   second="$(new_keira_stage "$dist")"

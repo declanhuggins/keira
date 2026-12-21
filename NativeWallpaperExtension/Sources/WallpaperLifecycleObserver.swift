@@ -13,7 +13,7 @@ final class WallpaperLifecycleObserver: @unchecked Sendable {
         for name in [NSWorkspace.screensDidSleepNotification, NSWorkspace.willSleepNotification] {
             observe(name, on: workspace) { _ in
                 WallpaperState.shared.isDisplayAsleep = true
-                KEIRAWallpaperExtension.recomputeAndApplyPolicy()
+                KeiraWallpaperExtension.recomputeAndApplyPolicy()
                 extensionLog("[Extension] Display/system sleep")
             }
         }
@@ -23,7 +23,7 @@ final class WallpaperLifecycleObserver: @unchecked Sendable {
                 Lifecycle.queue.async {
                     WallpaperState.shared.displayConfigurationChanged(reason: "wake")
                 }
-                KEIRAWallpaperExtension.recomputeAndApplyPolicy()
+                KeiraWallpaperExtension.recomputeAndApplyPolicy()
                 extensionLog("[Extension] Display/system wake")
             }
         }
@@ -40,12 +40,12 @@ final class WallpaperLifecycleObserver: @unchecked Sendable {
                     WallpaperState.shared.requestPresentationRecovery(for: key, reason: "screen-lock")
                 }
             }
-            KEIRAWallpaperExtension.recomputeAndApplyPolicy()
+            KeiraWallpaperExtension.recomputeAndApplyPolicy()
             extensionLog("[Extension] Screen locked")
         }
         observe(.init("com.apple.screenIsUnlocked"), on: distributed) { _ in
             WallpaperState.shared.isScreenLocked = false
-            KEIRAWallpaperExtension.recomputeAndApplyPolicy()
+            KeiraWallpaperExtension.recomputeAndApplyPolicy()
             extensionLog("[Extension] Screen unlocked — recomputed policy")
         }
     }

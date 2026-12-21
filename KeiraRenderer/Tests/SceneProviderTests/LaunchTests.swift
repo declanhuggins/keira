@@ -3,6 +3,24 @@ import XCTest
 @testable import KeiraSceneProvider
 
 final class LaunchTests: XCTestCase {
+    func testSamplingSettingsAreIndependentOfRenderResolution() throws {
+        var env = ["SCENE_GUI_PROJECT": "/tmp/project.json"]
+        XCTAssertEqual(try Launch(env).sampling, .standard)
+        env["KEIRA_SCENE_QUALITY"] = "ultra"
+        env["KEIRA_SCENE_TEXTURE_MAX_DIMENSION"] = "2048"
+        env["KEIRA_SCENE_MSAA"] = "4"
+        let launch = try Launch(env)
+        XCTAssertEqual(launch.sampling.tier, .ultra)
+        XCTAssertEqual(launch.sampling.maximumDimension, 2048)
+        XCTAssertEqual(launch.sampling.samples, 4)
+        XCTAssertEqual(launch.resolution, 1)
+        for key in ["KEIRA_SCENE_QUALITY", "KEIRA_SCENE_TEXTURE_MAX_DIMENSION", "KEIRA_SCENE_MSAA"] {
+            var invalid = env
+            invalid[key] = "3"
+            XCTAssertThrowsError(try Launch(invalid))
+        }
+    }
+
     func testRequiresBoundedHostInputs() throws {
         let base = ["SCENE_GUI_PROJECT": "/tmp/project.json"]
         XCTAssertFalse(try Launch(base).interaction)

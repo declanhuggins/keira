@@ -33,7 +33,7 @@ final class AppModel {
     var pairedHost: PairedHost?
     var favoriteIDs: Set<String>
     var hiddenIDs: Set<String>
-    /// The last item the person explicitly opened in KEIRA's preview studio.
+    /// The last item the person explicitly opened in Keira's preview studio.
     /// This is navigation history, not the device's active system wallpaper.
     var lastPreviewedProjectID: String?
     var syncProgressByItem: [String: CompanionSyncProgress] = [:]

@@ -76,7 +76,7 @@ fi
 
 live_wallpaper_processes() {
   local process_name
-  for process_name in "$APP_NAME" KEIRA "KEIRASceneRenderer"; do
+  for process_name in "$APP_NAME" KEIRA KeiraSceneRenderer KEIRASceneRenderer; do
     if /usr/bin/pgrep -x "$process_name" >/dev/null 2>&1; then
       echo "$process_name"
     fi
@@ -144,7 +144,7 @@ if [[ -n "${KEIRA_SPARKLE_PUBLIC_KEY:-}" ]]; then
 fi
 swift build "${SWIFT_BUILD_ARGUMENTS[@]}"
 BUILD_DIR="$(swift build "${SWIFT_BUILD_ARGUMENTS[@]}" --show-bin-path)"
-BUILD_BINARY="$BUILD_DIR/KEIRA"
+BUILD_BINARY="$BUILD_DIR/Keira"
 
 # A configured development checkout can keep its compatibility renderer
 # while the MIT provider is validated separately. Both speak protocol v1.
@@ -155,40 +155,54 @@ if [[ "$CONFIGURATION" == "release" || "${KEIRA_OPTIMIZE_LIVE_RENDERER:-0}" == 1
   SCENE_CONFIGURATION="Release"
 fi
 "$ROOT_DIR/script/build_scene_renderer.sh" build --configuration "$SCENE_CONFIGURATION" --jobs 4
-SCENE_RENDERER_BUNDLE="$RENDERER_BUILD_ROOT/$SCENE_CONFIGURATION/output/KEIRASceneRenderer.app"
-if [[ ! -x "$SCENE_RENDERER_BUNDLE/Contents/MacOS/KEIRASceneRenderer" ]]; then
+renderer_name=KeiraSceneRenderer
+# The separately maintained compatibility build still emits its original filenames.
+if [[ "$RENDERER_MODE" == compatibility ]]; then renderer_name=KEIRASceneRenderer; fi
+SCENE_RENDERER_BUNDLE="$RENDERER_BUILD_ROOT/$SCENE_CONFIGURATION/output/$renderer_name.app"
+if [[ ! -x "$SCENE_RENDERER_BUNDLE/Contents/MacOS/$renderer_name" ]]; then
   echo "Scene renderer build did not produce $SCENE_RENDERER_BUNDLE" >&2
   exit 1
 fi
 
 rm -rf "$APP_BUNDLE" "$PROVIDER_HOST_BUNDLE"
 mkdir -p "$APP_MACOS" "$APP_RESOURCES" "$APP_HELPERS"
+NOW_PLAYING_ROOT="$("$ROOT_DIR/script/prepare_now_playing.sh")"
+mkdir -p "$APP_CONTENTS/Frameworks" "$APP_RESOURCES/Licenses"
+ditto "$NOW_PLAYING_ROOT/MediaRemoteAdapter.framework" "$APP_CONTENTS/Frameworks/MediaRemoteAdapter.framework"
+cp "$NOW_PLAYING_ROOT/mediaremote-adapter.pl" "$APP_RESOURCES/"
+cp "$NOW_PLAYING_ROOT/LICENSE" "$APP_RESOURCES/Licenses/MediaRemoteAdapter-BSD-3-Clause.txt"
 cp "$BUILD_BINARY" "$APP_BINARY"
-mkdir -p "$APP_RESOURCES/Licenses"
+chmod 644 "$APP_RESOURCES/mediaremote-adapter.pl" "$APP_CONTENTS/Frameworks/MediaRemoteAdapter.framework/Resources/Info.plist"
 cp "$ROOT_DIR/LICENSE" "$APP_RESOURCES/Licenses/Keira-MIT.txt"
 cp "$ROOT_DIR/NativeWallpaperExtension/PHOSPHENE-LICENSE" "$APP_RESOURCES/Licenses/WallpaperExtension-MIT.txt"
 "$ROOT_DIR/script/build_intent_metadata.sh" "$APP_RESOURCES" "$CONFIGURATION"
 chmod +x "$APP_BINARY"
-/usr/bin/ditto "$SCENE_RENDERER_BUNDLE" "$APP_HELPERS/KEIRASceneRenderer.app"
-# Normalize the packaged helper's display name without changing either
-# provider's source, executable name, identifier or signing requirements.
-renderer_plist="$APP_HELPERS/KEIRASceneRenderer.app/Contents/Info.plist"
-for renderer_name in CFBundleName CFBundleDisplayName; do
-  /usr/bin/plutil -replace "$renderer_name" -string "Keira Scene Renderer" "$renderer_plist"
+/usr/bin/ditto "$SCENE_RENDERER_BUNDLE" "$APP_HELPERS/KeiraSceneRenderer.app"
+renderer_contents="$APP_HELPERS/KeiraSceneRenderer.app/Contents"
+renderer_plist="$renderer_contents/Info.plist"
+if [[ "$RENDERER_MODE" == compatibility ]]; then
+  # Only normalize the staged copy. Keep the original notices and protocol marker.
+  mv "$renderer_contents/MacOS/$renderer_name" "$renderer_contents/MacOS/KeiraSceneRenderer"
+  mv "$renderer_contents/Resources/$renderer_name.json" "$renderer_contents/Resources/KeiraSceneRenderer.json"
+  mv "$renderer_contents/Resources/KEIRASceneProviderProtocolVersion" "$renderer_contents/Resources/KeiraSceneProviderProtocolVersion"
+  plutil -replace CFBundleExecutable -string KeiraSceneRenderer "$renderer_plist"
+fi
+for name_key in CFBundleName CFBundleDisplayName; do
+  /usr/bin/plutil -replace "$name_key" -string "Keira Scene Renderer" "$renderer_plist"
 done
 /bin/rm -rf \
-  "$APP_HELPERS/KEIRASceneRenderer.app/Contents/MacOS/KEIRASceneRenderer.d" \
-  "$APP_HELPERS/KEIRASceneRenderer.app/Contents/MacOS/KEIRASceneRenderer.dSYM" \
-  "$APP_HELPERS/KEIRASceneRenderer.app/Contents/MacOS/KEIRASceneRenderer.emit-module.d"
+  "$renderer_contents/MacOS/$renderer_name.d" \
+  "$renderer_contents/MacOS/$renderer_name.dSYM" \
+  "$renderer_contents/MacOS/$renderer_name.emit-module.d"
 
-find "$BUILD_DIR" -maxdepth 1 -type d -name '*.bundle' -exec cp -R {} "$APP_RESOURCES/" \;
-RESOURCE_BUNDLE_PLIST="$APP_RESOURCES/KEIRA_KEIRA.bundle/Contents/Info.plist"
+ditto "$BUILD_DIR/Keira_Keira.bundle" "$APP_RESOURCES/Keira_Keira.bundle"
+RESOURCE_BUNDLE_PLIST="$APP_RESOURCES/Keira_Keira.bundle/Contents/Info.plist"
 if [[ -f "$RESOURCE_BUNDLE_PLIST" ]]; then
   /usr/bin/plutil -replace CFBundleIdentifier \
     -string "$BUNDLE_ID.resources" \
     "$RESOURCE_BUNDLE_PLIST"
 fi
-ICON_SOURCE="$ROOT_DIR/Sources/KEIRA/Resources/KEIRA.icon"
+ICON_SOURCE="$ROOT_DIR/Sources/Keira/Resources/Keira.icon"
 if [[ -d "$ICON_SOURCE" ]] && xcrun --find actool >/dev/null 2>&1; then
   # Compile the Icon Composer source so macOS receives native Aqua, Dark Aqua,
   # tintable, and layered renditions in Assets.car plus an .icns fallback.
@@ -196,20 +210,20 @@ if [[ -d "$ICON_SOURCE" ]] && xcrun --find actool >/dev/null 2>&1; then
     --compile "$APP_RESOURCES" \
     --platform macosx \
     --minimum-deployment-target "$MIN_SYSTEM_VERSION" \
-    --app-icon KEIRA \
-    --output-partial-info-plist "$APP_RESOURCES/.KEIRA-Icon-Info.plist" \
+    --app-icon Keira \
+    --output-partial-info-plist "$APP_RESOURCES/.Keira-Icon-Info.plist" \
     "$ICON_SOURCE" >/dev/null
-  rm -f "$APP_RESOURCES/.KEIRA-Icon-Info.plist"
+  rm -f "$APP_RESOURCES/.Keira-Icon-Info.plist"
 else
-  echo "warning: actool is unavailable; using the checked-in static KEIRA.icns fallback" >&2
-  cp "$ROOT_DIR/Sources/KEIRA/Resources/KEIRA.icns" "$APP_RESOURCES/KEIRA.icns"
+  echo "warning: actool is unavailable; using the checked-in static Keira.icns fallback" >&2
+  cp "$ROOT_DIR/Sources/Keira/Resources/Keira.icns" "$APP_RESOURCES/Keira.icns"
 fi
 "$ROOT_DIR/ScreenSaver/script/build.sh"
-cp -R "$ROOT_DIR/ScreenSaver/dist/KEIRA.saver" "$APP_RESOURCES/KEIRA.saver"
+cp -R "$ROOT_DIR/ScreenSaver/dist/Keira.saver" "$APP_RESOURCES/Keira.saver"
 
 # The Apple-private native wallpaper extension is a macOS 26+ enhancement.
 # Source builds on older systems or machines without full Xcode keep the public
-# system-image + KEIRA.saver fallback instead of failing the whole app build.
+# system-image + Keira.saver fallback instead of failing the whole app build.
 OS_MAJOR="$(/usr/bin/sw_vers -productVersion | /usr/bin/awk -F. '{print $1}')"
 if (( OS_MAJOR >= 26 )); then
   if [[ -d /Applications/Xcode.app/Contents/Developer || -d /Applications/Xcode-beta.app/Contents/Developer ]]; then
@@ -226,26 +240,22 @@ if (( OS_MAJOR >= 26 )); then
       -o "$PROVIDER_HOST_BINARY"
     cp "$ROOT_DIR/NativeWallpaperExtension/ProviderHost/Info.plist" "$PROVIDER_HOST_PLIST"
     cp -R \
-      "$ROOT_DIR/NativeWallpaperExtension/dist/KEIRAWallpaperExtension.appex" \
+      "$ROOT_DIR/NativeWallpaperExtension/dist/KeiraWallpaperExtension.appex" \
       "$PROVIDER_EXTENSION"
-    # Keep the Xcode module stable while packaging a title-case process name.
-    extension_macos="$PROVIDER_EXTENSION/Contents/MacOS"
-    mv "$extension_macos/KEIRAWallpaperExtension" "$extension_macos/KeiraWallpaperExtension"
     plutil -replace CFBundleName -string "Keira Wallpaper Extension" "$PROVIDER_EXTENSION/Contents/Info.plist"
-    plutil -replace CFBundleExecutable -string KeiraWallpaperExtension "$PROVIDER_EXTENSION/Contents/Info.plist"
   else
     echo "warning: full Xcode is unavailable; native macOS 26 Lock Screen integration was not embedded" >&2
   fi
 fi
 
-cp "$ROOT_DIR/script/KEIRA-Info.plist" "$INFO_PLIST"
+cp "$ROOT_DIR/script/Keira-Info.plist" "$INFO_PLIST"
 
 CODESIGN_ARGUMENTS=(--force --sign "$SIGNING_IDENTITY")
 if [[ "$CONFIGURATION" == "release" ]]; then
   CODESIGN_ARGUMENTS+=(--options runtime)
 fi
 
-EXTENSION_ENTITLEMENTS="$ROOT_DIR/NativeWallpaperExtension/KEIRAWallpaperExtension.entitlements"
+EXTENSION_ENTITLEMENTS="$ROOT_DIR/NativeWallpaperExtension/KeiraWallpaperExtension.entitlements"
 APP_ENTITLEMENTS=""
 GENERATED_EXTENSION_ENTITLEMENTS=""
 GENERATED_APP_ENTITLEMENTS=""
@@ -307,12 +317,14 @@ if [[ -n "${KEIRA_SPARKLE_PUBLIC_KEY:-}" ]]; then
   done
   /usr/bin/codesign "${CODESIGN_ARGUMENTS[@]}" "$framework"
 fi
-/usr/bin/codesign "${CODESIGN_ARGUMENTS[@]}" "$APP_RESOURCES/KEIRA.saver"
+/usr/bin/codesign "${CODESIGN_ARGUMENTS[@]}" "$APP_CONTENTS/Frameworks/MediaRemoteAdapter.framework"
+/usr/bin/codesign --verify --strict "$APP_CONTENTS/Frameworks/MediaRemoteAdapter.framework"
+/usr/bin/codesign "${CODESIGN_ARGUMENTS[@]}" "$APP_RESOURCES/Keira.saver"
 RENDERER_SIGNING=("${CODESIGN_ARGUMENTS[@]}")
 if [[ "$RENDERER_MODE" == compatibility ]]; then
   RENDERER_SIGNING+=(--entitlements "$COMPATIBILITY_ROOT/SceneRenderer/src/MacApp/KEIRASceneRenderer.entitlements")
 fi
-/usr/bin/codesign "${RENDERER_SIGNING[@]}" "$APP_HELPERS/KEIRASceneRenderer.app"
+/usr/bin/codesign "${RENDERER_SIGNING[@]}" "$APP_HELPERS/KeiraSceneRenderer.app"
 if [[ -d "$PROVIDER_EXTENSION" ]]; then
   /usr/bin/codesign "${CODESIGN_ARGUMENTS[@]}" \
     --entitlements "$EXTENSION_ENTITLEMENTS" \

@@ -7,14 +7,14 @@ struct WallpaperCard: View {
 
     var body: some View {
         NavigationLink(value: AppRoute.project(project.id)) {
-            KEIRAMediaTile(
+            KeiraMediaTile(
                 title: project.title,
                 trailingBadge: trailingBadge
             ) {
                 ProjectArtwork(project: project)
             }
         }
-        .buttonStyle(KEIRATileButtonStyle())
+        .buttonStyle(KeiraTileButtonStyle())
         .contextMenu {
             Button(model.isFavorite(project) ? "Remove Favorite" : "Favorite", systemImage: "heart") {
                 model.toggleFavorite(project)
@@ -48,19 +48,19 @@ struct WallpaperCard: View {
         }
     }
 
-    private var trailingBadge: KEIRAMediaBadgeDescriptor? {
+    private var trailingBadge: KeiraMediaBadgeDescriptor? {
         if model.isFavorite(project) {
             return .init(
                 title: "Favorite",
                 systemImage: "heart.fill",
-                tint: KEIRATheme.hearthCopper
+                tint: KeiraTheme.hearthCopper
             )
         }
         if project.mobilePlaybackSupport == .previewOnly {
             return .init(
                 title: "Preview",
                 systemImage: "eye.fill",
-                tint: KEIRATheme.pathGold
+                tint: KeiraTheme.pathGold
             )
         }
         return nil
@@ -73,10 +73,10 @@ struct RemoteWallpaperCard: View {
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            KEIRAMediaTile(
+            KeiraMediaTile(
                 title: remote.title,
                 trailingBadge: remote.isDownloaded
-                    ? .init(title: "Ready", systemImage: "checkmark.circle.fill", tint: KEIRATheme.auroraCyan)
+                    ? .init(title: "Ready", systemImage: "checkmark.circle.fill", tint: KeiraTheme.auroraCyan)
                     : nil
             ) {
                 RemoteArtwork(remote: remote)
@@ -86,8 +86,8 @@ struct RemoteWallpaperCard: View {
                 Image(systemName: remote.isDownloaded ? "checkmark" : "arrow.down")
                     .frame(width: 18, height: 18)
             }
-            .buttonStyle(KEIRACardActionButtonStyle(
-                tint: remote.isDownloaded ? KEIRATheme.auroraCyan : KEIRATheme.motionViolet
+            .buttonStyle(KeiraCardActionButtonStyle(
+                tint: remote.isDownloaded ? KeiraTheme.auroraCyan : KeiraTheme.motionViolet
             ))
             .disabled(remote.isDownloaded || model.isDownloadingFromDesktop(remote.id))
             .opacity(model.isDownloadingFromDesktop(remote.id) ? 0.62 : 1)

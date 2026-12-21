@@ -246,6 +246,121 @@ final class SceneMediaTests: XCTestCase {
         return try (SceneArchive(manifestURL: project), wave)
     }
 
+    private func overlayBindings() throws -> Bindings {
+        let bindings = try Bindings([:], sceneScriptEnabled: true)
+        let script = String(repeating: " ", count: 16_384)
+            + "export function init(value) {} export function update(value) { return value; }"
+        let controller: Object = ["visible": ["script": script, "value": true]]
+        let overlay = try XCTUnwrap(bindings.overlay)
+        XCTAssertTrue(try overlay.prepare([controller], count: 1, bindings: bindings, exported: false))
+        return bindings
+    }
+
+    @MainActor
+    func testLayerSoundCommandsRespectTransportAndResumeWithoutRestart() throws {
+        let (archive, wave) = try soundFixture()
+        let layer: Object = ["name": "signal", "sound": "quiet.wav", "startsilent": true, "volume": 0.5]
+        let bindings = try Bindings([:], sceneScriptEnabled: true)
+        try bindings.prepareLayerWrites(in: ["script": "export function init() { thisScene.getLayer(0).pause(); }"])
+        let player = try RecordingPlayer(data: wave)
+        let audio = try SceneSoundtrack(archive: archive, objects: [layer], bindings: bindings) { _ in player }
+        audio.setPlayback(paused: false, muted: true, volume: 1, rate: 1)
+        audio.apply([0: .play], levels: [0: 0.25])
+        XCTAssertEqual(player.starts, 0)
+        audio.setPlayback(paused: false, muted: false, volume: 0.5, rate: 1)
+        XCTAssertEqual(player.starts, 1)
+        XCTAssertEqual(player.volume, 0.125, accuracy: 0.001)
+        audio.apply([0: .pause], levels: [0: 1])
+        XCTAssertEqual(player.pauses, 1)
+        audio.setPlayback(paused: false, muted: false, volume: 0.5, rate: 1)
+        XCTAssertEqual(player.starts, 1)
+        audio.apply([0: .play], levels: [0: 10])
+        XCTAssertEqual(player.starts, 2)
+        XCTAssertEqual(player.rewinds, 0)
+        XCTAssertEqual(player.volume, 0.5, accuracy: 0.001)
+        audio.apply([0: .stop], levels: [:])
+        XCTAssertEqual(player.stops, 1)
+    }
+
+    @MainActor
+    func testSilentOverlayClipsRequireBothCommandAndHostPermission() throws {
+        let (archive, wave) = try soundFixture()
+        let layer: Object = ["name": "signal", "sound": "quiet.wav", "startsilent": true, "volume": 0.5]
+        let bindings = try overlayBindings()
+        let player = try RecordingPlayer(data: wave)
+        let audio = try SceneSoundtrack(archive: archive, objects: [layer], bindings: bindings) { _ in player }
+        audio.apply(["signal": true])
+        audio.setPlayback(paused: true, muted: false, volume: 1, rate: 1)
+        audio.setPlayback(paused: false, muted: true, volume: 1, rate: 1)
+        XCTAssertEqual(player.starts, 0)
+        audio.apply(["signal": false])
+        audio.setPlayback(paused: false, muted: false, volume: 0.5, rate: 1)
+        audio.apply(["unknown": true])
+        XCTAssertEqual(player.starts, 0)
+        audio.apply(["signal": true])
+        XCTAssertEqual(player.starts, 1)
+        XCTAssertEqual(player.volume, 0.25, accuracy: 0.001)
+        XCTAssertEqual(player.numberOfLoops, -1)
+        audio.apply(["signal": true])
+        XCTAssertEqual(player.rewinds, 1)
+        let updated = try SceneSoundtrack(archive: archive, objects: [layer], bindings: bindings) { _ in player }
+        updated.adoptPlayback(from: audio)
+        updated.setPlayback(paused: false, muted: false, volume: 1, rate: 1)
+        XCTAssertEqual(player.starts, 1)
+        XCTAssertEqual(player.volume, 0.5, accuracy: 0.001)
+        updated.apply(["signal": false])
+        XCTAssertEqual(player.stops, 1)
+        updated.setPlayback(paused: false, muted: false, volume: 1, rate: 1)
+        XCTAssertEqual(player.starts, 1)
+        updated.stop()
+        updated.apply(["signal": true])
+        XCTAssertEqual(player.starts, 1)
+    }
+
+    @MainActor
+    func testOverlayReplayPolicyAndStickyStop() throws {
+        let (archive, wave) = try soundFixture()
+        let bindings = try overlayBindings()
+        for mode in ["random", "single"] {
+            let layer: Object = ["name": "cue", "id": 18, "sound": "quiet.wav", "playbackmode": mode]
+            let player = try RecordingPlayer(data: wave)
+            func track() throws -> SceneSoundtrack {
+                try SceneSoundtrack(archive: archive, objects: [layer], bindings: bindings) { _ in player }
+            }
+            let audio = try track()
+            audio.setPlayback(paused: false, muted: false, volume: 1, rate: 1)
+            audio.apply(["cue": true])
+            XCTAssertEqual(player.starts, 1)
+            XCTAssertEqual(player.rewinds, mode == "single" ? 1 : 0)
+            audio.apply(["cue": false])
+            let updated = try track()
+            updated.adoptPlayback(from: audio)
+            updated.setPlayback(paused: false, muted: false, volume: 1, rate: 1)
+            XCTAssertEqual(player.starts, 1)
+            updated.apply(["cue": true])
+            XCTAssertEqual(player.starts, 2)
+            updated.stop()
+        }
+    }
+
+    @MainActor
+    func testInactiveOverlayIgnoresCommandsAndActiveClipsValidateBeforePlayback() throws {
+        let (archive, wave) = try soundFixture()
+        let bindings = try overlayBindings()
+        let silent: Object = ["name": "signal", "sound": "quiet.wav", "startsilent": true]
+        let missing: Object = ["name": "absent", "sound": "../missing.wav", "startsilent": true]
+        let player = try RecordingPlayer(data: wave)
+        for inactive in [try Bindings([:]), try Bindings([:], sceneScriptEnabled: true)] {
+            let audio = try SceneSoundtrack(archive: archive, objects: [silent, missing], bindings: inactive) { _ in player }
+            audio.setPlayback(paused: false, muted: false, volume: 1, rate: 1)
+            audio.apply(["signal": true])
+            XCTAssertEqual(player.starts, 0)
+        }
+        XCTAssertThrowsError(try SceneSoundtrack(archive: archive, objects: [missing], bindings: bindings))
+        XCTAssertThrowsError(try SceneSoundtrack(archive: archive, objects: Array(repeating: silent, count: 17),
+                                                 bindings: bindings))
+    }
+
     @MainActor
     func testCompletedSingleAndWaitingRandomDoNotRestartWhenResumed() async throws {
         let (archive, wave) = try soundFixture()
@@ -391,6 +506,11 @@ private final class RecordingPlayer: AVAudioPlayer {
     var starts = 0
     var pauses = 0
     var stops = 0
+    var rewinds = 0
+    override var currentTime: TimeInterval {
+        get { 0 }
+        set { if newValue == 0 { rewinds += 1 } }
+    }
     override func play() -> Bool { starts += 1; return true }
     override func pause() { pauses += 1 }
     override func stop() { stops += 1 }

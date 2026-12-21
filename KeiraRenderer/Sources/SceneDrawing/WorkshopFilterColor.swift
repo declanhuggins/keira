@@ -163,21 +163,11 @@ extension WorkshopFilter {
             ]).applyingFilter("CIColorClamp")
             let fire = f.mix(CIImage(color: f.color("colorend")), over: CIImage(color: f.color("colorstart", .zero)), mask: field)
             let result = fire.applyingFilter("CIScreenBlendMode", parameters: [kCIInputBackgroundImageKey: input])
-            return f.mix(result, over: input, amount: f.factor("multiply"))
-        case .shimmer:
-            let speed = abs(f.scalar("speed", 0.2)).clamped(to: 0.001...32)
-            let period = 1 / speed + f.scalar("delay").clamped(to: 0...1000)
-            let phase = (f.time + f.scalar("offset")).truncatingRemainder(dividingBy: period) * speed
-            let angle = f.scalar("direction")
-            let position = (phase - 0.5) * hypot(w,h)
-            let radius = f.scalar("granularity",1).clamped(to: 0.05...10) * min(w,h) * 0.05
-            guard let stripe = CIFilter(name: "CIStripesGenerator", parameters: [
-                "inputCenter": CIVector(x: 0, y: 0), "inputColor0": f.color("color", alpha: f.factor("brightness")),
-                "inputColor1": CIColor.clear, "inputWidth": radius, "inputSharpness": 0
-            ])?.outputImage else { throw SceneDrawingError.unsupported("shimmer") }
-            let band = stripe.cropped(to: CGRect(x: -radius, y: -hypot(w,h), width: 2*radius, height: 2*hypot(w,h)))
-            let transform = CGAffineTransform(translationX: b.midX, y: b.midY).rotated(by: angle).translatedBy(x: position, y: 0)
-            return band.transformed(by: transform).applyingFilter("CIScreenBlendMode", parameters: [kCIInputBackgroundImageKey: input])
+            // The procedural field is opaque. Keep the input silhouette
+            // through the color pass unless the material requests an alpha write.
+            let colored = (flags["WRITEALPHA"] ?? 0) > 0 ? result
+                : result.applyingFilter("CISourceInCompositing", parameters: [kCIInputBackgroundImageKey: input])
+            return f.mix(colored, over: input, amount: f.factor("multiply"))
         default: throw SceneDrawingError.invalid("filter type")
         }
     }
@@ -195,26 +185,50 @@ extension WorkshopFilter {
         let threshold = f.scalar("threshold").clamped(to: 0...4)
         let strength = f.scalar("strength", 1).clamped(to: 0...4) * f.factor("opacity")
         guard strength > 0 else { return input }
-        var highlights = input.applyingFilter("CIColorMatrix", parameters: [
-            "inputBiasVector": CIVector(x: -threshold, y: -threshold, z: -threshold, w: 0)
-        ]).applyingFilter("CIColorClamp").applyingFilter("CIGammaAdjust", parameters: [
-            "inputPower": f.scalar("gamma", 1).clamped(to: 0.1...6)
-        ])
+        let pyramid = kind == .pyramidbloom
+        let gamma = f.scalar("gamma", 1).clamped(to: 0.1...6)
+        var highlights: CIImage
+        if pyramid {
+            highlights = input.applyingFilter("CIColorMatrix", parameters: [
+                "inputBiasVector": CIVector(x: -threshold, y: -threshold, z: -threshold, w: 0)
+            ]).applyingFilter("CIColorClamp")
+        } else {
+            // The single-level light map gates the source channels. Subtracting
+            // the threshold as well would almost erase bright, high-gamma lights.
+            let gate = input.applyingFilter("CIColorControls", parameters: [
+                kCIInputContrastKey: 128, kCIInputBrightnessKey: 128 * (0.5 - threshold)
+            ]).applyingFilter("CIColorClamp")
+            highlights = input.applyingFilter("CIMultiplyBlendMode", parameters: [kCIInputBackgroundImageKey: gate])
+        }
+        highlights = highlights.applyingFilter("CIGammaAdjust", parameters: ["inputPower": gamma])
         // Mask the highlights before blurring. The separate output mask in
         // apply() controls how far the resulting light can spread.
         if let sourceMask {
             highlights = f.mix(highlights, over: CIImage(color: .clear), mask: f.fit(sourceMask))
         }
-        let radius = f.scalar("radius", 3).clamped(to: 0...16)
-        let levels = kind == .lightbloom ? [1.0] : [1.0, 2, 4, 8]
-        let gain = strength / (Double(levels.count) * f.scalar("damping", 1).clamped(to: 0.1...8))
-        var result = input
-        for level in levels {
-            let halo = highlights.clampedToExtent().transformed(by: CGAffineTransform(scaleX: 1/level, y: 1/level))
-                .applyingGaussianBlur(sigma: radius).transformed(by: CGAffineTransform(scaleX: level, y: level))
-                .cropped(to: f.rect).tint((v["tint"] ?? .white) * gain, alpha: 1)
-            result = halo.applyingFilter("CIScreenBlendMode", parameters: [kCIInputBackgroundImageKey: result])
+        // The blur radius is in target texels, not a full-resolution sigma.
+        // Approximate the finite taps with two standard deviations of support.
+        let sigma = f.scalar("radius", 3).clamped(to: 0...16) / 2
+        func blurred(_ level: Double) -> CIImage {
+            highlights.clampedToExtent().transformed(by: CGAffineTransform(scaleX: 1/level, y: 1/level))
+                .applyingGaussianBlur(sigma: sigma).transformed(by: CGAffineTransform(scaleX: level, y: level))
+                .cropped(to: f.rect)
         }
-        return result
+        var light = blurred(pyramid ? 2 : 4)
+        if pyramid {
+            // The three upsample passes accumulate light into the finer levels.
+            // Averaging four independent screens makes wide halos disappear.
+            for level in [4.0, 8, 16] {
+                light = light.applyingFilter("CIAdditionCompositing", parameters: [kCIInputBackgroundImageKey: blurred(level)])
+            }
+        }
+        // Approximate the pyramid's upsample falloff. The single-level graph
+        // instead exposes its own brightness attenuation.
+        let gain = strength * (pyramid ? 0.75 : f.factor("damping"))
+        let halo = light.tint((v["tint"] ?? .white) * gain, alpha: 1)
+        let lit = halo.applyingFilter("CIScreenBlendMode", parameters: [kCIInputBackgroundImageKey: input])
+        // Bloom on a cutout must not grow the layer's silhouette or turn its
+        // transparent padding into a dark fringe over the background.
+        return lit.applyingFilter("CISourceAtopCompositing", parameters: [kCIInputBackgroundImageKey: input])
     }
 }

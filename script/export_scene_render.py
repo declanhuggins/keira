@@ -31,7 +31,7 @@ DEFAULT_ASSETS = (
     HOME / "Library/Application Support/Steam/steamapps/common/wallpaper_engine/assets"
 )
 RUNTIME_CANDIDATES = (
-    REPOSITORY_ROOT / "dist/Keira.app/Contents/Helpers/KEIRASceneRenderer.app",
+    REPOSITORY_ROOT / "dist/Keira.app/Contents/Helpers/KeiraSceneRenderer.app",
     REPOSITORY_ROOT
     / ".build/scene-renderer-standalone/Debug/output/KEIRASceneRenderer.app",
     REPOSITORY_ROOT
@@ -42,7 +42,7 @@ DEFAULT_RUNTIME = next(
     RUNTIME_CANDIDATES[0],
 )
 CANDIDATE_RUNTIMES = tuple(
-    REPOSITORY_ROOT / ".build/keira-renderer" / configuration / "output/KEIRASceneRenderer.app"
+    REPOSITORY_ROOT / ".build/keira-renderer" / configuration / "output/KeiraSceneRenderer.app"
     for configuration in ("Release", "Debug")
 )
 SESSION_ROOT = (
@@ -162,12 +162,16 @@ def resolve_project(args: argparse.Namespace) -> tuple[str, Path]:
 
 def resolve_runtime(candidate: Path) -> Path:
     runtime = candidate.expanduser().resolve()
-    bundled_helper = runtime / "Contents/Helpers/KEIRASceneRenderer.app"
+    bundled_helper = runtime / "Contents/Helpers/KeiraSceneRenderer.app"
+    if not bundled_helper.is_dir():
+        bundled_helper = runtime / "Contents/Helpers/KEIRASceneRenderer.app"
     if bundled_helper.is_dir():
         runtime = bundled_helper
     if runtime.suffix == ".app":
         executable_directory = runtime / "Contents/MacOS"
-        runtime = executable_directory / "KEIRASceneRenderer"
+        runtime = executable_directory / "KeiraSceneRenderer"
+        if not runtime.is_file():
+            runtime = executable_directory / "KEIRASceneRenderer"
     if not runtime.is_file() or not os.access(runtime, os.X_OK):
         raise FileNotFoundError(f"Scene runtime executable is unavailable: {runtime}")
     return runtime

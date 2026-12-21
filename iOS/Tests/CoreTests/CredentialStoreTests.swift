@@ -1,5 +1,5 @@
 import Testing
-@testable import KEIRACore
+@testable import KeiraCore
 
 struct CredentialStoreTests {
     @Test func validatesCredentialShapes() throws {

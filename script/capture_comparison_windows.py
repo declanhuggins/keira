@@ -18,6 +18,19 @@ import time
 
 SCRIPT = Path(__file__).with_suffix(".ps1")
 SSH_OPTIONS = ["-q", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8"]
+STOCK_PROJECTS = (
+    "fantasticcar", "neon_sunset", "dna_fragment", "ricepod",
+    "retro", "demon_core", "shimmering_particles", "razer_vortex",
+    "arsenal", "beach", "razer_bedroom", "eagleflag", "deep_space", "dino_run",
+)
+
+
+def validate_projects(projects, stock):
+    if stock:
+        if not projects or any(project not in STOCK_PROJECTS for project in projects):
+            raise ValueError("Choose stock Scenes from " + ", ".join(STOCK_PROJECTS))
+    elif not projects or not all(re.fullmatch(r"[1-9][0-9]{0,19}", project) for project in projects):
+        raise ValueError("Workshop IDs must be unsigned decimal integers")
 
 
 def remote_powershell(host, source, timeout=60):
@@ -52,6 +65,10 @@ def verified_capture(path, project, fps, seconds, renderer_hash=None):
             return False
         if renderer_hash and manifest["rendererHash"].lower() != renderer_hash:
             return False
+        if project in STOCK_PROJECTS:
+            filename = f"{project}.json" if project in ("fantasticcar", "ricepod") else "scene.json"
+            if manifest.get("packageFile") != filename:
+                return False
         with (path / "timing.csv").open(newline="") as timing:
             rows = list(csv.DictReader(timing))
         if len(rows) != manifest["frames"] or len(rows) < math.ceil(fps * seconds * 0.65):
@@ -88,8 +105,9 @@ def unpack_capture(archive, into, accepted):
                 shutil.copyfileobj(data, output)
 
 
-def capture_batch(host, output, projects, fps, seconds):
-    task_name = "KEIRA-Comparison-" + secrets.token_hex(6)
+def capture_batch(host, output, projects, fps, seconds, *, stock=False):
+    validate_projects(projects, stock)
+    task_name = "Keira-Comparison-" + secrets.token_hex(6)
     # This single run cookie scopes both cleanup and the Wallpaper Engine pop-out names.
     remote_root = f"$dir=Join-Path $env:TEMP '{task_name}'"
     root = remote_powershell(host, f"""
@@ -106,7 +124,10 @@ $dir.Replace([char]92,[char]47)
         with tempfile.TemporaryDirectory(prefix=".windows-", dir=output) as scratch:
             staging = Path(scratch)
             request = staging / "request.json"
-            request.write_text(json.dumps({"ids": projects, "fps": fps, "seconds": seconds}), encoding="utf-8")
+            payload = {"ids": projects, "fps": fps, "seconds": seconds}
+            if stock:
+                payload["stock"] = True
+            request.write_text(json.dumps(payload), encoding="utf-8")
             transfer(SCRIPT, request, f"{remote_path}/")
             remote_powershell(host, f"""
 {remote_root}
@@ -210,15 +231,20 @@ def main():
     parser.add_argument("--host", required=True, help="Windows SSH host or alias")
     parser.add_argument("--output", type=Path, required=True, help="Private local capture directory")
     parser.add_argument("--fps", type=int, choices=(24,30,60), default=30)
-    parser.add_argument("--seconds", type=int, choices=range(2,31), default=10)
+    parser.add_argument("--seconds", type=int, choices=range(2,31), help="Duration per scene (Workshop 10, stock 3)")
+    parser.add_argument("--stock", action="store_true", help="Capture bundled Scenes by name (all 14 by default)")
     parser.add_argument("--resume", action="store_true", help="Reuse verified local captures with the requested duration and cadence")
-    parser.add_argument("ids", nargs="+", help="Steam Workshop item IDs")
+    parser.add_argument("ids", nargs="*", help="Steam Workshop item IDs or, with --stock, names from " + ", ".join(STOCK_PROJECTS))
     args = parser.parse_args()
     if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.@-]*", args.host):
         parser.error("unsupported SSH host or alias")
-    projects = list(dict.fromkeys(args.ids))
-    if not all(re.fullmatch(r"[1-9][0-9]{0,19}", project) for project in projects):
-        parser.error("Workshop IDs must be unsigned decimal integers")
+    if args.seconds is None:
+        args.seconds = 3 if args.stock else 10
+    projects = list(dict.fromkeys(args.ids or (STOCK_PROJECTS if args.stock else ())))
+    try:
+        validate_projects(projects, args.stock)
+    except ValueError as error:
+        parser.error(str(error))
     output = args.output.resolve()
     output.mkdir(mode=0o700, parents=True, exist_ok=True)
     try:
@@ -235,7 +261,16 @@ if (!$engine) { throw 'Wallpaper Engine is not running on the Windows desktop.' 
             project for project in projects
             if not args.resume or not verified_capture(output / project, project, args.fps, args.seconds, renderer_hash)
         ]
-        summary = capture_batch(args.host, output, pending, args.fps, args.seconds) if pending else {"projects": []}
+        if args.stock:
+            summary = {"schemaVersion": 1, "projects": [], "error": None}
+            for start in range(0, len(pending), 4):
+                batch = capture_batch(args.host, output, pending[start:start+4], args.fps, args.seconds, stock=True)
+                summary["projects"].extend(batch.get("projects") or [])
+                if batch.get("error"):
+                    summary["error"] = batch["error"]
+                    break
+        else:
+            summary = capture_batch(args.host, output, pending, args.fps, args.seconds) if pending else {"projects": []}
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         print(f"Windows capture failed: {error}", file=sys.stderr)
         return 1

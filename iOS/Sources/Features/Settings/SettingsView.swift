@@ -35,7 +35,7 @@ struct SettingsView: View {
                                 : model.isRefreshingHost ? "network" : "checkmark.circle.fill"
                         )
                         .font(.caption)
-                        .foregroundStyle(status.hasPrefix("Couldn’t") ? KEIRATheme.hearthCopper : .secondary)
+                        .foregroundStyle(status.hasPrefix("Couldn’t") ? KeiraTheme.hearthCopper : .secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     } else if let refreshed = model.lastHostRefreshAt {
                         Text("Last connected \(refreshed.formatted(.relative(presentation: .named)))")
@@ -105,16 +105,10 @@ struct SettingsView: View {
             #endif
 
             Section("Shortcuts Automation") {
-                Button("Install or Repair Wallpaper Shortcut", systemImage: "shortcuts") {
+                Button("Set Up Wallpaper Shortcut", systemImage: "shortcuts") {
                     showsWallpaperShortcutSetup = true
                 }
-                VStack(alignment: .leading, spacing: 8) {
-                    shortcutStep(1, "Install Keira’s bundled, Apple-validated Set Keira Wallpaper shortcut.")
-                    shortcutStep(2, "Approve Add Shortcut once in Apple’s import screen.")
-                    shortcutStep(3, "Set with Shortcuts then becomes a one-click trigger for the latest export.")
-                    shortcutStep(4, "For scheduled changes, use Get Keira Wallpaper and choose a library item.")
-                }
-                Text("The bundled shortcut contains Get Latest Keira Export followed by Apple’s Set Wallpaper Photo action. The image-producing Keira action runs silently. iOS still requires one import approval for a shared shortcut file.")
+                Text("Use Get Latest Keira Export for a crop from Wallpaper Studio. For scheduled changes, use Get Keira Wallpaper and choose a library item.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -148,16 +142,6 @@ struct SettingsView: View {
             Haptics.success(enabled: model.settings.hapticsEnabled)
         } catch {
             apiKeyMessage = error.localizedDescription
-        }
-    }
-
-    private func shortcutStep(_ number: Int, _ text: String) -> some View {
-        HStack(alignment: .top, spacing: 9) {
-            Text("\(number)")
-                .font(.caption.monospacedDigit().bold())
-                .frame(width: 24, height: 24)
-                .background(.thinMaterial, in: Circle())
-            Text(text).font(.subheadline)
         }
     }
 }

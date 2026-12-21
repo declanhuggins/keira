@@ -1,6 +1,6 @@
 import CoreGraphics
 import Testing
-@testable import KEIRAiOS
+@testable import KeiraiOS
 
 struct WallpaperCropTests {
     private let landscape = CGSize(width: 1_920, height: 1_080)

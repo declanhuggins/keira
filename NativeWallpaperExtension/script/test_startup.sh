@@ -18,7 +18,7 @@ swiftc -swift-version 6 -strict-concurrency=complete \
 # NSXPC rejects a scalar BOOL here before the handler can run.
 xcrun clang -fsyntax-only -fblocks -Werror \
   -Wno-nullability-completeness -I "$root/Sources" -x objective-c - <<'OBJC'
-#import "KEIRAWallpaperExtension-Bridging-Header.h"
+#import "KeiraWallpaperExtension-Bridging-Header.h"
 void checkDownloadReply(id<WallpaperExtensionXPCProtocol> provider) {
     [provider isChoiceDownloadedWith:nil reply:^(NSNumber *downloaded, NSError *error) {}];
 }

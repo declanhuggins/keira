@@ -52,7 +52,7 @@ private func rendererAcquireError(
     if let underlyingError {
         userInfo[NSUnderlyingErrorKey] = underlyingError as NSError
     }
-    return NSError(domain: "KEIRAWallpaperExtension.Renderer", code: code, userInfo: userInfo)
+    return NSError(domain: "KeiraWallpaperExtension.Renderer", code: code, userInfo: userInfo)
 }
 
 enum Lifecycle {
@@ -199,7 +199,7 @@ final class WallpaperXPCHandler: NSObject, WallpaperExtensionXPCProtocol {
         )
         if !isPreview {
             if let mode = initialPresentation.mode { previousPresentationMode = mode }
-            KEIRAWallpaperExtension.recomputeAndApplyPolicy()
+            KeiraWallpaperExtension.recomputeAndApplyPolicy()
             extensionLog("  [startup-presentation] mode=\(initialPresentation.mode ?? "unchanged") activity=\(initialPresentation.activity ?? "unchanged")")
         }
 
@@ -287,7 +287,7 @@ final class WallpaperXPCHandler: NSObject, WallpaperExtensionXPCProtocol {
             WallpaperSurfaceGeometry.update(existing.rootLayer, size: destSize, scale: scaleFactor)
             traceLog("  [acquire] REUSE ctx=\(existing.contextId) display=\(key.displayID) storedVideoID=\(existing.videoID ?? "nil") newChoice=\(choiceConfiguration ?? "nil") renderer=\(existing.renderer.map { "#\($0.debugID)" } ?? "nil") videoURL=\(videoURL?.lastPathComponent ?? "nil")")
             guard let replyObj = createRemoteContextXPC(contextId: existing.contextId) else {
-                reply(nil, NSError(domain: "KEIRAWallpaperExtension", code: 3, userInfo: nil)); return
+                reply(nil, NSError(domain: "KeiraWallpaperExtension", code: 3, userInfo: nil)); return
             }
 
             if ColorDiag.enabled {
@@ -373,7 +373,7 @@ final class WallpaperXPCHandler: NSObject, WallpaperExtensionXPCProtocol {
                     }
                     renderer.variantSelector = selector
                     renderer.start(initialPolicy: {
-                        KEIRAWallpaperExtension.currentPlaybackPolicy(forDisplayID: key.displayID)
+                        KeiraWallpaperExtension.currentPlaybackPolicy(forDisplayID: key.displayID)
                     }) { result in
                         switch result {
                         case .success:
@@ -415,7 +415,7 @@ final class WallpaperXPCHandler: NSObject, WallpaperExtensionXPCProtocol {
             : CAContext.perform(NSSelectorFromString("remoteContextWithOptions:"), with: contextOptions)?.takeUnretainedValue()
         guard let caContext = caContextRaw as? CAContext, caContext.contextId != 0 else {
             extensionLog("  ERROR: remote CAContext creation failed — failing acquire")
-            reply(nil, NSError(domain: "KEIRAWallpaperExtension", code: 4, userInfo: [NSLocalizedDescriptionKey: "Failed to create remote CAContext"]))
+            reply(nil, NSError(domain: "KeiraWallpaperExtension", code: 4, userInfo: [NSLocalizedDescriptionKey: "Failed to create remote CAContext"]))
             return
         }
         let contextId = caContext.contextId
@@ -429,7 +429,7 @@ final class WallpaperXPCHandler: NSObject, WallpaperExtensionXPCProtocol {
         // Never commit the sized content root directly, even before acquisition.
 
         guard let replyObj = createRemoteContextXPC(contextId: contextId) else {
-            reply(nil, NSError(domain: "KEIRAWallpaperExtension", code: 3, userInfo: nil)); return
+            reply(nil, NSError(domain: "KeiraWallpaperExtension", code: 3, userInfo: nil)); return
         }
 
         // Install the persistent slot now (renderer added async) so a concurrent
@@ -516,7 +516,7 @@ final class WallpaperXPCHandler: NSObject, WallpaperExtensionXPCProtocol {
                 }
                 renderer.variantSelector = selector
                 renderer.start(initialPolicy: {
-                    KEIRAWallpaperExtension.currentPlaybackPolicy(forDisplayID: key.displayID)
+                    KeiraWallpaperExtension.currentPlaybackPolicy(forDisplayID: key.displayID)
                 }) { result in
                     switch result {
                     case .success:
@@ -576,14 +576,14 @@ final class WallpaperXPCHandler: NSObject, WallpaperExtensionXPCProtocol {
         if let existing = WallpaperState.shared.context(for: key) {
             WallpaperSurfaceGeometry.update(existing.rootLayer, size: destinationSize, scale: scaleFactor)
             guard let replyObject = createRemoteContextXPC(contextId: existing.contextId) else {
-                reply(nil, NSError(domain: "KEIRAWallpaperExtension", code: 3)); return
+                reply(nil, NSError(domain: "KeiraWallpaperExtension", code: 3)); return
             }
             let remoteSceneRenderer: RemoteSceneRenderer?
             let remoteSceneSession: RemoteSceneSession?
             switch content {
             case let .image(image, entry):
                 guard RemoteSceneBridge.installImage(image, in: existing.rootLayer, presentation: entry) else {
-                    reply(nil, NSError(domain: "KEIRAWallpaperExtension", code: 5)); return
+                    reply(nil, NSError(domain: "KeiraWallpaperExtension", code: 5)); return
                 }
                 remoteSceneRenderer = nil
                 remoteSceneSession = nil
@@ -595,7 +595,7 @@ final class WallpaperXPCHandler: NSObject, WallpaperExtensionXPCProtocol {
                     displayID: displayID,
                     presentation: entry
                 ) else {
-                    reply(nil, NSError(domain: "KEIRAWallpaperExtension", code: 6)); return
+                    reply(nil, NSError(domain: "KeiraWallpaperExtension", code: 6)); return
                 }
                 remoteSceneRenderer = renderer
                 remoteSceneSession = session
@@ -618,7 +618,7 @@ final class WallpaperXPCHandler: NSObject, WallpaperExtensionXPCProtocol {
             ? CAContext.remoteContext()
             : CAContext.perform(NSSelectorFromString("remoteContextWithOptions:"), with: options)?.takeUnretainedValue()
         guard let context = rawContext as? CAContext, context.contextId != 0 else {
-            reply(nil, NSError(domain: "KEIRAWallpaperExtension", code: 4)); return
+            reply(nil, NSError(domain: "KeiraWallpaperExtension", code: 4)); return
         }
 
         let rootLayer = CALayer()
@@ -628,7 +628,7 @@ final class WallpaperXPCHandler: NSObject, WallpaperExtensionXPCProtocol {
         switch content {
         case let .image(image, entry):
             guard RemoteSceneBridge.installImage(image, in: rootLayer, presentation: entry) else {
-                reply(nil, NSError(domain: "KEIRAWallpaperExtension", code: 5)); return
+                reply(nil, NSError(domain: "KeiraWallpaperExtension", code: 5)); return
             }
             remoteSceneRenderer = nil
             remoteSceneSession = nil
@@ -640,13 +640,13 @@ final class WallpaperXPCHandler: NSObject, WallpaperExtensionXPCProtocol {
                 displayID: displayID,
                 presentation: entry
             ) else {
-                reply(nil, NSError(domain: "KEIRAWallpaperExtension", code: 6)); return
+                reply(nil, NSError(domain: "KeiraWallpaperExtension", code: 6)); return
             }
             remoteSceneRenderer = renderer
             remoteSceneSession = session
         }
         guard let replyObject = createRemoteContextXPC(contextId: context.contextId) else {
-            reply(nil, NSError(domain: "KEIRAWallpaperExtension", code: 3)); return
+            reply(nil, NSError(domain: "KeiraWallpaperExtension", code: 3)); return
         }
         WallpaperState.shared.installContext(
             ActiveWallpaper(
@@ -676,7 +676,7 @@ final class WallpaperXPCHandler: NSObject, WallpaperExtensionXPCProtocol {
             WallpaperSurfaceGeometry.update(existing.rootLayer, size: destSize, scale: scaleFactor)
             traceLog("  [bisect] REUSE ctx=\(existing.contextId) display=\(key.displayID) stored=\(existing.videoID ?? "nil") new=\(choice ?? "nil")")
             guard let replyObj = createRemoteContextXPC(contextId: existing.contextId) else {
-                reply(nil, NSError(domain: "KEIRAWallpaperExtension", code: 3, userInfo: nil)); return
+                reply(nil, NSError(domain: "KeiraWallpaperExtension", code: 3, userInfo: nil)); return
             }
             WallpaperState.shared.recordContextReuse(for: key)
             reply(replyObj, nil)
@@ -695,14 +695,14 @@ final class WallpaperXPCHandler: NSObject, WallpaperExtensionXPCProtocol {
             ? CAContext.remoteContext()
             : CAContext.perform(NSSelectorFromString("remoteContextWithOptions:"), with: contextOptions)?.takeUnretainedValue()
         guard let caContext = caContextRaw as? CAContext, caContext.contextId != 0 else {
-            reply(nil, NSError(domain: "KEIRAWallpaperExtension", code: 4, userInfo: [NSLocalizedDescriptionKey: "Failed to create remote CAContext"]))
+            reply(nil, NSError(domain: "KeiraWallpaperExtension", code: 4, userInfo: [NSLocalizedDescriptionKey: "Failed to create remote CAContext"]))
             return
         }
         let rootLayer = CALayer()
         WallpaperSurfaceGeometry.update(rootLayer, size: destSize, scale: scaleFactor)
         rootLayer.contentsGravity = .resizeAspectFill
         guard let replyObj = createRemoteContextXPC(contextId: caContext.contextId) else {
-            reply(nil, NSError(domain: "KEIRAWallpaperExtension", code: 3, userInfo: nil)); return
+            reply(nil, NSError(domain: "KeiraWallpaperExtension", code: 3, userInfo: nil)); return
         }
         WallpaperState.shared.installContext(
             ActiveWallpaper(caContext: caContext, contextId: caContext.contextId, rootLayer: rootLayer, renderer: nil, displayID: displayID, videoID: choice, isPreview: acquiredAsPreview, contentIsReady: true),
@@ -786,7 +786,7 @@ final class WallpaperXPCHandler: NSObject, WallpaperExtensionXPCProtocol {
             && activityState == "active"
             && modeChanged
 
-        KEIRAWallpaperExtension.recomputeAndApplyPolicy(animated: animated)
+        KeiraWallpaperExtension.recomputeAndApplyPolicy(animated: animated)
 
         if let mode = presentation.mode { previousPresentationMode = mode }
         extensionLog("=== UPDATE (desktop pid \(connectionPID)) === mode: \(presentationMode), activity: \(activityState), locked: \(context.isScreenLocked)")

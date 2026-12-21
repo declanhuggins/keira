@@ -147,6 +147,28 @@ final class SceneLabelFontTests: XCTestCase {
         XCTAssertThrowsError(try SceneResources(archive).font(path, pointSize: 20, text: nil))
     }
 
+    func testScriptedSubsetExtendsOnlyFromPinnedFontAndRejectsMissingGlyphs() throws {
+        _ = try fixture()
+        let manifest = root.appendingPathComponent("scene.json")
+        let program = "export function update(){ return engine.runtime < 1 ? 'A' : engine.runtime < 2 ? 'B' : 'Z'; }"
+        let layer: Object = ["text": ["value": "A", "script": program], "font": path, "pointsize": 30]
+        let general: Object = ["orthogonalprojection": ["width": 100, "height": 80]]
+        try JSONSerialization.data(withJSONObject: ["objects": [layer], "general": general]).write(to: manifest)
+        let scene = try SceneComposition(archive: SceneArchive(manifestURL: manifest), sceneScriptEnabled: true)
+        try FileManager.default.removeItem(at: root.appendingPathComponent(path))
+        let context = CIContext()
+        func ink(_ time: Double) throws -> Int {
+            let frame = try scene.frame(at: time, size: CGSize(width: 100, height: 80), pointer: nil)
+            var bytes = [UInt8](repeating: 0, count: 100 * 80 * 4)
+            context.render(frame, toBitmap: &bytes, rowBytes: 400, bounds: frame.extent, format: .RGBA8, colorSpace: nil)
+            return bytes.filter { $0 != 0 }.count
+        }
+        let first = try ink(0)
+        XCTAssertLessThan(try ink(1), first)
+        XCTAssertThrowsError(try ink(2))
+        XCTAssertEqual(try ink(0), first)
+    }
+
     func testPropertyEditsRebuildStaticSubsetAndRejectMissingCharacters() throws {
         let scene = try SceneComposition(archive: fixture())
         // Even previously unseen glyphs must come from the pinned descriptor.

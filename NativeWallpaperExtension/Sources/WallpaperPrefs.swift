@@ -183,7 +183,7 @@ final class WallpaperPrefs: @unchecked Sendable {
         previousDesktopOccluded = desktopOccluded
         let animated = occlusionChanged && pauseWhenOccluded
 
-        KEIRAWallpaperExtension.recomputeAndApplyPolicy(animated: animated)
+        KeiraWallpaperExtension.recomputeAndApplyPolicy(animated: animated)
     }
 
     private func postStateNotification() {

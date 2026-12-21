@@ -3,13 +3,38 @@
 import Foundation
 
 /// Select one live graph from a large export containing alternate option
-/// groups. This is only used with inert, saved properties. A group must have
-/// a literal option binding. Animated or scripted visibility is never a
+/// groups. Only a literal option binding may select a group, including when
+/// scripts are enabled. Animated or scripted visibility is never a
 /// reason to discard a layer. Parent links are checked before selection.
 struct SceneOptions {
     private struct Choice: Hashable {
         let property: String
         let token: String
+    }
+
+    static let objectLimit = 128
+    // A consecutive run of identical simple image models only needs one
+    // material. Keep each instance's transform, identifier and paint order.
+    // Count every other record separately, including interleaved labels.
+    // Only explicit non-casters qualify, to bound shadow pass expansion.
+    static let recordLimit = objectLimit + 128
+    static func checkRuns(_ objects: [Object], eligible: (Int) -> Bool) throws {
+        guard objects.count > objectLimit else { return }
+        let fields: Set<String> = ["id", "name", "image", "parent", "origin", "angles", "scale",
+                                   "size", "visible", "alpha", "color", "castshadow"]
+        var previous: String?
+        var count = 0
+        for (index, object) in objects.enumerated() {
+            var model: String?
+            if let path = object["image"] as? String, !path.isEmpty,
+               object["castshadow"] as? Bool == false, object["size"] is String,
+               object.keys.allSatisfy(fields.contains), eligible(index) {
+                model = path
+            }
+            if model == nil || model != previous { count += 1 }
+            previous = model
+        }
+        guard count <= objectLimit else { throw SceneDrawingError.budget("objects") }
     }
 
     let selected: [Object]
@@ -68,9 +93,10 @@ struct SceneOptions {
                 }
             } else {
                 active.append(object)
-                guard active.count <= 128 else { throw SceneDrawingError.budget("objects") }
+                guard active.count <= Self.recordLimit else { throw SceneDrawingError.budget("objects") }
             }
         }
+        try Self.checkRuns(active) { _ in true }
         selected = active
         dormant = Array(groups.values)
     }

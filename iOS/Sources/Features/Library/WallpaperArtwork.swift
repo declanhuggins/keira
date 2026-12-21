@@ -85,9 +85,9 @@ struct ArtworkPlaceholder: View {
         ZStack {
             LinearGradient(
                 colors: [
-                    KEIRATheme.otherworldIndigo,
-                    KEIRATheme.motionViolet.opacity(0.72),
-                    KEIRATheme.auroraOrchid.opacity(0.55),
+                    KeiraTheme.otherworldIndigo,
+                    KeiraTheme.motionViolet.opacity(0.72),
+                    KeiraTheme.auroraOrchid.opacity(0.55),
                 ],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing

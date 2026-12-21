@@ -13,4 +13,4 @@ typedef struct {
 
 // One fresh HTTPS connection. No redirects, proxy, credentials, cookies or persistent state.
 KeiraWebResponse KeiraWebGet(const char *url, const char *agent, uint8_t *buffer,
-                             size_t capacity, bool (*cancelled)(void));
+                             size_t capacity, void *token, bool (*cancelled)(void *));

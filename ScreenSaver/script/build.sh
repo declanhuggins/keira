@@ -8,9 +8,9 @@ RESOURCES_DIR="$ROOT_DIR/Resources"
 TESTS_DIR="$ROOT_DIR/Tests"
 BUILD_DIR="$ROOT_DIR/.build"
 DIST_DIR="$ROOT_DIR/dist"
-BUNDLE_NAME="KEIRA.saver"
+BUNDLE_NAME="Keira.saver"
 BUNDLE="$DIST_DIR/$BUNDLE_NAME"
-EXECUTABLE="$BUNDLE/Contents/MacOS/KEIRAScreenSaver"
+EXECUTABLE="$BUNDLE/Contents/MacOS/KeiraScreenSaver"
 MIN_VERSION="14.0"
 
 case "$MODE" in
@@ -35,8 +35,8 @@ COMMON_FLAGS=(
 )
 
 clang "${COMMON_FLAGS[@]}" \
-  "$SOURCES_DIR/KEIRAScreenSaverHandoff.m" \
-  "$SOURCES_DIR/KEIRAScreenSaverMediaValidation.m" \
+  "$SOURCES_DIR/KeiraScreenSaverHandoff.m" \
+  "$SOURCES_DIR/KeiraScreenSaverMediaValidation.m" \
   "$TESTS_DIR/HandoffTests.m" \
   -framework AVFoundation \
   -framework Foundation \
@@ -48,7 +48,6 @@ if [[ "$MODE" == "--test-only" ]]; then
 fi
 
 rm -rf "$BUNDLE"
-rm -rf "$DIST_DIR/KEIRA.saver"
 mkdir -p "$BUNDLE/Contents/MacOS" "$BUNDLE/Contents/Resources"
 
 ARCH_FLAGS=()
@@ -59,9 +58,9 @@ done
 
 clang "${COMMON_FLAGS[@]}" "${ARCH_FLAGS[@]}" \
   -bundle \
-  "$SOURCES_DIR/KEIRAScreenSaverHandoff.m" \
-  "$SOURCES_DIR/KEIRAScreenSaverMediaValidation.m" \
-  "$SOURCES_DIR/KEIRAScreenSaverView.m" \
+  "$SOURCES_DIR/KeiraScreenSaverHandoff.m" \
+  "$SOURCES_DIR/KeiraScreenSaverMediaValidation.m" \
+  "$SOURCES_DIR/KeiraScreenSaverView.m" \
   -framework AppKit \
   -framework AVFoundation \
   -framework Foundation \
@@ -89,12 +88,33 @@ echo "Architectures: $(/usr/bin/lipo -archs "$EXECUTABLE")"
 
 if [[ "$MODE" == "--install" ]]; then
   INSTALL_DIR="$HOME/Library/Screen Savers"
-  NEW_BUNDLE="$INSTALL_DIR/KEIRA.saver"
+  NEW_BUNDLE="$INSTALL_DIR/$BUNDLE_NAME"
+  LEGACY_BUNDLE="$INSTALL_DIR/KEIRA.saver"
+  if [[ -L "$INSTALL_DIR" || -L "$NEW_BUNDLE" || -L "$LEGACY_BUNDLE" ]]; then
+    echo "Refusing a linked screen saver destination." >&2
+    exit 1
+  fi
+  # Keep a distinct path that macOS may have selected on a case-sensitive volume.
+  if [[ -d "$LEGACY_BUNDLE" && ! -e "$NEW_BUNDLE" ]]; then
+    NEW_BUNDLE="$LEGACY_BUNDLE"
+  elif [[ -e "$LEGACY_BUNDLE" && ! "$LEGACY_BUNDLE" -ef "$NEW_BUNDLE" ]]; then
+    echo "Found two separate Keira screen savers. Leaving both intact." >&2
+    exit 1
+  fi
+  if [[ -e "$NEW_BUNDLE" ]] &&
+      [[ "$(/usr/bin/plutil -extract CFBundleIdentifier raw "$NEW_BUNDLE/Contents/Info.plist")" != com.keiraengine.keira.screensaver ]]; then
+    echo "Refusing to replace an unrecognized screen saver." >&2
+    exit 1
+  fi
   mkdir -p "$INSTALL_DIR"
-  STAGING_BUNDLE="$INSTALL_DIR/.KEIRA-$RANDOM.saver"
-  rm -rf "$STAGING_BUNDLE"
-  cp -R "$BUNDLE" "$STAGING_BUNDLE"
-  rm -rf "$NEW_BUNDLE"
-  mv "$STAGING_BUNDLE" "$NEW_BUNDLE"
+  STAGE="$(mktemp -d "$INSTALL_DIR/.Keira.XXXXXXXX")"
+  trap 'if [[ ! -e "$STAGE/previous" ]]; then rm -rf "$STAGE"; fi' EXIT
+  cp -R "$BUNDLE" "$STAGE/new"
+  if [[ -e "$NEW_BUNDLE" ]]; then mv "$NEW_BUNDLE" "$STAGE/previous"; fi
+  if ! mv "$STAGE/new" "$NEW_BUNDLE"; then
+    if [[ -e "$STAGE/previous" ]]; then mv "$STAGE/previous" "$NEW_BUNDLE"; fi
+    exit 1
+  fi
+  rm -rf "$STAGE/previous"
   echo "Installed $NEW_BUNDLE"
 fi

@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import {
   chmod,
   mkdir,
+  readdir,
   readFile,
   rename,
   rm,
@@ -21,17 +23,62 @@ import {
   MAX_PAIRING_TOKEN_BYTES,
 } from "../src/server.js";
 import { addWorkshopItem, makeFixture } from "./fixture.js";
+import { defaultRequestFilePath } from "../src/requests.js";
+import { defaultPairingTokenPath } from "../src/steam.js";
+import { migrateStateDirectory } from "../src/state.js";
 
 const TOKEN = "test-pairing-token-at-least-twenty-characters";
 
-test("reuses an existing Keira pairing token", async (t) => {
+test("normalizes the state directory once and preserves both the token and queue", async (t) => {
   const { temporaryRoot } = await makeFixture(t);
-  const keiraTokenFile = path.join(temporaryRoot, "KEIRA Companion", "pairing-token");
+  const environment = { LOCALAPPDATA: temporaryRoot };
+  const current = path.join(temporaryRoot, "Keira Companion");
+  assert.equal(defaultPairingTokenPath(environment), path.join(current, "pairing-token"));
+  const legacy = path.join(temporaryRoot, "KEIRA Companion");
+  const keiraTokenFile = path.join(legacy, "pairing-token");
   await mkdir(path.dirname(keiraTokenFile), { recursive: true });
   await writeFile(keiraTokenFile, `${TOKEN}\n`, { mode: 0o600 });
+  await writeFile(path.join(legacy, "requests.json"), "[]");
 
-  assert.equal(await loadOrCreatePairingToken(keiraTokenFile), TOKEN);
-  assert.equal((await readFile(keiraTokenFile, "utf8")).trim(), TOKEN);
+  assert.equal(await loadOrCreatePairingToken(defaultPairingTokenPath(environment)), TOKEN);
+  assert.equal(await readFile(defaultRequestFilePath(environment), "utf8"), "[]");
+  assert.equal((await readFile(path.join(current, "pairing-token"), "utf8")).trim(), TOKEN);
+  assert.equal(defaultPairingTokenPath(environment), path.join(current, "pairing-token"));
+  assert.deepEqual((await readdir(temporaryRoot)).filter((name) => /keira companion/iu.test(name)), ["Keira Companion"]);
+});
+
+test("leaves existing state usable if the directory cannot be renamed", async (t) => {
+  const { temporaryRoot } = await makeFixture(t);
+  const environment = { LOCALAPPDATA: temporaryRoot };
+  const legacy = path.join(temporaryRoot, "KEIRA Companion");
+  await mkdir(legacy);
+  await writeFile(path.join(legacy, "pairing-token"), TOKEN, { mode: 0o600 });
+  t.mock.method(fs, "renameSync", () => { throw new Error("Directory is busy"); });
+  assert.equal(await loadOrCreatePairingToken(defaultPairingTokenPath(environment)), TOKEN);
+  assert.ok((await readdir(temporaryRoot)).includes("KEIRA Companion"));
+});
+
+test("does not replace or merge separate state directories", async (t) => {
+  const { temporaryRoot } = await makeFixture(t);
+  // Distinct names exercise the case-sensitive behavior on every volume.
+  const legacy = path.join(temporaryRoot, "Previous");
+  const current = path.join(temporaryRoot, "Keira Companion");
+  await mkdir(legacy);
+  await mkdir(current);
+  await writeFile(path.join(legacy, "requests.json"), "[]");
+  assert.equal(migrateStateDirectory(current, legacy), current);
+  assert.deepEqual(await readdir(current), []);
+  assert.deepEqual(await readdir(legacy), ["requests.json"]);
+});
+
+test("rejects a linked state directory", async (t) => {
+  const { temporaryRoot } = await makeFixture(t);
+  const target = path.join(temporaryRoot, "target");
+  await mkdir(target);
+  await symlink(target, path.join(temporaryRoot, "Keira Companion"), "junction");
+  const environment = { LOCALAPPDATA: temporaryRoot };
+  assert.throws(() => defaultPairingTokenPath(environment), /state directory/);
+  assert.throws(() => defaultRequestFilePath(environment), /state directory/);
 });
 
 test("rejects oversized, malformed, or non-private persisted pairing tokens", async (t) => {

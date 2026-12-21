@@ -42,13 +42,12 @@ require_command xcrun "Install Xcode 16 or newer."
 require_command swift "Install the Swift 6 toolchain with Xcode."
 source "$repository_root/script/renderer_selection.sh"
 select_keira_renderer "$repository_root"
-cmake_version="unused"
-if [[ "$RENDERER_MODE" == compatibility ]]; then
-  require_command cmake "Install CMake 3.25 or newer (for example, with Homebrew)."
-  cmake_version="$(cmake --version | sed -nE 's/^cmake version ([0-9]+\.[0-9]+(\.[0-9]+)?).*/\1/p' | head -n 1)"
-  [[ -n "$cmake_version" ]] || fail "could not determine the CMake version"
-  version_at_least "$cmake_version" "3.25" || fail "CMake 3.25 or newer is required (found $cmake_version)"
-fi
+cmake_minimum=3.15
+if [[ "$RENDERER_MODE" == compatibility ]]; then cmake_minimum=3.25; fi
+require_command cmake "Install CMake $cmake_minimum or newer for the Now Playing adapter and renderer."
+cmake_version="$(cmake --version | sed -nE 's/^cmake version ([0-9]+\.[0-9]+(\.[0-9]+)?).*/\1/p' | head -n 1)"
+[[ -n "$cmake_version" ]] || fail "could not determine the CMake version"
+version_at_least "$cmake_version" "$cmake_minimum" || fail "CMake $cmake_minimum or newer is required (found $cmake_version)"
 require_command node "Install Node.js 20 or newer for Companion/."
 
 swift_version="$(swift --version | sed -nE 's/.*Apple Swift version ([0-9]+\.[0-9]+).*/\1/p' | head -n 1)"

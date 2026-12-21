@@ -11,7 +11,7 @@ struct DiscoverView: View {
     private var columns: [GridItem] {
         [GridItem(
             .adaptive(minimum: minimumTileLength, maximum: 1_024),
-            spacing: KEIRATheme.gridSpacing
+            spacing: KeiraTheme.gridSpacing
         )]
     }
 
@@ -23,7 +23,7 @@ struct DiscoverView: View {
                 results
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, KEIRATheme.pageInset)
+            .padding(.horizontal, KeiraTheme.pageInset)
             .padding(.bottom, 140)
         }
         .background(AuroraBackdrop(intensity: 0.5))
@@ -76,7 +76,7 @@ struct DiscoverView: View {
             HStack(spacing: 9) {
                 Image(systemName: "sparkle.magnifyingglass")
                     .font(.title2.weight(.semibold))
-                    .foregroundStyle(KEIRATheme.auroraCyan, KEIRATheme.motionViolet)
+                    .foregroundStyle(KeiraTheme.auroraCyan, KeiraTheme.motionViolet)
                 Text("Wallpaper Engine community")
                     .font(.title2.bold())
             }
@@ -89,13 +89,13 @@ struct DiscoverView: View {
 
     private var refinementBar: some View {
         ViewThatFits(in: .horizontal) {
-            KEIRAGlassControlGroup {
+            KeiraGlassControlGroup {
                 HStack(spacing: 10) {
                     sortMenu
                     filterButton
                 }
             }
-            KEIRAGlassControlGroup {
+            KeiraGlassControlGroup {
                 VStack(spacing: 10) {
                     sortMenu
                     filterButton
@@ -119,7 +119,7 @@ struct DiscoverView: View {
                 }
             }
         } label: {
-            KEIRAFilterControlLabel(
+            KeiraFilterControlLabel(
                 eyebrow: "Sort",
                 title: store.selectedSort.title,
                 systemImage: store.selectedSort.systemImage
@@ -134,7 +134,7 @@ struct DiscoverView: View {
         Button {
             presentedFilterSheet = .filters
         } label: {
-            KEIRAFilterControlLabel(
+            KeiraFilterControlLabel(
                 eyebrow: "Refine",
                 title: store.filters.activeCount == 0
                     ? "All filters"
@@ -150,13 +150,13 @@ struct DiscoverView: View {
     @ViewBuilder
     private var results: some View {
         if store.isLoading {
-            LazyVGrid(columns: columns, spacing: KEIRATheme.gridSpacing) {
+            LazyVGrid(columns: columns, spacing: KeiraTheme.gridSpacing) {
                 ForEach(0 ..< 6, id: \.self) { _ in
                     ZStack(alignment: .topLeading) {
                         ArtworkPlaceholder(kind: .unknown)
                             .aspectRatio(1, contentMode: .fit)
                             .clipShape(RoundedRectangle(
-                                cornerRadius: KEIRATheme.cardCornerRadius,
+                                cornerRadius: KeiraTheme.cardCornerRadius,
                                 style: .continuous
                             ))
 
@@ -238,20 +238,20 @@ private struct DiscoverWallpaperCard: View {
             NavigationLink {
                 DiscoverDetailView(metadata: metadata)
             } label: {
-                KEIRAMediaTile(
+                KeiraMediaTile(
                     title: metadata.title,
                     trailingBadge: metadata.contentRating == .everyone
                         ? nil
                         : .init(
                             title: metadata.contentRating.rawValue.capitalized,
                             systemImage: "exclamationmark.triangle.fill",
-                            tint: KEIRATheme.pathGold
+                            tint: KeiraTheme.pathGold
                         )
                 ) {
                     WorkshopArtwork(metadata: metadata)
                 }
             }
-            .buttonStyle(KEIRATileButtonStyle())
+            .buttonStyle(KeiraTileButtonStyle())
 
             WorkshopGetButton(metadata: metadata, presentation: .card)
                 .padding(8)
@@ -267,7 +267,7 @@ struct DiscoverDetailView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                KEIRADetailHero(
+                KeiraDetailHero(
                     title: metadata.title,
                     metadata: [
                         (metadata.keiraInferredKind.title, metadata.keiraInferredKind.keiraSystemImage),
@@ -311,7 +311,7 @@ struct DiscoverDetailView: View {
                     .foregroundStyle(.secondary)
                 }
                 .padding(18)
-                .keiraContentSurface(tint: KEIRATheme.auroraCyan.opacity(0.06))
+                .keiraContentSurface(tint: KeiraTheme.auroraCyan.opacity(0.06))
 
                 Link(destination: metadata.id.workshopURL) {
                     Label("View, subscribe, or report on Steam", systemImage: "arrow.up.right.square")
@@ -320,7 +320,7 @@ struct DiscoverDetailView: View {
                 .buttonStyle(.bordered)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(KEIRATheme.pageInset)
+            .padding(KeiraTheme.pageInset)
             .padding(.bottom, 120)
         }
         .background(AuroraBackdrop(intensity: 0.45))
@@ -344,7 +344,7 @@ struct WorkshopGetButton: View {
         Group {
             if presentation == .card {
                 cardActionButton
-                    .buttonStyle(KEIRACardActionButtonStyle(tint: actionTint))
+                    .buttonStyle(KeiraCardActionButtonStyle(tint: actionTint))
             } else {
                 detailActionButton.buttonStyle(.borderedProminent)
             }
@@ -413,8 +413,8 @@ struct WorkshopGetButton: View {
     }
 
     private var actionTint: Color {
-        if model.isInstalled(metadata) { return KEIRATheme.auroraCyan }
-        return KEIRATheme.motionViolet
+        if model.isInstalled(metadata) { return KeiraTheme.auroraCyan }
+        return KeiraTheme.motionViolet
     }
 
     private func install() async {

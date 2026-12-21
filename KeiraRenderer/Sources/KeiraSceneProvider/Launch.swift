@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import Foundation
+import SceneDrawing
 
 enum ProviderError: LocalizedError {
     case configuration(String), output, display, frame
@@ -48,7 +49,7 @@ struct HostChannel {
     }
 
     func respond(error: Error? = nil, surface: UInt32? = nil, request: String? = nil,
-                 starting: Bool = false, wantsSpectrum: Bool = false) throws {
+                 starting: Bool = false, wantsSpectrum: Bool = false, wantsMedia: Bool = false) throws {
         var record: [String: Any] = [
             "pid": ProcessInfo.processInfo.processIdentifier, "token": token, "protocolVersion": 1,
             "status": starting ? "starting" : (error == nil ? "ready" : "error")
@@ -60,6 +61,7 @@ struct HostChannel {
             var features = ["live-user-properties-v1", "live-project-switch-v1", "live-presentation-v1",
                             "switch-presentation-v1", "live-muted-v1", "async-snapshot-v1"]
             if wantsSpectrum { features.append("host-spectrum-v1") }
+            if wantsMedia { features.append("host-media-v1") }
             if !starting { record["capabilities"] = features }
             if let surface { record["previewSurfaceID"] = surface }
         }
@@ -74,6 +76,7 @@ struct Launch: Sendable {
     let asyncSnapshot: Bool
     let resolution: Double
     let adaptive: Bool
+    let sampling: SceneSampling
     let postProcessing: Bool
     let shadows: Bool
     let reflections: Bool
@@ -131,6 +134,13 @@ struct Launch: Sendable {
         resolution = env["KEIRA_SCENE_METALFX"] == "1"
             ? try number("KEIRA_SCENE_METALFX_SCALE", 1, 0.25...1) : 1
         adaptive = env["KEIRA_SCENE_DYNAMIC_RESOLUTION"] == "1"
+        guard let tier = SceneSampling.Tier(rawValue: env["KEIRA_SCENE_QUALITY"] ?? "high"),
+              let dimension = Int(env["KEIRA_SCENE_TEXTURE_MAX_DIMENSION"] ?? "8192"),
+              let samples = Int(env["KEIRA_SCENE_MSAA"] ?? "1"),
+              let sampling = SceneSampling(tier: tier, maximumDimension: dimension, samples: samples) else {
+            throw ProviderError.configuration("scene quality")
+        }
+        self.sampling = sampling
         postProcessing = env["KEIRA_SCENE_POST_PROCESSING"] != "0" && env["KEIRA_SCENE_HDR_POST_PROCESSING"] != "0"
         shadows = env["KEIRA_SCENE_SHADOWS"] != "0"
         reflections = env["KEIRA_SCENE_REFLECTIONS"] != "0"

@@ -10,6 +10,7 @@ import {
   UnsafeFilesystemEntryError,
 } from "./files.js";
 import { parseKeyValues } from "./keyvalues.js";
+import { companionStateDirectory } from "./state.js";
 
 export const WALLPAPER_ENGINE_APP_ID = "431960";
 export const MAX_PUBLIC_CONTENT_RATING_BYTES = 32;
@@ -382,7 +383,6 @@ function compareNumericStrings(left, right) {
   return normalizedLeft < normalizedRight ? -1 : normalizedLeft > normalizedRight ? 1 : 0;
 }
 
-export function defaultPairingTokenPath(environment = process.env) {
-  const stateRoot = environment.LOCALAPPDATA || path.join(os.homedir(), ".keira-companion");
-  return path.join(stateRoot, "KEIRA Companion", "pairing-token");
+export function defaultPairingTokenPath(environment, homeDirectory) {
+  return path.join(companionStateDirectory(environment, homeDirectory), "pairing-token");
 }

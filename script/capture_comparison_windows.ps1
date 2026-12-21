@@ -12,6 +12,14 @@ try {
     if ($request.fps -notin @(24,30,60) -or $request.seconds -lt 2 -or $request.seconds -gt 30 -or !$request.ids.Count) {
         throw 'Invalid capture dimensions or timing.'
     }
+    if ($null -ne $request.stock -and $request.stock -isnot [bool]) { throw 'Invalid capture mode.' }
+    $stock = $request.stock -eq $true
+    $stockProjects = @(
+        'fantasticcar', 'neon_sunset', 'dna_fragment', 'ricepod',
+        'retro', 'demon_core', 'shimmering_particles', 'razer_vortex',
+        'arsenal', 'beach', 'razer_bedroom', 'eagleflag', 'deep_space', 'dino_run'
+    )
+    if ($stock -and $request.ids.Count -gt 4) { throw 'Too many stock scenes in a capture batch.' }
     if ((Get-Process -Id $PID).SessionId -eq 0) { throw 'The helper must run in the logged-in desktop session.' }
     Add-Type -AssemblyName System.Drawing
     Add-Type -ReferencedAssemblies System.Drawing @'
@@ -23,7 +31,7 @@ using System.Drawing.Imaging;
 using System.IO;
 using System.Threading;
 using System.Globalization;
-public static class KEIRAReferenceWindow {
+public static class KeiraReferenceWindow {
     [StructLayout(LayoutKind.Sequential)]
     public struct Point { public int X, Y; }
     [StructLayout(LayoutKind.Sequential)]
@@ -76,16 +84,18 @@ public static class KEIRAReferenceWindow {
 
 }
 '@
-    [void][KEIRAReferenceWindow]::SetProcessDPIAware()
-    $steam = (Get-ItemProperty 'HKCU:\Software\Valve\Steam').SteamPath
+    [void][KeiraReferenceWindow]::SetProcessDPIAware()
     $engine = (Get-Process wallpaper64, wallpaper32 -ErrorAction SilentlyContinue | Where-Object {
         $_.SessionId -eq (Get-Process -Id $PID).SessionId
     } | Select-Object -First 1).Path
     if (!$engine -or !(Test-Path -LiteralPath $engine -PathType Leaf)) { throw 'Wallpaper Engine is not running on this desktop.' }
 
-    $libraries = @($steam)
-    foreach ($line in Get-Content (Join-Path $steam 'steamapps\libraryfolders.vdf') -ErrorAction SilentlyContinue) {
-        if ($line -match '^\s*"path"\s*"(.+)"\s*$') { $libraries += $Matches[1].Replace('\\','\') }
+    if (!$stock) {
+        $steam = (Get-ItemProperty 'HKCU:\Software\Valve\Steam').SteamPath
+        $libraries = @($steam)
+        foreach ($line in Get-Content (Join-Path $steam 'steamapps\libraryfolders.vdf') -ErrorAction SilentlyContinue) {
+            if ($line -match '^\s*"path"\s*"(.+)"\s*$') { $libraries += $Matches[1].Replace('\\','\') }
+        }
     }
     $version = (Get-Item -LiteralPath $engine).VersionInfo.ProductVersion
     $engineHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $engine).Hash.ToLowerInvariant()
@@ -95,26 +105,43 @@ public static class KEIRAReferenceWindow {
     $minFrames = [int][Math]::Ceiling($frameSlots * 0.65)
 
     foreach ($id in $request.ids) {
-        if ([string]$id -notmatch '^\d{1,20}$') { throw 'Invalid Workshop ID.' }
+        if ($stock) {
+            if ($id -isnot [string] -or $id -cnotin $stockProjects) { throw 'Invalid stock Scene name.' }
+        } elseif ([string]$id -notmatch '^\d{1,20}$') { throw 'Invalid Workshop ID.' }
         $state = [ordered]@{id=[string]$id; status='error'; error=$null}
         $folder = Join-Path $root $id
         $title = "Keira Reference $id " + (Split-Path -Leaf $root)
         $opened = $false
         try {
-            $project = $libraries | ForEach-Object { Join-Path $_ "steamapps\workshop\content\431960\$id\project.json" } |
-                Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
-            if (!$project) { throw 'Project is absent from all Steam Workshop library folders.' }
+            if ($stock) {
+                $project = Split-Path -Parent $engine
+                if ($project -notmatch '^[A-Za-z]:\\') { throw 'Expected a local Wallpaper Engine installation.' }
+                foreach ($name in @('projects', 'defaultprojects', $id, 'project.json')) {
+                    $project = Join-Path $project $name
+                    $part = Get-Item -LiteralPath $project -Force
+                    if ($part.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Linked stock projects are unsupported.' }
+                }
+                if (!(Test-Path -LiteralPath $project -PathType Leaf)) { throw 'Missing stock Scene project.' }
+            } else {
+                $project = $libraries | ForEach-Object { Join-Path $_ "steamapps\workshop\content\431960\$id\project.json" } |
+                    Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+                if (!$project) { throw 'Project is absent from all Steam Workshop library folders.' }
+            }
             $entry = Get-Content -LiteralPath $project -Raw -Encoding UTF8 | ConvertFrom-Json
             if ($entry.type -ine 'scene') { throw "Only Scene projects are supported by this capture. Found: $($entry.type)." }
             $projectRoot = (Split-Path -Parent $project).TrimEnd('\','/') + '\'
             $projectRoot = [IO.Path]::GetFullPath($projectRoot)
+            if ($stock) {
+                $sceneFile = if ($id -in @('fantasticcar', 'ricepod')) { "$id.json" } else { 'scene.json' }
+                if ($entry.file -isnot [string] -or $entry.file -cne $sceneFile) { throw 'Unexpected stock Scene file.' }
+            }
             if ([IO.Path]::IsPathRooted([string]$entry.file)) { throw 'Absolute package path is unsupported.' }
             $package = [IO.Path]::GetFullPath((Join-Path $projectRoot $entry.file))
             if (!$package.StartsWith($projectRoot, [StringComparison]::OrdinalIgnoreCase)) { throw 'Package path leaves the Workshop project.' }
-            if ([IO.Path]::GetExtension($package) -ine '.pkg') { $package = [IO.Path]::ChangeExtension($package, '.pkg') }
+            if (!$stock -and [IO.Path]::GetExtension($package) -ine '.pkg') { $package = [IO.Path]::ChangeExtension($package, '.pkg') }
             if (!(Test-Path -LiteralPath $package -PathType Leaf)) { throw 'No matching Scene package.' }
             for ($part = Get-Item -LiteralPath $package; $part -ne $null -and ($part.FullName+'\').StartsWith($projectRoot, [StringComparison]::OrdinalIgnoreCase);) {
-                if ($part.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Linked Workshop packages are unsupported.' }
+                if ($part.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Linked Scene files are unsupported.' }
                 if ($part -is [IO.FileInfo]) { $part = $part.Directory } else { $part = $part.Parent }
             }
             $projectHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $project).Hash.ToLowerInvariant()
@@ -126,23 +153,23 @@ public static class KEIRAReferenceWindow {
             $clock = [Diagnostics.Stopwatch]::StartNew()
             while (!$window.ToInt64() -and $clock.Elapsed.TotalSeconds -lt 35) {
                 Start-Sleep -Milliseconds 150
-                $window = [KEIRAReferenceWindow]::FindNamed($title)
+                $window = [KeiraReferenceWindow]::FindNamed($title)
             }
             if (!$window.ToInt64()) { throw 'Wallpaper Engine did not open the capture pop-out.' }
             $windowReadySeconds = $clock.Elapsed.TotalSeconds
             [uint32]$owner = 0
-            [void][KEIRAReferenceWindow]::GetWindowThreadProcessId($window,[ref]$owner)
+            [void][KeiraReferenceWindow]::GetWindowThreadProcessId($window,[ref]$owner)
             if ((Get-Process -Id $owner).ProcessName -notin @('wallpaper64','wallpaper32')) { throw 'Unexpected capture window owner.' }
-            [void][KEIRAReferenceWindow]::SetWindowPos($window, [IntPtr](-1), 30, 30, 1280, 720, 0x50)
-            Start-Sleep -Milliseconds 250
-            $rect = New-Object KEIRAReferenceWindow+Rect
-            $origin = New-Object KEIRAReferenceWindow+Point
-            if (![KEIRAReferenceWindow]::GetClientRect($window,[ref]$rect) -or ![KEIRAReferenceWindow]::ClientToScreen($window,[ref]$origin)) { throw 'Could not get the preview client bounds.' }
+            [void][KeiraReferenceWindow]::SetWindowPos($window, [IntPtr](-1), 30, 30, 1280, 720, 0x50)
+            if ($stock) { Start-Sleep -Milliseconds 380 } else { Start-Sleep -Milliseconds 250 }
+            $rect = New-Object KeiraReferenceWindow+Rect
+            $origin = New-Object KeiraReferenceWindow+Point
+            if (![KeiraReferenceWindow]::GetClientRect($window,[ref]$rect) -or ![KeiraReferenceWindow]::ClientToScreen($window,[ref]$origin)) { throw 'Could not get the preview client bounds.' }
             $width = $rect.Right - $rect.Left
             $height = $rect.Bottom - $rect.Top
             if ($width -ne 1280 -or $height -ne 720) { throw "Unexpected viewport $width x $height." }
             $readyDelaySeconds = $clock.Elapsed.TotalSeconds - $windowReadySeconds
-            $frames = [KEIRAReferenceWindow]::Capture($window,$folder,$origin.X,$origin.Y,$width,$height,$fps,$frameSlots)
+            $frames = [KeiraReferenceWindow]::Capture($window,$folder,$origin.X,$origin.Y,$width,$height,$fps,$frameSlots)
             if ($frames -lt $minFrames) { throw "Capture cadence was too low: $frames of $frameSlots slots." }
             if ((Get-FileHash -Algorithm SHA256 -LiteralPath $project).Hash.ToLowerInvariant() -ne $projectHash -or (Get-FileHash -Algorithm SHA256 -LiteralPath $package).Hash.ToLowerInvariant() -ne $packageHash) {
                 throw 'Steam changed the project package during capture.'

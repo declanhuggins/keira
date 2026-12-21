@@ -27,7 +27,7 @@ Capture with Keira's bundled renderer and inspect a suspicious object effect cha
 ```sh
 ./script/export_scene_render.py \
   --id 1540435040 \
-  --runtime dist/Keira.app/Contents/Helpers/KEIRASceneRenderer.app \
+  --runtime dist/Keira.app/Contents/Helpers/KeiraSceneRenderer.app \
   --object Heart \
   --diagnostic-frame 20 \
   --frame-stages \

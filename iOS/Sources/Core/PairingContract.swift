@@ -32,7 +32,7 @@ public enum PairingContractError: Error, Equatable, LocalizedError, Sendable {
     }
 }
 
-/// The secret-bearing pairing handoff displayed by KEIRA Desktop.
+/// The secret-bearing pairing handoff displayed by Keira Desktop.
 ///
 /// The token must never be included in Bonjour TXT records. Parsing validates
 /// the complete endpoint and credential before either value reaches UI state.
@@ -231,7 +231,7 @@ public enum PairingMethod: String, CaseIterable, Equatable, Sendable {
 }
 
 public enum PairingInviteProvenance: Equatable, Sendable {
-    /// Read directly by KEIRA's in-app camera scanner after a user chooses Scan.
+    /// Read directly by Keira's in-app camera scanner after a user chooses Scan.
     case inAppQRScanner
     /// Delivered by the operating system from another app or system surface.
     case externalURL

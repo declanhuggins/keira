@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import KEIRACore
+@testable import KeiraCore
 
 struct CompanionEndpointTests {
     @Test func acceptsPrivateHTTPAndPublicHTTPS() throws {

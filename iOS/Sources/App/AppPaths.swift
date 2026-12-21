@@ -6,7 +6,7 @@ enum AppPaths {
             for: .applicationSupportDirectory,
             in: .userDomainMask
         ).first ?? FileManager.default.temporaryDirectory
-        return base.appendingPathComponent("KEIRA", isDirectory: true)
+        return KeiraStorage.supportDirectory(in: base)
     }()
 
     static let workshopRoot = applicationSupportRoot

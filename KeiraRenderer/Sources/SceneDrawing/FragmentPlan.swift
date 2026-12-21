@@ -12,6 +12,9 @@ struct FragmentPlan {
     }
 
     private struct Ref {
+        // 0...63 are registers. A higher operand encodes a scalar
+        // broadcast (lane + 1 above the six register bits). Negative
+        // operands refer to literals that emit() stores inline.
         let slot: Int
         let width: Int
     }
@@ -29,7 +32,7 @@ struct FragmentPlan {
         case sin, cos, fract, abs, max, min, pow, dot, mix, clamp, smoothstep, length, floor
         case ceil, round, sign, step, mod, sqrt, inversesqrt, exp, exp2, log, log2, saturate
         case normalize, distance, cross, reflect, tan, asin, acos, atan, atan2, radians, degrees
-        case pixel, replace, trunc, fmod, blendRGB
+        case pixel, replace, trunc, fmod, blendRGB, unpackNormal
     }
 
     private enum Dimension {
@@ -52,19 +55,32 @@ struct FragmentPlan {
     private var usedLibraries = Set<FragmentVariant.Library>()
     private(set) var samplerDefaults: [Int: String] = [:]
     private var clockSlot: Int?
+    private var literals: [Float] = []
+    private var linked = false
+    private var writtenOutput = Set<Int>()
+    private(set) var usesNormalMap = false
+    private(set) var usesEditorUV = false
+    private var scrolls: [Int: SIMD4<Float>] = [:]
     private(set) var steps: [Step] = []
     private(set) var requiredTextures = Set<Int>()
     private var look: String { cursor < tokens.count ? tokens[cursor] : "" }
-    var isStatic: Bool { clockSlot == nil && uniforms.values.allSatisfy(\.isConstant) }
+    var isStatic: Bool { clockSlot == nil && scrolls.isEmpty && uniforms.values.allSatisfy(\.isConstant) }
 
     init(_ raw: String, parameters: Object, bindings: Bindings,
          combos: Object = [:], boundTextures: Set<Int> = [0], siblings: FragmentCombinations.Flags? = nil,
          vertexLayoutProvider: (() throws -> FragmentVertexLayout?)? = nil) throws {
         let variant = try FragmentVariant(raw, combos: combos, bound: boundTextures, bindings: bindings, siblings: siblings)
+        // Editor fragments can use only the primary UV and still depend on
+        // animation in the companion vertex stage. Resolve it before assuming
+        // an identity UV. A missing companion keeps the ordinary quad path.
+        let checkPrimary = variant.libraries.contains(.fragment) && variant.source.contains("v_TexCoord")
+        let primary = checkPrimary ? try vertexLayoutProvider?() : nil
         do {
-            self = try Self(variant, parameters: parameters, bindings: bindings, layout: nil)
+            self = try Self(variant, parameters: parameters, bindings: bindings, layout: primary)
         } catch let missing as MissingVertexInput {
-            guard let layout = try vertexLayoutProvider?() else { throw SceneDrawingError.unsupported(missing.reason) }
+            guard !checkPrimary, let layout = try vertexLayoutProvider?() else {
+                throw SceneDrawingError.unsupported(missing.reason)
+            }
             do {
                 self = try Self(variant, parameters: parameters, bindings: bindings, layout: layout)
             } catch is MissingVertexInput {
@@ -96,6 +112,8 @@ struct FragmentPlan {
             parts.append(token)
         }
         tokens = parts
+        linked = layout != nil
+        usesEditorUV = layout?.usesEditorUV == true && variant.libraries.contains(.fragment)
         samplerDefaults = variant.textures
         constants = variant.symbols
         libraries = variant.libraries
@@ -149,10 +167,21 @@ struct FragmentPlan {
                 guard qualifier == "uniform", kind == "float" else { throw SceneDrawingError.invalid("fragment clock") }
             } else if let layout, qualifier != "uniform" {
                 let width = try vectorWidth(kind)
-                guard let channels = layout.uvChannels[name], channels.count == width else {
+                guard let output = layout.outputs[name], output.channels.count == width else {
                     throw SceneDrawingError.invalid("mismatched vertex output")
                 }
-                variables[name] = channels == "xy" ? uv : try swizzle(uv, channels)
+                var value = output.channels == "xy" ? uv : try swizzle(uv, output.channels)
+                if output.scale != SIMD4(repeating: 1) {
+                    let scale = try emit(.constant, width: width)
+                    steps[scale.slot].literal = width == 1 ? SIMD4(repeating: output.scale.x) : output.scale
+                    value = try binary("*", value, scale)
+                }
+                if output.velocity != .zero {
+                    let shift = try emit(.constant, width: width)
+                    scrolls[shift.slot] = width == 1 ? SIMD4(repeating: output.velocity.x) : output.velocity
+                    value = try binary("+", value, shift)
+                }
+                variables[name] = value
             } else if name == "v_TexCoord" || name == "v_TexCoord0" {
                 let width = try vectorWidth(kind)
                 guard qualifier != "uniform", width >= 2 else {
@@ -238,11 +267,18 @@ struct FragmentPlan {
             var value = try expression()
             try require(";")
             if assignment != "=" {
-                guard var left = variables[name] else { throw SceneDrawingError.invalid("fragment variable") }
+                guard var left = variables[name], name != "gl_FragColor" || writtenOutput.count == 4 else {
+                    throw SceneDrawingError.invalid("fragment variable")
+                }
                 if let field { left = try swizzle(left, field) }
                 value = try binary(String(assignment.prefix(1)), left, value)
             }
             if let field {
+                if name == "gl_FragColor" && variables[name] == nil {
+                    // The zero is a temporary backing value only. A read or
+                    // final output requires all four lanes to be initialized.
+                    variables[name] = Ref(slot: try literal(0).slot, width: 4)
+                }
                 guard let previous = variables[name], field.count == value.width else {
                     throw SceneDrawingError.unsupported("partial fragment initialization")
                 }
@@ -255,7 +291,15 @@ struct FragmentPlan {
                     }
                     mask = (mask & ~(15 << (lane * 4))) | ((index + 4) << (lane * 4))
                 }
-                value = try emit(.replace, previous.slot, value.slot, mask, width: previous.width)
+                if name == "gl_FragColor", writtenOutput.isEmpty, ["rgb", "xyz"].contains(field) {
+                    // Alpha is still unavailable until the next store.
+                    value = Ref(slot: value.slot, width: 4)
+                } else {
+                    value = try emit(.replace, previous.slot, value.slot, mask, width: previous.width)
+                }
+                if name == "gl_FragColor" { writtenOutput.formUnion(seen) }
+            } else if name == "gl_FragColor" {
+                writtenOutput = Set(0..<4)
             }
             let expected = declaredWidth ?? variables[name]?.width
             guard expected == nil || expected == value.width else {
@@ -264,11 +308,12 @@ struct FragmentPlan {
             if isConstant { immutable.insert(name) }
             variables[name] = value
         }
-        guard cursor == tokens.count, let output = variables["gl_FragColor"], output.width == 4 else {
+        guard cursor == tokens.count, writtenOutput.count == 4,
+              let output = variables["gl_FragColor"], output.width == 4 else {
             throw SceneDrawingError.invalid("fragment output")
         }
         guard libraries.isSubset(of: usedLibraries) else { throw SceneDrawingError.unsupported("unused fragment import") }
-        if output.slot != steps.count - 1 { _ = try swizzle(output, "rgba") }
+        if output.slot != steps.count - 1 { _ = try emit(.swizzle, output.slot, 0xe4, width: 4) }
     }
 
     private mutating func dimension(_ name: String, width: Int) throws -> Dimension? {
@@ -288,12 +333,11 @@ struct FragmentPlan {
 
     func instructions(time: Double, screen: CGSize, textures: [Int: CGSize]) -> [Step] {
         var result = steps
-        if let clockSlot {
-            // The editor's g_Time rolls over every five days. Reduce as Double
-            // before conversion so fractional seconds survive a long session.
-            let elapsed = time.truncatingRemainder(dividingBy: 5 * 86_400)
-            result[clockSlot].literal = SIMD4(repeating: Float(elapsed))
-        }
+        // Reduce the shared vertex and fragment clock before conversion
+        // so fractional seconds survive the editor's five-day rollover.
+        let elapsed = Float(time.truncatingRemainder(dividingBy: 5 * 86_400))
+        if let clockSlot { result[clockSlot].literal = SIMD4(repeating: elapsed) }
+        for (slot, speed) in scrolls { result[slot].literal = speed * elapsed }
         for (slot, track) in uniforms {
             var value = SIMD4<Float>(track.at(time))
             if steps[slot].args.w == 1 { value = SIMD4(repeating: value.x) }
@@ -344,9 +388,26 @@ struct FragmentPlan {
     private mutating func emit(_ op: Op, _ a: Int = 0, _ b: Int = 0, _ c: Int = 0,
                                width: Int, literal: Float = 0) throws -> Ref {
         guard steps.count < 64 else { throw SceneDrawingError.budget("fragment operations") }
-        let args = SIMD4(op.rawValue, UInt32(a), UInt32(b), UInt32(op == .constant ? width : c))
-        steps.append(Step(args: args, literal: SIMD4(repeating: literal)))
+        var values = SIMD4<Float>(repeating: literal)
+        func operand(_ slot: Int, _ lane: Int) -> UInt32 {
+            guard slot < 0 else { return UInt32(slot) }
+            values[lane] = literals[-slot - 1]
+            return UInt32.max
+        }
+        let args = SIMD4(op.rawValue, operand(a, 0), operand(b, 1), operand(op == .constant ? width : c, 2))
+        steps.append(Step(args: args, literal: values))
         return Ref(slot: steps.count - 1, width: width)
+    }
+
+    private mutating func literal(_ number: Float) throws -> Ref {
+        // Make room for the linked layout within the same 64-step limit.
+        // Match the kernel's register range for an inlined constant.
+        guard linked else { return try emit(.constant, width: 1, literal: number) }
+        let number = min(65_504, max(-65_504, number))
+        if let index = literals.firstIndex(of: number) { return Ref(slot: -index - 1, width: 1) }
+        guard literals.count < 64 else { throw SceneDrawingError.budget("fragment literals") }
+        literals.append(number)
+        return Ref(slot: -literals.count, width: 1)
     }
 
     private mutating func binary(_ token: String, _ a: Ref, _ b: Ref) throws -> Ref {
@@ -366,13 +427,19 @@ struct FragmentPlan {
             guard let component = Self.channels.firstIndex(where: { $0.contains(symbol) }) else {
                 throw SceneDrawingError.invalid("fragment channel")
             }
-            if component >= value.width, steps[value.slot].args.x == Op.uv.rawValue {
+            if component >= value.width, steps.indices.contains(value.slot), steps[value.slot].args.x == Op.uv.rawValue {
                 throw MissingVertexInput("fragment vertex texture channels")
             }
             guard component < value.width else { throw SceneDrawingError.invalid("fragment channel") }
             pattern |= component << (offset * 2)
         }
-        if field.count == 1 { pattern *= 85 }
+        if field.count == 1 {
+            let slot = steps.indices.contains(value.slot) ? value.slot + ((pattern + 1) << 6) : value.slot
+            return Ref(slot: slot, width: 1)
+        }
+        if pattern == (0xe4 & ((1 << (2 * field.count)) - 1)) {
+            return Ref(slot: value.slot, width: field.count)
+        }
         return try emit(.swizzle, value.slot, pattern, width: field.count)
     }
 
@@ -390,14 +457,14 @@ struct FragmentPlan {
             try require(")")
         } else if token == "-" {
             let argument = try expression(3, depth: depth + 1)
-            let negate = try emit(.constant, width: 1, literal: -1)
+            let negate = try literal(-1)
             value = try binary("*", argument, negate)
         } else if token.first?.isNumber == true || token.first == "." {
             let raw = token.last?.lowercased() == "f" ? String(token.dropLast()) : token
             guard let number = Float(raw), abs(number) <= 1_000_000 else {
                 throw SceneDrawingError.invalid("fragment constant")
             }
-            value = try emit(.constant, width: 1, literal: number)
+            value = try literal(number)
         } else if take("(") {
             value = try call(token, depth: depth + 1)
         } else if unbound.contains(token) {
@@ -412,6 +479,9 @@ struct FragmentPlan {
             try require("]")
             value = elements[index]
         } else if let variable = variables[token] {
+            if token == "gl_FragColor" && writtenOutput.count != 4 {
+                throw SceneDrawingError.invalid("incomplete fragment output read")
+            }
             if packedUV.contains(token), look != "." {
                 throw MissingVertexInput("fragment vertex texture channels")
             }
@@ -514,6 +584,15 @@ struct FragmentPlan {
             args.append(try expression(depth: depth))
         } while take(",")
         try require(")")
+        if name == "DecompressNormal", libraries.contains(.fragment) {
+            guard args.count == 1, args[0].width == 4, steps.indices.contains(args[0].slot),
+                  steps[args[0].slot].args.x == Op.sample.rawValue, steps[args[0].slot].args.z == 1 else {
+                throw SceneDrawingError.unsupported("fragment normal map source")
+            }
+            usesNormalMap = true
+            usedLibraries.insert(.fragment)
+            return try emit(.unpackNormal, args[0].slot, width: 3)
+        }
         // The numeric cast helpers can broadcast a scalar or take the
         // leading components of a wider argument. They never supply missing
         // vector channels or look up a definition outside the typed library.
@@ -528,6 +607,11 @@ struct FragmentPlan {
         if ["vec2", "vec3", "vec4"].contains(name) {
             let width = try vectorWidth(name)
             if args.count == 1 && args[0].width == 1 { return Ref(slot: args[0].slot, width: width) }
+            if args.count == width && args.allSatisfy({ $0.width == 1 && $0.slot < 0 }) {
+                let packed = try emit(.constant, width: width)
+                for (lane, arg) in args.enumerated() { steps[packed.slot].literal[lane] = literals[-arg.slot - 1] }
+                return packed
+            }
             var result = args[0]
             for argument in args.dropFirst() { result = try joined(result, argument) }
             guard result.width == width else { throw SceneDrawingError.invalid("fragment constructor") }

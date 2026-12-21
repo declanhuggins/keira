@@ -11,7 +11,11 @@ final class ScenePuppet {
     let secondUV: Bool
     var material: String { surfaces.first?.path ?? "" }
     var isRigged: Bool { !bones.isEmpty }
-    var isStatic: Bool { layers.isEmpty }
+    var isStatic: Bool { layers.isEmpty && !scriptedBones }
+    let scriptedBones: Bool
+    var boneEdits = ScriptBoneMotion()
+    var boneCount: Int { bones.count }
+    func boneIndex(_ name: String) -> Int? { bones.firstIndex { $0.name == name } }
 
     private let bones: [PuppetBone]
     private let attachments: [String: PuppetModel.Attachment]
@@ -29,23 +33,38 @@ final class ScenePuppet {
         }
         surfaces = model.surfaces.map { ($0.variants[variant], $0.range) }
         bones = model.bones
+        scriptedBones = !model.bones.isEmpty && bindings.controlsBones
         attachments = model.attachments
         vertices = model.vertices
         indices = model.indices
         let definitions = try object.objects("animationlayers", limit: 64)
         var layers: [AnimationLayer] = []
+        var setup = [PuppetPose?](repeating: nil, count: bones.count)
         for definition in definitions {
             let visible = try bindings.track(definition, "visible", .white)
             if visible.isConstant, visible.at(0).x == 0 { continue }
             let blend = try bindings.track(definition, "blend", .white)
             if blend.isConstant, blend.at(0).x == 0 { continue }
             let raw = try bindings.scalar(definition, "animation", -1)
-            guard let id = Int(exactly: raw), let clip = model.clips[id] else {
+            guard let id = Int(exactly: raw), var clip = model.clips[id] else {
                 throw SceneDrawingError.invalid("puppet animation reference")
             }
             try definition.rejectActive(["blendin", "blendout"])
             let rate = try bindings.track(definition, "rate", .white)
+            try bindings.registerMarkers(clip, rate: rate, visible: visible, blend: blend)
             let additive = try bindings.scalar(definition, "additive") != 0
+            // A second animation can repeat the first pose of another
+            // limb for its entire duration. Suppress only an exact duplicate
+            // of an always-active moving track. A distinct hold is a pose.
+            let full = !additive && visible.isConstant && blend.isConstant && blend.at(0).x == 1
+            for i in clip.tracks.indices where clip.tracks[i] != .excluded {
+                let first = clip.samples[i * (clip.duration + 1)]
+                if full, clip.tracks[i] == .held, setup[i] == first {
+                    clip.tracks[i] = .excluded
+                } else {
+                    setup[i] = full && clip.tracks[i] == .moving ? first : nil
+                }
+            }
             layers.append(AnimationLayer(clip: clip, visible: visible, blend: blend,
                                          rate: rate, additive: additive))
         }
@@ -61,7 +80,7 @@ final class ScenePuppet {
     }
 
     struct Pose {
-        fileprivate let world: [simd_float4x4]
+        let world: [simd_float4x4]
         fileprivate let opacity: [Float]
     }
 
@@ -80,7 +99,7 @@ final class ScenePuppet {
 
     /// Sample at absolute scene time so seeks and exported frames are
     /// independent of frame rate and of any previous render requests.
-    func pose(at time: Double) throws -> Pose {
+    func pose(at time: Double, scripted: Bool = true) throws -> Pose {
         guard time.isFinite else { throw SceneDrawingError.invalid("puppet clock") }
         var local = bones.map(\.rest)
         var opacity = [Float](repeating: 1, count: bones.count)
@@ -89,11 +108,12 @@ final class ScenePuppet {
             guard amount > 0 else { continue }
             let frame = try layer.clip.frame(seconds: time * layer.rate.at(time).x)
             for i in local.indices {
-                let sample = layer.clip.sample(bone: i, frame: frame)
                 if !layer.clip.alpha.isEmpty {
                     let alpha = layer.clip.opacity(bone: i, frame: frame)
                     opacity[i] += (alpha - (layer.additive ? 1 : opacity[i])) * amount
                 }
+                guard layer.clip.tracks[i] != .excluded else { continue }
+                let sample = layer.clip.sample(bone: i, frame: frame)
                 if layer.additive {
                     local[i].add(sample, relativeTo: bones[i].rest, weight: amount)
                 } else {
@@ -105,7 +125,10 @@ final class ScenePuppet {
         world.reserveCapacity(bones.count)
         for (i, bone) in bones.enumerated() {
             let matrix = local[i].matrix
-            let global = bone.parent < 0 ? matrix : world[bone.parent] * matrix
+            var global = bone.parent < 0 ? matrix : world[bone.parent] * matrix
+            if scripted && scriptedBones {
+                boneEdits.apply(to: &global, bone: i, time: time)
+            }
             guard global.puppetIsBounded else { throw SceneDrawingError.invalid("puppet transform") }
             world.append(global)
         }
@@ -116,8 +139,16 @@ final class ScenePuppet {
         try vertices(in: pose(at: time))
     }
 
-    func vertices(in pose: Pose) throws -> [MeshVertex] {
-        guard !layers.isEmpty else { return mesh.vertices }
+    /// Rigged models have a single, validated triangle list. Keep the expanded
+    /// representation for sparse meshes where uploading unused vertices would
+    /// cost more, and avoid the reserved all-ones UInt16 index.
+    var indexedPose: (vertexCount: Int, indices: [UInt16])? {
+        guard !isStatic, vertices.count < indices.count, vertices.count <= Int(UInt16.max) else { return nil }
+        return (vertices.count, indices)
+    }
+
+    func vertices(in pose: Pose, indexed: Bool = false) throws -> [MeshVertex] {
+        guard !isStatic else { return mesh.vertices }
         guard pose.world.count == bones.count, pose.opacity.count == bones.count else {
             throw SceneDrawingError.invalid("puppet pose")
         }
@@ -128,8 +159,7 @@ final class ScenePuppet {
             return transform
         }
 
-        // Skin shared vertices once. Expand to triangles only for the fixed
-        // mesh pipeline. No bone indices reach a GPU buffer.
+        // Skin shared vertices once. No bone indices reach a GPU buffer.
         var projected: [MeshVertex] = []
         projected.reserveCapacity(vertices.count)
         for source in vertices {
@@ -155,6 +185,7 @@ final class ScenePuppet {
             result.normal.w = min(1, max(0, fade))
             projected.append(result)
         }
+        if indexed, indexedPose != nil { return projected }
         return indices.map { projected[Int($0)] }
     }
 }
@@ -169,6 +200,7 @@ struct PuppetBone {
     let parent: Int
     let rest: PuppetPose
     let inverseBind: simd_float4x4
+    var name = ""
 }
 
 extension simd_float4x4 {
@@ -181,10 +213,14 @@ extension simd_float4x4 {
     }
 }
 
-struct PuppetPose {
+struct PuppetPose: Equatable {
     var offset: SIMD3<Float>
     var rotation: simd_quatf
     var scale: SIMD3<Float>
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.offset == rhs.offset && lhs.rotation.vector == rhs.rotation.vector && lhs.scale == rhs.scale
+    }
 
     init(matrix: simd_float4x4) throws {
         func xyz(_ i: Int) -> SIMD3<Float> {
@@ -245,12 +281,15 @@ struct PuppetPose {
 
 struct PuppetClip {
     enum Mode: String { case single, loop, mirror }
+    enum BoneTrack { case excluded, held, moving }
     let mode: Mode
     let fps: Double
     let duration: Int
     /// Bone-major TRS samples include the endpoint at frame duration.
     let samples: [PuppetPose]
     let alpha: [Float]
+    var tracks: [BoneTrack]
+    var markers = [ScriptAnimationMarker]()
 
     func frame(seconds: Double) throws -> Double {
         let t = seconds * fps

@@ -2,44 +2,6 @@
 
 import CoreImage
 
-/// Keep a short history of pointer motion. The renderer uses one serial
-/// queue per composition. A seek drops all waves from the previous frame.
-final class WorkshopRipple {
-    private var events = [(time: Double, point: CGPoint)]()
-    private var lastTime = -Double.infinity
-    private var lastPoint: CGPoint?
-
-    func apply(_ input: CIImage, frame f: WorkshopFrame) -> CIImage {
-        let box = f.rect
-        if f.time < lastTime {
-            events.removeAll()
-            lastPoint = nil
-        }
-        lastTime = f.time
-        let duration = (2 / max(0.25, f.scalar("rippledecay", 1))).clamped(to: 0.25...4)
-        events.removeAll { f.time - $0.time > duration }
-        if let old = lastPoint, hypot(old.x - f.pointer.x, old.y - f.pointer.y) > 0.002 {
-            if events.count == 3 { events.removeFirst() }
-            events.append((f.time, f.pointer))
-        }
-        lastPoint = f.pointer
-        var image = input
-        let unit = min(box.width, box.height)
-        let width = (f.scalar("ripplescale", 0.25) * unit * 0.2).clamped(to: 1...128)
-        for event in events {
-            let seconds = f.time - event.time
-            let radius = width + unit * seconds * f.scalar("ripplespeed", 0.3).clamped(to: 0...2)
-            let strength = f.factor("ripplestrength", 0.25) * (1 - seconds / duration)
-            image = image.clampedToExtent().applyingFilter("CITorusLensDistortion", parameters: [
-                kCIInputCenterKey: CIVector(x: box.minX + event.point.x * box.width,
-                                           y: box.maxY - event.point.y * box.height),
-                kCIInputRadiusKey: min(radius, 4096), kCIInputWidthKey: width, "inputRefraction": 1 + strength
-            ]).cropped(to: box)
-        }
-        return image
-    }
-}
-
 extension WorkshopFilter {
     func warp(_ input: CIImage, frame f: WorkshopFrame, canvas: CIImage, map: CIImage?) throws -> CIImage {
         let b = f.rect, v = f.values
@@ -101,8 +63,10 @@ extension WorkshopFilter {
             let scale = (v["cursorscale"] ?? .white) * (v["cursorscalemultiplier"] ?? .white)
             let cap = v["cursorscalelimit"] ?? .white
             let dx = abs(cap.x).clamped(to: 0...4), dy = abs(cap.y).clamped(to: 0...4)
-            return shifted(((Double(f.pointer.x) - 0.5) * scale.x).clamped(to: -dx...dx) * 0.1,
-                           ((0.5 - Double(f.pointer.y)) * scale.y).clamped(to: -dy...dy) * 0.1)
+            // The signed cursor spans -1...1. A unit of iris travel moves
+            // one thousandth of the layer, in the image's own coordinates.
+            return shifted(((2 * Double(f.pointer.x) - 1) * scale.x).clamped(to: -dx...dx) * 0.001,
+                           ((2 * Double(f.pointer.y) - 1) * scale.y).clamped(to: -dy...dy) * 0.001)
         case .swing:
             let a = v["point0"] ?? .zero, z = v["point1"] ?? Vector(1,0,0,0)
             let pivot = a + (z - a) * f.factor("center", 0.5)
@@ -117,9 +81,6 @@ extension WorkshopFilter {
                 "inputColor0": CIColor.black, "inputColor1": CIColor.white
             ])?.outputImage else { throw SceneDrawingError.unsupported("swing gradient") }
             return f.mix(input.clampedToExtent().transformed(by: turn), over: input, mask: matte)
-        case .cursorripple:
-            guard let ripple else { throw SceneDrawingError.invalid("cursor ripple") }
-            return ripple.apply(input, frame: f)
         case .refraction:
             guard let map, canvas.extent.width > 0, canvas.extent.height > 0, !canvas.extent.isInfinite else {
                 throw SceneDrawingError.invalid("refraction input")
@@ -132,25 +93,6 @@ extension WorkshopFilter {
             let background = input.composited(over: f.fit(canvas)).clampedToExtent()
             return background.applyingFilter("CIDisplacementDistortion", parameters: [
                 "inputDisplacementImage": texture, kCIInputScaleKey: (f.scalar("strength", 0.05) * w).clamped(to: -256...256)
-            ])
-        case .cloudmotion:
-            guard let map else { throw SceneDrawingError.invalid("cloud motion") }
-            let angle = f.scalar("direction")
-            let shift = (f.time * f.scalar("speed", 0.02)).truncatingRemainder(dividingBy: 1)
-            let grain = f.scalar("granularity", 1).clamped(to: 0.05...8)
-            let width = w / f.scalar("granularityhorizontal", 1).clamped(to: 0.05...8)
-            let tile = map.applyingFilter("CIAffineTile", parameters: [
-                kCIInputTransformKey: CGAffineTransform(translationX: cos(angle) * shift * width,
-                                                        y: sin(angle) * shift * h / grain)
-                    .scaledBy(x: width / map.extent.width, y: h / (grain * map.extent.height))
-            ])
-            let x = cos(angle), y = sin(angle)
-            let displacement = tile.applyingFilter("CIColorMatrix", parameters: [
-                "inputRVector": CIVector(x: x, y: 0, z: 0, w: 0), "inputGVector": CIVector(x: y, y: 0, z: 0, w: 0),
-                "inputBiasVector": CIVector(x: 0.5 * (1 - x), y: 0.5 * (1 - y), z: 0, w: 0)
-            ])
-            return input.clampedToExtent().applyingFilter("CIDisplacementDistortion", parameters: [
-                "inputDisplacementImage": displacement, kCIInputScaleKey: (f.scalar("amount", 0.01) * h).clamped(to: -256...256)
             ])
         case .periodicshake:
             let duration = f.scalar("duration", 1).clamped(to: 0.001...1000)

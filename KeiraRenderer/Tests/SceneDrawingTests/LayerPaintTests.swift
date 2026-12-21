@@ -30,6 +30,31 @@ final class LayerPaintTests: XCTestCase {
         return try SceneResources(SceneArchive(manifestURL: manifest))
     }
 
+    func testPointScrollRepeatsEveryTexelAndAppliesSignedSpeedBeforeTiling() throws {
+        let archive = try resources()
+        let box = CGRect(x: 0, y: 0, width: 8, height: 2)
+        let stripe = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 1, height: 2))
+            .composited(over: CIImage(color: .black).cropped(to: box))
+        func scroll(_ velocity: Double, _ tiles: Int) throws -> LayerEffect {
+            let controls: Object = ["speedx": velocity, "speedy": 0, "repeat": "\(tiles) 1"]
+            return try XCTUnwrap(LayerEffect(["file": "effects/scroll/effect.json",
+                                             "passes": [["constantshadervalues": controls]]],
+                                            bindings: Bindings([:]), resources: archive))
+        }
+        for speed in [-0.25, 0.25] {
+            let effect = try scroll(speed, 14)
+            let expanded = try XCTUnwrap(effect.scrollExtent(box, time: 0.125))
+            XCTAssertEqual(expanded.size, CGSize(width: 112, height: 2))
+            let image = try effect.apply(to: stripe, time: 0.125, canvas: stripe, target: expanded, pointScroll: true)
+            var rgba = [UInt8](repeating: 0, count: 112 * 2 * 4)
+            context.render(image, toBitmap: &rgba, rowBytes: 112 * 4, bounds: expanded, format: .RGBA8, colorSpace: space)
+            for x in 0..<112 {
+                XCTAssertEqual(rgba[x * 4], x % 8 == (speed < 0 ? 1 : 7) ? 255 : 0)
+            }
+        }
+        XCTAssertNil(try scroll(1, 3000).scrollExtent(box, time: 0))
+    }
+
     private func check(_ name: String, alpha: Double? = nil, mode: Int? = nil, expected: [[Int]],
                        file: StaticString = #filePath, line: UInt = #line) throws {
         let resources = try resources()

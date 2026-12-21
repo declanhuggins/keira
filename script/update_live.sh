@@ -6,9 +6,9 @@ script_directory="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 repository_root="$(cd "$script_directory/.." && pwd -P)"
 dist_directory="$repository_root/dist"
 active_bundle="/Applications/Keira.app"
-previous_bundle="$dist_directory/KEIRA-previous.app"
-previous_archive="$dist_directory/KEIRA-previous.zip"
-failed_bundle="$dist_directory/KEIRA-failed.app"
+previous_bundle="$dist_directory/Keira-previous.app"
+previous_archive="$dist_directory/Keira-previous.zip"
+failed_bundle="$dist_directory/Keira-failed.app"
 provider_bundle="$HOME/Library/Application Support/Keira/KeiraWallpaperProvider.app"
 legacy_provider_bundle="/Applications/KEIRAWallpaperProvider.app"
 previous_provider_bundle="$dist_directory/KeiraWallpaperProvider-previous.app"
@@ -73,7 +73,7 @@ done
 
 live_host_processes() {
   local process_name
-  for process_name in Keira KEIRA KEIRASceneRenderer; do
+  for process_name in Keira KEIRA KeiraSceneRenderer KEIRASceneRenderer; do
     if /usr/bin/pgrep -x "$process_name" >/dev/null 2>&1; then
       printf '%s\n' "$process_name"
     fi
@@ -249,7 +249,10 @@ if [[ -e "$legacy_host" ]]; then
     fail "both Keira.app and KEIRA.app exist; leaving both intact"
   installed_host="$legacy_host"
 fi
-installed_manifest="$installed_host/Contents/Helpers/KEIRASceneRenderer.app/Contents/Resources/KEIRASceneRenderer.json"
+installed_manifest="$installed_host/Contents/Helpers/KeiraSceneRenderer.app/Contents/Resources/KeiraSceneRenderer.json"
+if [[ ! -f "$installed_manifest" ]]; then
+  installed_manifest="$installed_host/Contents/Helpers/KEIRASceneRenderer.app/Contents/Resources/KEIRASceneRenderer.json"
+fi
 if [[ "$RENDERER_MODE" == mit && -f "$installed_manifest" && "${KEIRA_RENDERER:-}" != mit ]] &&
    [[ "$(plutil -extract schemaVersion raw "$installed_manifest" 2>/dev/null || true)" == 1 ]]; then
   fail "Existing compatibility renderer detected. Set KEIRA_RENDERER=mit explicitly to switch this installation."
@@ -259,8 +262,10 @@ stage_directory="$(new_keira_stage "$dist_directory")" || fail "cannot reserve a
 staged_bundle="$stage_directory/Keira-staged.app"
 staged_provider_bundle="$stage_directory/KeiraWallpaperProvider-staged.app"
 printf '==> Building and validating Keira bundles in %s\n' "$stage_directory"
+# Only this installer owns the per-user lock. Xcode build daemons can
+# outlive the build and otherwise keep descriptor 9 open after we exit.
 KEIRA_PRIVATE_STAGE="${stage_directory##*/}" \
-KEIRA_OPTIMIZE_LIVE_RENDERER="$optimize_renderer" ./script/build_and_run.sh \
+KEIRA_OPTIMIZE_LIVE_RENDERER="$optimize_renderer" ./script/build_and_run.sh 9>&- \
   --build-only \
   --staged \
   --configuration "$configuration"
@@ -388,7 +393,9 @@ if [[ -n "$running_processes" ]]; then
 fi
 
 normalize_keira_directory "$HOME/Library/Caches"
+normalize_keira_directory "$HOME/Library/Caches" ShaderTranslations
 normalize_keira_directory "$HOME/Library/Logs"
+normalize_keira_directory "$HOME/Library/Screen Savers" .saver
 printf '%s\n' '==> Installing the staged Keira host without touching the provider container'
 verify_keira_stage "$staged_bundle" Keira || fail "the host changed before installation"
 /bin/rm -rf "$previous_bundle" "$failed_bundle"

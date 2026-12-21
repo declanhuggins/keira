@@ -9,7 +9,7 @@ struct WallpaperDetailView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                KEIRADetailHero(
+                KeiraDetailHero(
                     title: project.title,
                     metadata: detailMetadata
                 ) {
@@ -35,7 +35,7 @@ struct WallpaperDetailView: View {
                     }
                     .font(.subheadline)
                     .padding(16)
-                    .keiraContentSurface(tint: KEIRATheme.pathGold.opacity(0.08))
+                    .keiraContentSurface(tint: KeiraTheme.pathGold.opacity(0.08))
                 } else if project.kind == .web {
                     Label {
                         Text("Release builds show validated Web-project artwork and depth treatment without executing downloaded HTML or JavaScript. A contained runtime is available only to explicit Debug/internal builds.")
@@ -44,7 +44,7 @@ struct WallpaperDetailView: View {
                     }
                     .font(.subheadline)
                     .padding(16)
-                    .keiraContentSurface(tint: KEIRATheme.pathGold.opacity(0.08))
+                    .keiraContentSurface(tint: KeiraTheme.pathGold.opacity(0.08))
                 }
 
                 if !project.tags.isEmpty {
@@ -77,7 +77,7 @@ struct WallpaperDetailView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(KEIRATheme.pageInset)
+            .padding(KeiraTheme.pageInset)
             .padding(.bottom, 120)
         }
         .background(AuroraBackdrop(intensity: 0.35))
@@ -93,7 +93,7 @@ struct WallpaperDetailView: View {
                 ) {
                     model.toggleFavorite(project)
                 }
-                .tint(model.isFavorite(project) ? KEIRATheme.hearthCopper : nil)
+                .tint(model.isFavorite(project) ? KeiraTheme.hearthCopper : nil)
                 Button("Delete from This iPhone", systemImage: "trash", role: .destructive) {
                     confirmsDeletion = true
                 }
@@ -124,7 +124,7 @@ struct WallpaperDetailView: View {
     }
 
     private var actionBar: some View {
-        KEIRAGlassControlGroup(spacing: 12) {
+        KeiraGlassControlGroup(spacing: 12) {
             HStack(spacing: 12) {
                 Button {
                     model.presentedSheet = .export(project.id)

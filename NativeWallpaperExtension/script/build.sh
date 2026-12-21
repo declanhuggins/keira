@@ -2,9 +2,9 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-PROJECT="$ROOT_DIR/KEIRAWallpaperExtension.xcodeproj"
+PROJECT="$ROOT_DIR/KeiraWallpaperExtension.xcodeproj"
 PRODUCTS="$ROOT_DIR/dist"
-PRODUCT="$PRODUCTS/KEIRAWallpaperExtension.appex"
+PRODUCT="$PRODUCTS/KeiraWallpaperExtension.appex"
 CONFIGURATION="${1:-Release}"
 SIGNING_IDENTITY="${KEIRA_SIGNING_IDENTITY:-}"
 MIN_SYSTEM_VERSION="26.0"
@@ -37,7 +37,7 @@ rm -rf "$PRODUCTS"
 mkdir -p "$PRODUCTS"
 xcodebuild \
   -project "$PROJECT" \
-  -target KEIRAWallpaperExtension \
+  -target KeiraWallpaperExtension \
   -configuration "$CONFIGURATION" \
   CONFIGURATION_BUILD_DIR="$PRODUCTS" \
   CODE_SIGNING_ALLOWED=NO \
@@ -57,7 +57,7 @@ if [[ "$SIGNING_IDENTITY" != "-" && "$SIGNING_IDENTITY" != "Apple Development:"*
   CODESIGN_ARGUMENTS+=(--timestamp)
 fi
 
-EXTENSION_ENTITLEMENTS="$ROOT_DIR/KEIRAWallpaperExtension.entitlements"
+EXTENSION_ENTITLEMENTS="$ROOT_DIR/KeiraWallpaperExtension.entitlements"
 GENERATED_ENTITLEMENTS=""
 if [[ "$SIGNING_IDENTITY" == "Apple Development:"* ]]; then
   GENERATED_ENTITLEMENTS=$(/usr/bin/mktemp "${TMPDIR:-/tmp}/keira-extension-entitlements.XXXXXX")
@@ -88,9 +88,9 @@ trap cleanup EXIT
   | /usr/bin/grep -qx 'XPC!'
 /usr/bin/plutil -extract LSMinimumSystemVersion raw "$PRODUCT/Contents/Info.plist" \
   | /usr/bin/grep -qx "$MIN_SYSTEM_VERSION"
-/usr/bin/lipo -archs "$PRODUCT/Contents/MacOS/KEIRAWallpaperExtension" \
+/usr/bin/lipo -archs "$PRODUCT/Contents/MacOS/KeiraWallpaperExtension" \
   | /usr/bin/grep -q 'arm64'
-MINIMUM_VERSIONS="$(/usr/bin/vtool -show-build "$PRODUCT/Contents/MacOS/KEIRAWallpaperExtension" \
+MINIMUM_VERSIONS="$(/usr/bin/vtool -show-build "$PRODUCT/Contents/MacOS/KeiraWallpaperExtension" \
   | /usr/bin/awk '$1 == "minos" { print $2 }')"
 [[ -n "$MINIMUM_VERSIONS" ]]
 while IFS= read -r minimum_version; do

@@ -53,7 +53,7 @@ private struct PuppetFixture {
     }
 
     init(version: Int = 13, mode: String = "loop", rotate: Bool = false, channels: Int = 0,
-         path: String = "materials/triangle.json", attachments: [String] = []) {
+         path: String = "materials/triangle.json", attachments: [String] = [], quad: Bool = false) {
         let rig = version != 4
         text(String(format: "MDLV%04d", version))
         word(rig ? 0x01800009 : 9)
@@ -63,11 +63,12 @@ private struct PuppetFixture {
         word(channels)
         if version >= 17 { floats([0, 0, 0, 4, 4, 0]) }
         if version >= 16 { word(version >= 17 ? 0x0180000f : 0x01800009) }
-        word(3 * (version >= 17 ? 80 : rig ? 52 : 20))
+        let points = quad ? 4 : 3
+        word(points * (version >= 17 ? 80 : rig ? 52 : 20))
         vertexStart = data.count
-        for i in 0..<3 {
-            let x: Float = i == 1 ? 4 : 0
-            let y: Float = i == 2 ? 4 : 0
+        for i in 0..<points {
+            let x: Float = i.isMultiple(of: 2) ? 0 : 4
+            let y: Float = i >= 2 ? 4 : 0
             floats([x, y, 0])
             if version >= 17 { floats([0, 0, 1, 1, 0, 0, 1]) }
             if rig {
@@ -75,14 +76,15 @@ private struct PuppetFixture {
                 word(1)
                 word(0)
                 word(0)
-                let weight: Float = i == 2 ? 0.5 : Float(i)
+                let weight: Float = i == 2 ? 0.5 : Float(min(i, 1))
                 floats([1 - weight, weight, 0, 0])
             }
             floats([x / 4, 1 - y / 4])
         }
-        word(6)
+        word(quad ? 12 : 6)
         indexStart = data.count
         data.append(contentsOf: [0, 0, 1, 0, 2, 0])
+        if quad { data.append(contentsOf: [2, 0, 1, 0, 3, 0]) }
         guard rig else { return }
         if version >= 21 {
             data.append(contentsOf: [0, 1])
@@ -96,7 +98,7 @@ private struct PuppetFixture {
         word(0)
         word(2)
         for joint in 0..<2 {
-            text("")
+            text(joint == 0 ? "root" : "tip")
             word(1)
             parentOffset = data.count
             word(joint - 1)
@@ -190,6 +192,34 @@ final class ScenePuppetTests: XCTestCase {
         XCTAssertEqual(child.y, 4, accuracy: 0.0001)
         XCTAssertEqual(try model.vertices(at: -1)[1].point, SIMD3(4, 0, 0))
         XCTAssertThrowsError(try model.vertices(at: .infinity))
+    }
+
+    func testExcludedBonesAndRepeatedSetupKeysDoNotResetEarlierAnimation() throws {
+        var fixture = PuppetFixture()
+        let end = fixture.animationStart + 9
+        let original = end + 8
+        let second = fixture.data.count - 1
+        let copy = fixture.data[original..<second]
+        fixture.data.insert(contentsOf: copy, at: second)
+        fixture.change(end, to: fixture.data.count - 1)
+        fixture.change(end + 4, to: 2)
+        fixture.change(second, to: 72)
+        let root = second + fixture.firstSample - original
+        fixture.change(root - 8, to: 1) // excluded, despite a full set of poses
+        fixture.change(root, to: Int(Float(30).bitPattern))
+        let child = root + 80
+        fixture.change(child + 36 + 4, to: 0) // hold the first child pose
+        let layers: [Object] = [["animation": 71], ["animation": 72]]
+        let combined = try puppet(fixture, layers: layers)
+        XCTAssertEqual(try combined.vertices(at: 0.5)[1].point, SIMD3(5, 1, 0))
+
+        // A different held position must still override the moving joint.
+        for frame in 0...1 {
+            fixture.change(child + frame * 36 + 4, to: Int(Float(-2).bitPattern))
+        }
+        XCTAssertEqual(try puppet(fixture, layers: layers).vertices(at: 0.5)[1].point, SIMD3(5, -2, 0))
+        fixture.change(root, to: Int(Float.nan.bitPattern))
+        XCTAssertThrowsError(try puppet(fixture, layers: layers))
     }
 
     func testAttachmentUsesBoneWorldSpaceIncludingRestPositionAndRotation() throws {
@@ -294,6 +324,39 @@ final class ScenePuppetTests: XCTestCase {
         XCTAssertThrowsError(try sample(draw))
     }
 
+    func testIndexedPuppetMatchesExpandedAnimationAndRejectsWrongPoseSize() throws {
+        try requireMeshOutput()
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Requires Metal") }
+        let model = try puppet(PuppetFixture(version: 16, mode: "single", channels: 4, quad: true))
+        let indexed = try MeshPass(meshes: [model.mesh], puppets: [model])
+        let expanded = try MeshPass(meshes: [model.mesh])
+        let bounds = CGRect(x: 0, y: 0, width: 32, height: 32)
+        let context = CIContext(mtlDevice: device)
+        let red = CIImage(color: .red).cropped(to: bounds)
+        var draw = MeshDraw(index: 0, transform: simd_float4x4(diagonal: SIMD4(3, 3, 1, 1)),
+                            perspective: false, color: red, normals: nil, emissive: nil, lighting: false,
+                            roughness: 0, metalness: 0, emission: 0, reflection: 0, castsShadow: false)
+        func pixels(_ pass: MeshPass) throws -> [UInt8] {
+            let image = try pass.render([draw], size: bounds.size, lights: [], background: red,
+                                        ambient: .white, focalLength: 100)
+            var bytes = [UInt8](repeating: 0, count: 32 * 32 * 4)
+            context.render(image, toBitmap: &bytes, rowBytes: 32 * 4, bounds: bounds, format: .RGBA8, colorSpace: nil)
+            return bytes
+        }
+        for time in [0.5, 0.125, 0.875] {
+            let pose = try model.pose(at: time)
+            draw.posedVertices = try model.vertices(in: pose)
+            XCTAssertEqual(draw.posedVertices?.count, 6)
+            let reference = try pixels(expanded)
+            XCTAssertTrue(reference.contains(where: { $0 > 0 }))
+            draw.posedVertices = try model.vertices(in: pose, indexed: true)
+            XCTAssertEqual(draw.posedVertices?.count, 4)
+            XCTAssertEqual(try pixels(indexed), reference)
+        }
+        draw.posedVertices = model.mesh.vertices
+        XCTAssertThrowsError(try pixels(indexed))
+    }
+
     func testStaticMaterialRangesSkinSelectionAndSecondaryUVLighting() throws {
         try requireMeshOutput()
         guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Requires Metal") }
@@ -367,6 +430,70 @@ final class ScenePuppetTests: XCTestCase {
         XCTAssertThrowsError(try load())
     }
 
+    func testScriptedBoneDragAndDelayedImpulseMoveTheSkinnedImage() throws {
+        try requireMeshOutput()
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Requires Metal") }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory.appendingPathComponent("materials"),
+                                                withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        func write(_ object: Object, _ path: String) throws {
+            try JSONSerialization.data(withJSONObject: object).write(to: directory.appendingPathComponent(path))
+        }
+        let context = CIContext(mtlDevice: device)
+        let size = CGSize(width: 24, height: 24)
+        let image = CIImage(color: .red).cropped(to: CGRect(origin: .zero, size: size))
+        try context.writePNGRepresentation(of: image, to: directory.appendingPathComponent("triangle.png"),
+                                           format: .RGBA8, colorSpace: XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)))
+        try PuppetFixture(version: 23, quad: true).data.write(to: directory.appendingPathComponent("rig.mdl"))
+        let material = "materials/triangle.json"
+        try write(["passes": [["shader": "genericimage4", "textures": ["triangle.png"]]]], material)
+        try write(["puppet": "rig.mdl", "material": material], "model.json")
+        let script = """
+        var bone = -1;
+        var drag = false;
+        export function init() { bone = thisLayer.getBoneIndex('root'); }
+        export function cursorDown() { drag = true; }
+        export function cursorUp() {
+            drag = false;
+            var index = bone;
+            engine.setTimeout(function () {
+                thisLayer.applyBonePhysicsImpulse(index, new Vec3(160, 0, 0));
+            }, 100);
+        }
+        export function update(value) {
+            if (drag && thisLayer.getBoneCount() == 2) {
+                const m = thisLayer.getBoneTransform(bone);
+                thisLayer.setBoneTransform(bone, m.translation(input.cursorWorldPosition));
+            }
+            return value;
+        }
+        """
+        let layer: Object = ["id": 42, "image": "model.json", "origin": "8 8 0", "size": "24 24",
+                             "visible": ["script": script, "value": true]]
+        let general: Object = ["orthogonalprojection": ["width": 24, "height": 24], "clearcolor": "0 0 0"]
+        try write(["objects": [layer], "general": general], "scene.json")
+        let scene = try SceneComposition(archive: SceneArchive(manifestURL: directory.appendingPathComponent("scene.json")),
+                                         sceneScriptEnabled: true)
+        func red(_ time: Double, _ x: Int, down: Bool = false) throws -> UInt8 {
+            let frame = try scene.frame(at: time, size: size, pointer: CGPoint(x: 14.0 / 24, y: 16.0 / 24),
+                                        pointerDown: down)
+            var pixel = [UInt8](repeating: 0, count: 4)
+            context.render(frame, toBitmap: &pixel, rowBytes: 4, bounds: CGRect(x: x, y: 9, width: 1, height: 1),
+                           format: .RGBA8, colorSpace: nil)
+            return pixel[0]
+        }
+        XCTAssertEqual(try red(0, 9), 255)
+        XCTAssertEqual(try red(0.1, 15, down: true), 255)
+        XCTAssertEqual(try red(0.2, 9), 255)
+        XCTAssertEqual(try red(0.25, 15), 0)
+        XCTAssertEqual(try red(0.4, 15), 0) // Timer fires on this tick.
+        XCTAssertEqual(try red(0.5, 15), 255)
+        XCTAssertEqual(try red(0, 9), 255)
+        XCTAssertEqual(try red(0.4, 15), 0)
+        XCTAssertEqual(scene.disabledScriptCount, 0)
+    }
+
     func testPuppetImageDescriptorUsesLayerSpaceAndAuthoredAnimation() throws {
         try requireMeshOutput()
         guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Requires Metal") }
@@ -395,8 +522,14 @@ final class ScenePuppetTests: XCTestCase {
         try write(["objects": [child, layer], "general": general], "scene.json")
         let scene = try SceneComposition(archive: SceneArchive(manifestURL: directory.appendingPathComponent("scene.json")))
         XCTAssertFalse(scene.isStatic)
-        func red(_ time: Double, x: Int = 3, y: Int = 3) throws -> UInt8 {
-            let frame = try scene.frame(at: time, size: size, pointer: nil)
+        XCTAssertFalse(scene.requiresLinearColor)
+        var lit = layer
+        lit["lighting"] = true
+        try write(["objects": [child, lit], "general": general], "scene.json")
+        let illuminated = try SceneComposition(archive: SceneArchive(manifestURL: directory.appendingPathComponent("scene.json")))
+        XCTAssertTrue(illuminated.requiresLinearColor)
+        func red(_ time: Double, x: Int = 3, y: Int = 3, from variant: SceneComposition? = nil) throws -> UInt8 {
+            let frame = try (variant ?? scene).frame(at: time, size: size, pointer: nil)
             var pixel = [UInt8](repeating: 0, count: 4)
             context.render(frame, toBitmap: &pixel, rowBytes: 4, bounds: CGRect(x: x, y: y, width: 1, height: 1),
                            format: .RGBA8, colorSpace: nil)
@@ -408,6 +541,20 @@ final class ScenePuppetTests: XCTestCase {
         XCTAssertEqual(try red(0, x: 12, y: 6), 255)
         XCTAssertEqual(try red(1, x: 12, y: 6), 0)
         XCTAssertEqual(try red(1, x: 14, y: 8), 255)
+        // The rig can be a transparent control image. Hidden variants
+        // still suppress the entire attachment tree.
+        for visible in [true, false] {
+            var helper = layer
+            helper["alpha"] = 0
+            helper["visible"] = visible
+            // Keep the hidden variant drawable away from the sampled pixels.
+            let marker: Object = ["image": "triangle.png", "origin": "21 21 0", "size": "2 2"]
+            try write(["objects": [marker, child, helper], "general": general], "scene.json")
+            let variant = try SceneComposition(archive: SceneArchive(manifestURL: directory.appendingPathComponent("scene.json")))
+            XCTAssertEqual(try red(0, from: variant), 0)
+            XCTAssertEqual(try red(0, x: 12, y: 6, from: variant), visible ? 255 : 0)
+            XCTAssertEqual(try red(1, x: 14, y: 8, from: variant), visible ? 255 : 0)
+        }
         child["attachment"] = "absent"
         try write(["objects": [child, layer], "general": general], "scene.json")
         let broken = try SceneArchive(manifestURL: directory.appendingPathComponent("scene.json"))

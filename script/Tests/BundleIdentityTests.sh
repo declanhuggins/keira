@@ -27,9 +27,22 @@ assert_identifier() {
 }
 
 assert_identifier "$app_bundle/Contents/Info.plist" "$identity_root"
-for key in CFBundleDisplayName CFBundleName CFBundleExecutable; do
+adapter="$app_bundle/Contents/Frameworks/MediaRemoteAdapter.framework"
+assert_identifier "$adapter/Resources/Info.plist" "com.vandenbe.MediaRemoteAdapter"
+[[ -f "$adapter/MediaRemoteAdapter" && -f "$app_bundle/Contents/Resources/mediaremote-adapter.pl" ]] ||
+  fail "incomplete Now Playing installation"
+[[ -s "$app_bundle/Contents/Resources/Licenses/MediaRemoteAdapter-BSD-3-Clause.txt" ]] ||
+  fail "missing Now Playing license"
+codesign --verify --strict "$adapter" || fail "invalid Now Playing signature"
+for key in CFBundleDisplayName CFBundleName CFBundleExecutable CFBundleIconName CFBundleIconFile; do
   [[ "$(plutil -extract "$key" raw "$app_bundle/Contents/Info.plist")" == Keira ]] ||
     fail "Expected Keira for $key"
+done
+for notice in "$app_bundle/Contents/Resources/Licenses/Keira-MIT.txt" \
+    "$app_bundle/Contents/Helpers/KeiraSceneRenderer.app/Contents/Resources/Licenses/Keira-MIT.txt"; do
+  if [[ -f "$notice" ]]; then
+    cmp -s "$(dirname "$0")/../../LICENSE" "$notice" || fail "Keira MIT notice differs from source"
+  fi
 done
 # Native window controls use linked-SDK checks. Do not silently ship an app
 # marked as using the deployment-target SDK instead of the build toolchain SDK.
@@ -43,13 +56,13 @@ expected_sdk="$(xcrun --sdk macosx --show-sdk-version)"
 [[ "$(/usr/bin/plutil -extract LSUIElement raw "$app_bundle/Contents/Info.plist")" == "true" ]] ||
   fail "host app is not configured for a Dock-free menu-bar launch"
 assert_identifier \
-  "$app_bundle/Contents/Resources/KEIRA.saver/Contents/Info.plist" \
+  "$app_bundle/Contents/Resources/Keira.saver/Contents/Info.plist" \
   "$identity_root.screensaver"
 assert_identifier \
-  "$app_bundle/Contents/Helpers/KEIRASceneRenderer.app/Contents/Info.plist" \
+  "$app_bundle/Contents/Helpers/KeiraSceneRenderer.app/Contents/Info.plist" \
   "$identity_root.scene-renderer"
 assert_identifier \
-  "$app_bundle/Contents/Resources/KEIRA_KEIRA.bundle/Contents/Info.plist" \
+  "$app_bundle/Contents/Resources/Keira_Keira.bundle/Contents/Info.plist" \
   "$identity_root.resources"
 
 [[ ! -e "$app_bundle/Contents/Extensions/KeiraWallpaperExtension.appex" ]] ||

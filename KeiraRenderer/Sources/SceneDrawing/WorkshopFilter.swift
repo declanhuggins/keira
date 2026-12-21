@@ -2,12 +2,12 @@
 
 import CoreImage
 
-/// Explicit, fixed Core Image operations shared by stock and packaged effects.
+/// Explicit, fixed image operations shared by stock and packaged effects.
 /// Sampler roles are determined by the operation, never by an authored graph.
 struct WorkshopFilter {
     enum Kind: String, CaseIterable {
-        case transform, skew, irismovement, swing, cursorripple, refraction, cloudmotion, periodicshake
-        case crtscanline, contrastbasedsharpness, shifthue, hueshift, edgedetection, nitro, shimmer
+        case transform, skew, irismovement, swing, cursorripple, refraction, periodicshake
+        case crtscanline, contrastbasedsharpness, shifthue, hueshift, edgedetection, nitro
         case spectralglow, channeloffset, layeredblur, pyramidbloom, lightbloom
         case crtscreen, proceduralnoise, fadeout, distortionglitch, audioresponsiveoscilloscope, audioline
         case lensdistorsion, tonemapping, roundedmask, framebuilder, backgroundblend, cornersway
@@ -23,8 +23,10 @@ struct WorkshopFilter {
     let map: Texture?
     let referenceID: Int?
     let ripple: WorkshopRipple?
+    let lens: SurfaceRenderer?
     let noise: CIImage?
     let tintRamp: CIImage?
+    var usesProjectedNoise: Bool { kind == .proceduralnoise && flags["PERSPSWITCH"] == 1 }
     var independentOfCanvas: Bool {
         ![.refraction, .backgroundblend, .clippingmask].contains(kind) && referenceID == nil
     }
@@ -43,7 +45,7 @@ struct WorkshopFilter {
         }
     }
 
-    init(name: String, passes: [Object], bindings: Bindings, resources: SceneResources) throws {
+    init(name: String, passes: [Object], bindings: Bindings, resources: SceneResources, layerID: Int? = nil) throws {
         guard let kind = Kind(rawValue: name) else { throw SceneDrawingError.unsupported("image filter") }
         self.kind = kind
         let count = kind == .cursorripple ? 3 : kind == .refraction ? 2 : 1
@@ -66,7 +68,8 @@ struct WorkshopFilter {
                 let prefix = "ui_editor_properties_"
                 let lower = key.lowercased()
                 let suffix = lower.hasPrefix(prefix) ? String(lower.dropFirst(prefix.count)) : lower
-                let field = suffix.replacingOccurrences(of: "_", with: "").replacingOccurrences(of: " ", with: "")
+                var field = suffix.replacingOccurrences(of: "_", with: "").replacingOccurrences(of: " ", with: "")
+                if kind == .refraction && field == "ripplestrength" { field = "strength" }
                 guard !field.isEmpty, values.updateValue(value, forKey: field) == nil else {
                     throw SceneDrawingError.invalid("duplicate filter property")
                 }
@@ -77,6 +80,14 @@ struct WorkshopFilter {
             }
             for (slot, item) in slots.enumerated() {
                 if item is NSNull || item as? String == "" { continue }
+                // The first pass names the already-composited scene. The
+                // fixed refraction filter receives it through its canvas.
+                if kind == .refraction, i == 0, slot == 1, item as? String == "_rt_FullFrameBuffer" {
+                    continue
+                }
+                if kind == .cursorripple, i == 2, slot == 1, LayerEffect.isLocalSampler(item, layerID: layerID) {
+                    continue
+                }
                 if slot == 3, kind == .proceduralnoise, let path = (item as? String)?.lowercased() {
                     let prefix = "_rt_imagelayercomposite_"
                     let parts = path.dropFirst(prefix.count).split(separator: "_", omittingEmptySubsequences: false)
@@ -99,7 +110,7 @@ struct WorkshopFilter {
         let swapped = [.nitro, .contrastbasedsharpness, .dotmatrixmobilefix, .depthmap].contains(kind)
         mask = textures[swapped ? 2 : 1]
         map = textures[swapped ? 1 : 2]
-        if map != nil, ![.refraction, .nitro, .periodicshake, .cloudmotion, .contrastbasedsharpness,
+        if map != nil, ![.refraction, .nitro, .periodicshake, .contrastbasedsharpness,
                           .dotmatrixmobilefix, .depthmap, .lightbloom].contains(kind) {
             throw SceneDrawingError.unsupported("image filter map")
         }
@@ -108,16 +119,19 @@ struct WorkshopFilter {
         }
         self.flags = flags
         tintRamp = kind == .tintwave ? Self.hueRamp() : nil
-        ripple = kind == .cursorripple ? WorkshopRipple() : nil
+        ripple = kind == .cursorripple
+            ? try WorkshopRipple(renderer: resources.surfaceRenderer(), reflect: flags["REFLECTION"] != 0,
+                                 shading: (flags["SHADING"] ?? 0) != 0) : nil
         noise = ([.crtscanline, .crtscreen, .proceduralnoise, .distortionglitch].contains(kind)
-                 || (map == nil && [.nitro, .contrastbasedsharpness, .cloudmotion, .dotmatrixmobilefix].contains(kind)))
+                 || (map == nil && [.nitro, .contrastbasedsharpness, .dotmatrixmobilefix].contains(kind)))
             ? Self.noiseImage() : nil
         var tracks = [String: Track]()
         for key in values.keys.sorted() {
             let width: Int
             switch key {
             case "color", "outlinecolor", "outlinecolorbg", "colorstart", "colorend", "compositecolor", "tint",
-                 "colorhigh", "colorlow", "framecolor", "incolor", "outcolor", "fillcolor":
+                 "colorhigh", "colorlow", "framecolor", "incolor", "outcolor", "fillcolor",
+                 "shadingtinthigh", "shadingtintlow":
                 width = 3
             case "speed" where kind == .nitro: width = 4
             case "scale" where [.audioresponsiveoscilloscope, .audioline, .dotmatrixmobilefix].contains(kind): width = 1
@@ -133,10 +147,21 @@ struct WorkshopFilter {
             tracks[key] = try bindings.track(values, key, .zero, count: width)
         }
         self.tracks = tracks
+        if kind == .lensdistorsion, Set(tracks.keys) == MetalWorkshopLens.fields {
+            guard Set(flags.keys).isSubset(of: ["TYPE", "INVERT"]),
+                  flags.values.allSatisfy({ $0 == 0 || $0 == 1 }) else {
+                throw SceneDrawingError.unsupported("lens mode")
+            }
+            lens = try resources.surfaceRenderer()
+        } else {
+            lens = nil
+        }
+        if usesProjectedNoise { _ = try resources.surfaceRenderer() }
     }
 
-    func apply(to input: CIImage, time: Double, pointer: CGPoint, spectrum: [Float],
-               canvas: CIImage, previousLayers: [Int: CIImage] = [:]) throws -> CIImage {
+    func apply(to input: CIImage, time: Double, pointer: CGPoint, pointerActive: Bool = true,
+               pointerDown: Bool = false, spectrum: [Float],
+               canvas: CIImage, previousLayers: [Int: CIImage] = [:], renderer: SurfaceRenderer? = nil) throws -> CIImage {
         let box = input.extent
         guard (1...16_384).contains(box.width), (1...16_384).contains(box.height),
               box.width * box.height <= 16_777_216, box.minX.isFinite, box.minY.isFinite,
@@ -146,6 +171,16 @@ struct WorkshopFilter {
         let frame = WorkshopFrame(rect: box, values: tracks.mapValues { $0.at(time) },
                                   time: time.truncatingRemainder(dividingBy: 432_000),
                                   pointer: CGPoint(x: Double(pointer.x).clamped(to: 0...1), y: Double(pointer.y).clamped(to: 0...1)))
+        if let ripple {
+            return try ripple.apply(input, frame: frame, active: pointerActive, pressed: pointerDown, collision: mask)
+        }
+        if let lens {
+            return try lens.workshopLens(input, frame: frame, flags: flags, mask: mask)
+        }
+        if kind == .nitro, let renderer, renderer.texture(for: input) != nil, let noise, map == nil,
+           referenceID == nil, box.origin == .zero, box == box.integral {
+            return try renderer.nitro(input, noise: noise, mask: mask, frame: frame, writeAlpha: (flags["WRITEALPHA"] ?? 0) > 0)
+        }
         let result: CIImage
         if let referenceID, previousLayers[referenceID] == nil {
             throw SceneDrawingError.invalid("unavailable effect layer")
@@ -159,7 +194,13 @@ struct WorkshopFilter {
         case .backgroundblend, .clippingmask: result = try composite(input, frame: frame, canvas: canvas)
         case .roundedmask, .framebuilder: result = try shape(input, frame)
         case .audioresponsiveoscilloscope, .audioline: result = try trace(input, frame, spectrum: spectrum)
-        case .proceduralnoise: result = try turbulence(input, frame, reference: referenceID.flatMap { previousLayers[$0] })
+        case .proceduralnoise:
+            let reference = referenceID.flatMap { previousLayers[$0] }
+            if usesProjectedNoise, let renderer, box.origin == .zero, box == box.integral, let noise {
+                result = try renderer.projectedNoise(input, frame: frame, flags: flags, noise: noise, reference: reference)
+            } else {
+                result = try turbulence(input, frame, reference: reference)
+            }
         case .scaledpixels:
             let scale = 1 / frame.scalar("resolutionscale", 1).clamped(to: 1.0 / 128...1)
             result = input.clampedToExtent().applyingFilter("CIPixellate", parameters: [
@@ -168,13 +209,15 @@ struct WorkshopFilter {
         case .fadeout:
             let lifetime = frame.scalar("ageinseconds", 1).clamped(to: 0.001...432_000)
             result = input.tint(.white, alpha: max(0, 1 - time / lifetime))
-        case .transform, .skew, .irismovement, .swing, .cursorripple, .refraction, .cloudmotion, .periodicshake, .depthmap:
+        case .transform, .skew, .irismovement, .swing, .refraction, .periodicshake, .depthmap:
             result = try warp(input, frame: frame, canvas: canvas, map: map?.frame(at: time) ?? noise)
         case .layeredblur, .pyramidbloom, .lightbloom:
             result = bloom(input, frame: frame, sourceMask: map?.frame(at: time))
         default:
             result = try filter(input, frame: frame, map: map?.frame(at: time) ?? noise, spectrum: spectrum)
         }
+        // Preserve the exact backing texture when the filter is idle.
+        if result === input { return input }
         // A translated or scaled source can have a smaller extent. Keep the
         // entire original layer so the next effect sees stable coordinates.
         let cropped = result.cropped(to: box)
@@ -185,7 +228,7 @@ struct WorkshopFilter {
     }
 
     /// Deterministic, finite noise for scan lines, sharpening dither and flow.
-    private static func noiseImage() -> CIImage {
+    static func noiseImage() -> CIImage {
         var state: UInt32 = 0x8c031
         var pixels = Data(count: 128 * 128 * 4)
         for i in stride(from: 0, to: pixels.count, by: 4) {

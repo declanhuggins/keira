@@ -13,7 +13,7 @@ Keira separates four claims:
 1. **Acquisition** obtains the user's original Workshop project directory.
 2. **Container support** safely inspects known PKGV0001–PKGV0024 packages.
 3. **Rendering** is isolated in a separate process and
-   executed by the bundled `KEIRASceneRenderer.app` helper.
+   executed by the bundled `KeiraSceneRenderer.app` helper.
 4. **Compatibility** remains experimental and is not official Wallpaper Engine
    compatibility.
 
@@ -32,6 +32,9 @@ Procedural perspective effects keep the authored texture coordinates through
 the projective transform. The built-in tiling noise texture uses filtered mip
 levels for minification. Particle rotation ranges accept independent lower and
 upper bounds, with scalar endpoints interpreted as rotation around Z.
+An exported [Rotation random initializer](https://docs.wallpaperengine.io/en/scene/particles/component/initializer.html)
+with neither bound chooses a full turn around Z, including on animated
+sprite sheets. Explicit zero keeps the sprite facing forward.
 When a particle instance supplies both color and alpha directly, its color
 replaces the random spawn tint while preserving the random sequence. Inherited
 and color-only tints still modulate it. Repeated identical static Puppet tracks
@@ -47,9 +50,32 @@ the group is rendered at a different resolution from the viewport.
 The Swift provider builds its own graph and shares the existing host protocol.
 It validates each warm load before replacing the current surface. It advertises
 `host-spectrum-v1` only for an enabled listener. The host sends
-`set-spectrum-v1` messages carrying exactly 128 base64-encoded amplitude bytes,
-64 per channel. A pause, release or control-pipe close ends the capture lease.
+`set-spectrum-v1` messages carrying 128 base64-encoded amplitude bytes in
+`bins`, 64 per channel. On peaks above unity an optional `peaks` field
+adds 128 bytes encoded the same way. Each excess byte adds its value
+divided by 51 to a saturated bin, up to a total of 6. Legacy readers
+continue to see the clipped values. A pause, release or control-pipe
+close ends the capture lease.
 No raw audio, script source or arbitrary paths travel in spectrum messages.
+
+**Share media metadata with Scene wallpapers** is a separate opt-in, off by
+default. It also requires SceneScript. The app uses its existing media reader
+for subscribed desktop scenes. A player may publish private browser media.
+The bundled provider advertises `host-media-v1` for recognized handlers at
+readiness. Once per second the host can send a `set-media-v1` JSON line
+containing a `track` with playback state, title, artist, album title, album
+artist, duration and position in whole seconds. Each line fits 512 bytes including
+the newline. The host shortens long labels at UTF-8 scalar boundaries.
+When the local player supplies embedded JPEG or PNG artwork, the host can
+include five 24-bit RGB colors in the optional `colors` array. It only
+samples images up to 4 MiB, 8192 pixels per side and 32 megapixels total.
+It never requests remote artwork. Artwork bytes, source identifiers and
+player controls stay out of the message. A message without
+`track` clears the session. A stopped track clears labels while retaining
+enabled status. Pausing the scene, locking the screen, switching projects or
+revoking access stops delivery. Stale data expires after five seconds.
+Previews, warmup providers, mobile renditions and external helpers receive
+no media updates.
 
 Desktop rendering uses an AppKit display link. Offscreen sessions use an
 independent clock. Both suspend periodic work on a static graph. Frame times
@@ -155,7 +181,7 @@ changes. Other initializers can use different color math.
 The texture cache uses CommonCrypto streaming SHA-256 on macOS to preserve
 content identity across packages without running scalar hash rounds per byte.
 The bundled desktop helper reuses translated Metal source and reflection across
-processes. Its private cache in `~/Library/Caches/KEIRAShaderTranslations` has
+processes. Its private cache in `~/Library/Caches/KeiraShaderTranslations` has
 1,024 slots of at most 512 KiB each. A changed source, compiler build, target,
 format, or define set invalidates reuse. A bad digest or failed library compile
 falls back to normal translation. Live Metal pipelines remain process-local.
@@ -207,11 +233,31 @@ reconstruction. Standard bloom keeps a single separable blur. Disabling
 post-processing turns off scene bloom and HDR exposure. Authored layer
 effects still run as a complete chain, including the deferred final pass.
 
+Layer bloom screens the blurred highlights over the artwork and retains its
+original coverage. The pyramid variant adds four levels with approximate
+attenuation. The Clouds effect uses two pairs of repeat scales and two
+speeds in layer heights per second. Smoothness selects a fractional mip
+level on the cloud texture. A procedural fallback handles missing stock
+noise. Film Grain treats the alpha of its noise map as a data channel.
+An opacity mask still limits the effect independently.
+
+Direct corner shafts use a centered square in layer-height units. An
+emitter outside the image can still shine into it. The default linear
+shaft weights its emitted light by its coverage. The separate gradient
+mode retains its attenuation. The beam noise and falloff are approximate.
+
+Simple Audio Bars places low frequencies at the top of a stack of
+horizontal bars and at the left of a row of vertical bars. Stereo
+expansion is independent of frequency order. Above-unity peaks survive
+band interpolation and gain. The final bar length is clipped to the layer.
+
 Image alignment uses the layer bounds before effect padding, puppet
 deformation or reconstruction of an autosize canvas. In screen coordinates
 a top anchor places the center half a height below the origin. Flat images,
 skinned meshes and attachment mapping use the same local displacement.
 Text retains its own layout rules.
+One terminal line break ends the final text row. Additional breaks still
+produce blank rows. This affects bottom alignment and row limits on logs.
 
 Linked background, parallax, layer depth and bloom settings resolve before
 frame evaluation, including after live property edits. Image RGB tracks
@@ -320,8 +366,13 @@ unkeyed axes. An explicit `relative` flag enables offsets. Particles and
 lights attached to a puppet inherit the evaluated bone transform.
 
 The instance playback rate advances both particle pre-roll and elapsed scene
-time. Zero stops the clock before any initial burst. Small positive rates
-retain their authored scale. A direct instance rate link to the reserved
+time. Zero stops the clock before any initial burst. For a slow continuous
+emitter with a fixed clock and no burst, delay or duration, Keira estimates
+initial population using the full authored pre-roll when it covers the
+shortest particle lifetime and scaling it would eliminate all initial
+births. Playback after startup keeps the authored rate. An alpha oscillator
+with an omitted maximum rises to full opacity, even with a custom minimum.
+A direct instance rate link to the reserved
 property `rate` reads the desktop playback percentage (100 at normal speed).
 Keira applies its own playback speed to scene time. The emitter's separate
 rate defaults to 10 births per second. The first continuous birth occurs
@@ -368,7 +419,7 @@ An omitted event child probability defaults to one. Explicit zero disables it.
 
 Audio-reactive particle emitters vary the continuous spawn rate with the
 mean of their selected 64-band spectrum range and the authored response
-bounds. This approximates the Windows response with a shared mono spectrum.
+bounds. The emitter selects the left channel, right channel or stereo mean.
 The simulation keeps fractional births across frames and leaves already
 emitted particles on their normal lifetime clock.
 
@@ -433,10 +484,10 @@ changes, affected Scene providers are replaced using the existing staged
 renderer handoff.
 
 Each provider writes to its own regular file below
-`~/Library/Logs/KEIRA/SceneRuntime`. Multi-display providers never share or
+`~/Library/Logs/Keira/SceneRuntime`. Multi-display providers never share or
 truncate the same log. The Library's Reveal Scene Runtime Log action selects
 the most recently modified isolated log while retaining compatibility with the
-older `~/Library/Logs/KEIRA/scene-runtime.log` location.
+older `~/Library/Logs/Keira/scene-runtime.log` location.
 
 The desktop provider starts authored sound layers after the first presented
 frame. A serial queue prepares AVAudioPlayer instances from local asset bytes,
@@ -522,8 +573,11 @@ when it extends past the viewport. Half- and quarter-resolution composition
 buffers for a copied background follow its local canvas. Feedback buffers with a positive
 `fit` use an aspect-preserving grid with that long edge, capped at 8192.
 This keeps pointer forces and masks in the same simulation coordinates.
-The cursor ripple force pass normalizes travel to its 1/30 s integration
-interval at higher refresh rates. Other shaders see the original pointer history.
+Cursor Ripple integrates motion at 60 Hz with at most eight steps per frame.
+Speed, stroke width and refraction follow the layer's pixel aspect ratio.
+Painted obstacles block both injection and propagation. A gap longer than
+250 ms starts a new stroke so resuming playback cannot draw a wake across
+the surface. Other shaders see the original pointer history.
 
 The scene clock starts its first elapsed interval at command submission.
 Puppet tracks and script clocks follow elapsed scene time, including zero
@@ -534,15 +588,22 @@ That shared pose is applied once so packed rigs stay assembled. A raw puppet tex
 final skinned draw. Particle instance exposure follows the same standard
 and HDR post-processing selection as image exposure.
 
-Live and file-backed audio analysis use overlapping 2048-sample rectangular
-windows with DC removal. A square-root amplitude response retains low-level
-movement. The bounded gain follows the strongest band, holds in silence,
-and leaves fixed and synthetic diagnostic inputs unscaled. The default
-attack and release are 12 and 20 ms. Measured bands update on a 30 Hz
-scene clock independently of display refresh. The lower bands use individual bins
-at 48 kHz. Higher bands pool wider ranges. The 16- and 32-band outputs
-preserve the strongest input in each group. Gain and timing approximate
-controlled tone captures. The analyzer still mixes channels to mono.
+For opted-in scenes, the host analyzes the latest 2048 samples per channel
+at about 30 Hz, independently of display refresh. It removes DC and applies a
+rectangular FFT window. At 48 kHz the first 32 bands use individual bins.
+Higher bands retain peaks over progressively wider frequency ranges.
+The mapping accounts for the output device's sample rate.
+
+A square-root amplitude response preserves low-level movement. Both stereo
+channels share a bounded gain that follows the strongest band and holds in
+silence. A slower local envelope follows each group of four stereo bands.
+New peaks in a quiet frequency range can briefly exceed unity, as allowed by
+[AudioBuffers](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/AudioBuffers.html).
+The attack and release curves approximate the recorded tone response.
+SceneScript's 16- and 32-band buffers retain each channel's peak
+in each group before calculating the stereo mean. Fixed diagnostic spectra
+bypass host analysis. Web wallpapers keep their own spectrum analysis on
+the shared capture lease.
 
 Direct text links accept text input and string choices. A slider or checkbox
 linked to the text itself keeps the authored fallback. The same slider can
@@ -658,6 +719,130 @@ Known architectural limits:
   sandbox profile.
 
 See the [component guide](SCENE_RENDERER_COMPONENT.md) and [licensing](../LICENSING.md) for source boundaries.
+
+### Stock effects and particle instances
+
+The MIT provider resolves known editor labels and numeric bindings before
+selecting fixed rendering passes. Blend transforms use the original image
+dimensions for pixel offsets. A gradient blend can reference another layer
+through the validated scene graph. Blur and Cursor Ripple also accept a
+reference to their own input in the corresponding stock sampler slot.
+
+[Spin](https://docs.wallpaperengine.io/en/scene/effects/effect/spin.html)
+uses radians per second for speed and fractions of a turn for phase. The
+ellipse angle changes the orientation of the rotation area. Color Pulse
+starts at the low end of a cosine cycle and applies its thresholds before
+gain. A stock audio Pulse replaces the oscillator with a selected range
+of the 16 stereo bands. The host supplies a silent signal when audio is
+unavailable. Supported Simple Audio Bars retain their authored minimum
+height even without samples. Centered stereo bars draw each side separately.
+
+[Color Key](https://docs.wallpaperengine.io/en/scene/effects/effect/colorkey.html)
+compares straight RGB channels. Write alpha specifies the fraction of
+matched opacity that remains. Zero removes the selected color. New editor
+presets use zero. Existing projects keep their explicit values, so a
+previously created Keira preset with alpha one will now leave the color
+visible. Invert swaps the matched area and Flatten darkens semitransparent edges.
+
+Text layers share the authored row limit between explicit breaks and soft
+wraps. They only draw a requested ellipsis when truncating text. Instance
+texture overrides on solid image layers can supply idle media artwork.
+The [SceneScript guide](../KeiraRenderer/SCENESCRIPT.md) describes available
+metadata and click handlers. Preview button edges are queued between frames.
+The provider inverts the image placement for hit testing while preserving
+the raw screen position for scripts.
+
+[Shine](https://docs.wallpaperengine.io/en/scene/effects/effect/shine.html)
+supports up to 16 spokes and quality settings of 4, 8, 15 or 30 samples
+per spoke. The five-pass version keeps color and coverage in separate
+channels, gates coverage with noise, tints each cast before clipping and
+applies the selected blur kernel. Additive rays blend the clamped highlight
+through their coverage. Packed emission on lit generic images sets a
+minimum light level. Two-channel image normals reconstruct the facing axis.
+The loose single-pass version uses the source matte. God Rays supports
+30 or 50 samples along the casting direction. Noise animation and the
+brightness of overlapping rays still need comparison across more scenes.
+
+On lit image planes the layer and material opacity enter the five-pass
+Shine threshold together. Small inputs keep native texels within the
+shared detail budget. Text padding surrounds the raster with transparent
+pixels before filtering. An additive ray in this margin contributes only
+its emitted color and coverage. When an unmasked, fixed two-axis Precise
+Blur with at least one texel of spacing precedes Shine on text, the final
+placement samples that filtered result directly to preserve thin strokes.
+
+[Adjustable compositions](https://docs.wallpaperengine.io/en/scene/effects/introduction.html)
+can filter a local rectangle of the painted scene, including adjacent
+flat image children. Capture and placement use inverse transforms so
+the same rectangle controls clipping, scroll, masks and perspective.
+Groups across a depth or framebuffer boundary, nested groups and
+effects that need another live canvas still use the existing paths.
+Projected procedural clouds use a bounded noise field with up to ten
+octaves, optional cellular detail, perspective and depth fade. The field
+is an approximation and its patterns can differ from the original.
+
+For Full Composition layers, Water Ripple and Water Waves sample their
+masks in the original projection, even when Fill crops the sides or
+top and bottom. Parallax moves the painted scene under those masks.
+
+An image layer's paint opacity applies to the image itself. Children follow
+its transforms, visibility and enclosing group fades. A faded record shadow,
+for example, can position a disc without dimming the disc a second time.
+
+Lit image planes with effects use the physical texture page to locate the
+pivot when a block-compressed image has small alignment margins. The
+logical artwork stays cropped to the top left. Selecting a smaller mip
+keeps the same placement. Ordinary images, meshes and puppets keep their
+own pivots. For fractional placement near native size, the Metal compositor
+uses cubic interpolation on opaque effect detail and linear coverage at
+transparent boundaries.
+
+Chromatic Aberration supports expansion, directional, radial and barrel
+offsets and all three channel pairs. The effect preserves the source matte.
+Film Grain combines two moving noise fields, applies the exponent, then
+uses the selected blend mode (soft light by default). Fused and standalone
+passes use the same mask and blending calculation.
+
+[Local Contrast](https://docs.wallpaperengine.io/en/scene/effects/effect/localcontrast.html)
+uses a quarter-size image and two Gaussian passes. Its final pass adds
+per-channel or luminance detail through the authored mask. The older
+Water Waves perspective control varies displacement along the wave axis.
+A four-corner projection takes precedence. When a displaced pixel spans
+more than two source texels, the renderer filters four neighboring samples
+to reduce shimmer in fine lines. A single masked water wave instead uses
+one bilinear lookup on both sides of its mask. Foliage warps fade the
+extra filtering at the boundary with stationary artwork.
+
+An additive reflection limits highlights before applying its opacity mask.
+When a wave follows a reflection in a combined pass, it displaces the
+source and its mask together to preserve fine reflected lines. Layers
+with caustic lighting followed by motion share the optional texture
+budget so small foreground details can keep a finer working grid.
+
+[Cloud Motion](https://docs.wallpaperengine.io/en/scene/effects/effect/cloudmotion.html),
+caustics and parallel light shafts preserve the data channels of packed noise
+fields. Water Flow supports older phase layouts. The Water Overlay wave
+timing, Glitter pattern and Shimmer profiles are approximations. Depth Shimmer
+requires a depth texture. The fixed fluid solver accepts one point or one
+line emitter with bounded settings. General framebuffer graphs remain
+unsupported. The [effect catalog](https://docs.wallpaperengine.io/en/scene/effects/overview.html)
+describes the controls available to authors. A successful preview checks
+loading and drawing only.
+
+Particle instances resolve local and world-space control point overrides
+for emission and supported operators. Pointer locks take precedence over
+instance positions. For pointer attraction and repulsion, root emitters
+retain up to 256 local observations. Ordinary sprites carry each live
+particle's position and velocity forward between frames so an old cursor
+sample leaving the history cannot rewrite its flight. Ropes, velocity remaps,
+control-point emitters and sequence initializers still evaluate motion from
+birth. A seek, input gap or viewport change resets the history. Shared child
+instances still use the latest pointer. Sprite trails include the instantaneous
+velocity of turbulence when choosing length and orientation.
+A one-axis sphere emitter preserves the sampled distance
+on either side of its origin. Compare repeated runs for fog and lighting
+effects that sample random initializers. Frame comparisons also depend on
+the reference resolution, timing, input path and recording format.
 
 ## Remaining production work
 

@@ -30,7 +30,9 @@ const privacy = `
 <p>Discover sends queries and Workshop IDs to Steam. Update checks for downloaded wallpapers also send item IDs to Steam. Optional Steam Web API keys are stored in Keychain. You can remove a key in Steam Workshop settings.</p>
 <p>Apple wallpaper downloads contact Apple. To use only local copies, choose <strong>Offline</strong> for macOS wallpapers in <strong>Settings → Cache &amp; Network</strong>.</p>
 <h2>Playback</h2>
-<p>Audio-responsive visuals process sound levels locally without saving a recording. If you enable music metadata sharing, Web wallpapers can read track information. Review these options in <strong>Settings → Playback</strong>.</p>
+<p>Audio-responsive visuals process sound levels locally without saving a recording. If you enable media sharing in <strong>Settings → Playback</strong>, supported wallpapers can read track details. Browsers can report titles even from private windows when you include them.</p>
+<p>Web services are off by default. Under <strong>Wallpaper Access</strong>, you can allow lyrics searches to send the title and artist to LRCLIB. Including browsers and other players requires separate permission. Weather shares the coordinates you enter with the wallpaper and Open-Meteo.</p>
+<p>Separate permissions allow artwork from the player or Spotify, fonts from jsDelivr and images from Unsplash. Each online service sees your IP address when Keira connects.</p>
 <h2>Paired devices</h2>
 <p>Keira uses the camera only when you choose QR pairing. Your iPhone or iPad stores a pairing token in Keychain and connects directly to your Mac. A paired device can access the shared library. Choose <strong>Forget Host</strong> on mobile to remove its saved connection. Rotate the pairing token on your Mac to disconnect all devices.</p>
 <h2>Photos and motion</h2>

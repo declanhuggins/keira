@@ -14,7 +14,7 @@ without changing the desktop or publishing to the wallpaper extension.
 ```sh
 KEIRA_RENDERER=mit ./script/build_scene_renderer.sh test --configuration Debug
 python3 script/export_scene_render.py --candidate --project "$PROJECT" \
-  --runtime .build/keira-renderer/Debug/output/KEIRASceneRenderer.app \
+  --runtime .build/keira-renderer/Debug/output/KeiraSceneRenderer.app \
   --width 1920 --height 1080 --output "$OUTPUT"
 ```
 
@@ -22,6 +22,44 @@ For projects that need local shared assets, supply `--assets "$ASSETS"`.
 Match the size and timeline of the reference captures. Record rejected
 scenes as unsupported. Native-session diagnostics require the external
 compatibility provider and are unavailable in candidate mode.
+
+## Compare stock scenes with Windows
+
+Use a local copy of Wallpaper Engine's `projects/defaultprojects` directory
+as `$SCENES` and its shared assets as `$ASSETS`. Set `$RUN` to a private
+directory outside the website. The Windows SSH host needs Wallpaper Engine
+running in its signed-in console session. The Mac needs Metal, Xcode and
+Python with Pillow and NumPy.
+
+```sh
+KEIRA_RENDERER=mit ./script/build_scene_renderer.sh build --configuration Release
+python3 script/capture_comparison_windows.py --host desktop --stock --output "$RUN/windows"
+python3 script/score_stock_scenes.py --windows "$RUN/windows" --scenes "$SCENES" \
+  --assets "$ASSETS" --output "$RUN/scores"
+```
+
+Both commands default to all 14 stock scenes. Append the same space-separated
+folder names to each command to select a subset. Stock capture opens temporary
+1280 × 720 windows for three seconds at a target 30 fps. It leaves the user's
+Windows properties intact. Add `--resume` to the capture command to retry an
+interrupted run. For before and after comparisons reuse the Windows directory
+and pass a separate `--build-root` and fresh `--output` to the scorer for each
+Release build.
+
+The scorer checks SHA-256 for the project and scene JSON. Check the rest of
+the asset versions separately. Keira runs the package defaults offscreen with
+scripts and audio disabled. It renders every preceding frame, then pairs each
+Windows sample with the closest 30 fps frame using the recorded delay since
+window detection plus the sample timestamp. No image-based offset is fitted.
+The clocks and random seeds remain independent.
+
+Each scene's `result.json` includes the mean absolute error per RGB channel
+on a 0–255 scale and the fraction of pixels within 10 levels on all three
+channels. Each row records the capture file, elapsed seconds, Keira frame
+index, both metrics, then the Windows and Keira changes from the previous
+sample. Average the scene means equally to avoid overweighting windows with
+more captured frames. JPEG compression, startup fades, scripts, settings and
+animation phase can affect both metrics. Inspect the frames as well.
 
 ## Build a private comparison gallery
 

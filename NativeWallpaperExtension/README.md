@@ -28,7 +28,7 @@ installation from `/Applications`. The updater verifies the old bundle and waits
 for the extension to exit before moving it. After migration, the same flag
 requests a restart only when the staged extension has changed.
 The app-side publisher is
-`Sources/KEIRA/Services/NativeWallpaperExtensionPublisher.swift`.
+`Sources/Keira/Services/NativeWallpaperExtensionPublisher.swift`.
 
 The running extension atomically publishes schema-v2 `native-host-liveness.json` in its
 container Documents directory. The schema includes the extension PID, an

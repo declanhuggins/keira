@@ -16,7 +16,7 @@ remain useful while Scene compatibility evolves independently.
    While Wallpaper Studio is open, the paired Mac can separately render an
    uncropped desktop-sized frame so iOS can choose a portrait crop before final
    export instead of being confined to that installed portrait rendition.
-5. **Renderers** are isolated by type. AVFoundation handles video, WKWebView handles local web projects, AppKit handles images, and the bundled `KEIRASceneRenderer.app` helper handles experimental Scene playback outside the Swift UI process.
+5. **Renderers** are isolated by type. AVFoundation handles video, WKWebView handles local web projects, AppKit handles images, and the bundled `KeiraSceneRenderer.app` helper handles experimental Scene playback outside the Swift UI process.
 6. **Mobile app** owns standalone discovery, a composite iOS-local library,
    bounded still installation and optional selective desktop transfer,
    image/video/local-Web playback, Scene artwork, Vision depth interaction,
@@ -88,7 +88,7 @@ explicit-repair case. Existing public screen-saver installations are
 similarly refreshed only when shipped bytes change. Integration status reads the current/root Idle choice from the macOS
 Wallpaper Store on current systems, with the legacy screen-saver preference
 retained only as a fallback. A native Keira Desktop paired with the public
-`KEIRA.saver` Idle provider is a healthy mixed configuration, not a lost
+`Keira.saver` Idle provider is a healthy mixed configuration, not a lost
 registration. The persisted current/root Keira Desktop choice is also durable
 proof that the one-time wallpaper-provider selection was completed: a missing
 live extension receipt during boot, login, or a WallpaperAgent restart is a
@@ -136,13 +136,31 @@ schedule on first-load failure. Seasonal IDs and historical yearly covers are
 desktop definitions outside the public feed. Future yearly cards use date
 ranges and a qualifying Steam result for the cover.
 
-Guest and Steam modes share a public listing client. It requests only
-Steam Community's Wallpaper Engine browse page over HTTPS, without a Web API
-key, browser cookies or redirects. It parses the bounded JSON snapshot in
+The Sets page and Discover shelf interleave desktop and Explore picks with
+the first page of community sets. The current season leads during its date
+window. The remaining picks rotate daily, with annual queries in descending
+order and community sets in Steam rank order. The mixed shelf and its cursor
+are reused for two minutes. Explicit rankings skip the mix.
+
+Guest and Steam modes share a public listing client. It requests Steam
+Community's Wallpaper Engine browse page over HTTPS without a Web API key,
+browser cookies or redirects. It parses the bounded JSON snapshot in
 the page without executing scripts, checks the app, page, file types and tags,
 and applies the same rating checks as keyed results. Search terms and filters
 go directly to Steam. Public pages use numeric pagination. Both listing routes
 reuse up to eight recent first pages for two minutes, cleared on mode changes.
+Public annual queries check that Steam applied the requested date range and
+that each result was published during the requested year.
+
+For a known developer set with no rating, a local shortcut can show the
+built-in title and a separately verified Everyone-rated wallpaper cover.
+The parent artwork and description stay hidden in restricted mode. For the
+five seasonal sets and Tim's Audio Visualizers, Steam can omit the parent
+from its API while still listing members on the public collection page.
+On opening one of these six sets, Keira can read up to 1 MiB from its fixed
+Steam Community page without credentials or redirects. It checks the author,
+app and collection and extracts only ordered member IDs. Steam resolves each
+member separately and ordinary visibility and rating checks still apply.
 
 If the public listing format is unavailable, Discover combines built-in
 developer sets and calendar cover IDs with optional Explore recommendations.
@@ -174,7 +192,7 @@ chosen connection. Existing Keychain users default to API Key mode.
 With explicit confirmation, Keira downloads SteamRE's architecture-specific
 DepotDownloader 3.4.0 release directly from GitHub. It pins SHA-256 for the
 archive and executable, checks the executable on every launch and retains the
-license in Application Support/KEIRA/Tools. The helper is separate from the app.
+license in Application Support/Keira/Tools. The helper is separate from the app.
 Setup requests a Steam Guard scan and checks the account's app 431960
 manifest access twice, first with the scan and then with the helper's saved
 session. Only setup can request a QR code. For transfers Keira passes the
@@ -344,7 +362,21 @@ provider for that display.
 
 ## Cache and network policy
 
-Arbitrary wallpaper networking remains blocked. The user-facing network mode
+Arbitrary wallpaper networking remains blocked. Desktop Web renderers can use
+[per-project native services](WEB_WALLPAPER_NETWORK.md). A main-frame bridge
+requests operations by name. Keira builds the requests using native media
+state, user-entered coordinates or bounded asset identifiers from verified
+project source. WebKit's direct network restrictions stay in force.
+
+The [native media selector](WEB_WALLPAPER_NETWORK.md#system-now-playing)
+prefers active Now Playing sessions. The signed, pinned MediaRemoteAdapter
+framework and upstream script run out of process. Only read operations are
+used. A shared stream is scoped to active Web media listeners and system
+sharing. Per-player snapshots and scripting handle missing or paused
+sessions. Core Audio can identify other active apps by name. External lyric
+searches for additional players require a distinct per-wallpaper permission.
+
+The user-facing Apple media network mode
 controls only signed-catalog Apple media on Keira's exact HTTPS allowlist:
 offline, desktop streaming only, or streaming plus validated on-demand downloads
 for Lock Screen and Screen Saver integration. Keira reports its owned cache by
@@ -355,13 +387,13 @@ are preserved.
 
 ## Distribution
 
-The SwiftPM packaging script creates an ad-hoc-signed bundle for local
-development. For Release it enables hardened runtime, accepts an explicit
+The SwiftPM packaging script uses an Apple Development identity when
+available and falls back to ad-hoc signing for local development. For Release it enables hardened runtime, accepts an explicit
 Developer ID Application identity through `KEIRA_SIGNING_IDENTITY`, signs the
 nested Scene renderer, screen saver, and extension before sealing the app, and performs strict deep
 verification. Release continuity requires every public build to use the same
-Developer ID team and canonical Keira identifiers. Notarization, DMG/PKG generation, update delivery, and a published
-privacy policy are not implemented and must not be inferred from local signing.
+Developer ID team and canonical Keira identifiers. The [distribution workflow](MAC_RELEASES.md) prepares a notarized ZIP and
+optionally signs a Sparkle feed. A local development build skips notarization.
 Direct Steamworks integration would also require publisher authorization and a
 non-App-Store distribution path; the current acquisition paths intentionally
 avoid linking Steamworks. See [Keira identity](IDENTITY.md).

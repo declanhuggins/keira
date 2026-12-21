@@ -245,7 +245,7 @@ Home Screen, and effect eligibility.
 Ordinary still projects default to the dependable JPEG path. Depth HEIC remains
 an explicit experimental choice because a wallpaper without a usable foreground
 subject cannot produce that format. The shared export coordinator renders the
-same phone-sized crop for the UI and for `Get KEIRA Wallpaper`; Shortcuts never
+same phone-sized crop for the UI and for `Get Keira Wallpaper`; Shortcuts never
 receives the uncropped Workshop preview or source file.
 
 The public App Intent returns an `IntentFile` containing that rendered JPEG. A

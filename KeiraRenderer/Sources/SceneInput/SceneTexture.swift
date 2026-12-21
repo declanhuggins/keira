@@ -36,8 +36,12 @@ enum SceneTexture {
         return pages * width * height * (format == 9 ? 1 : (format == 8 ? 2 : 4))
     }
 
-    static func decode(_ bytes: Data, budget: Int, preferredDivisor: Int = 1) throws -> SceneVisual {
-        if isRaster(bytes) { return try .texture(raster(bytes, budget: budget)) }
+    static func decode(_ bytes: Data, budget: Int, preferredDivisor: Int = 1,
+                       maximumDimension: Int = 16_384) throws -> SceneVisual {
+        if isRaster(bytes) {
+            let frames = try raster(bytes, budget: budget)
+            return try .texture(limited(frames, to: maximumDimension))
+        }
         if LocalMovie.hasSignature(bytes) { return try .video(LocalMovie.validated(bytes)) }
         // Container field layout described by the independent MIT format notes
         // https://github.com/shlTou/we-tex-extract/blob/main/docs/FORMAT.md
@@ -136,7 +140,12 @@ enum SceneTexture {
         // Small masks, lookup tables and icons retain native precision.
         let preferred = originals[0].width * originals[0].height >= 1_048_576 ? preferredDivisor : 1
         let count = levels.map(\.count).min() ?? 1
-        let first = min(count - 1, preferred == 4 ? 2 : (preferred == 2 ? 1 : 0))
+        // Prefer an authored mip for static art. The original TEX geometry
+        // still positions the layer. Packed LUTs must preserve their grid.
+        let mip = frames.isEmpty && depth == nil ? levels[0].firstIndex {
+            max($0.width, $0.height) <= maximumDimension
+        } : nil
+        let first = min(count - 1, max(mip ?? 0, preferred == 4 ? 2 : (preferred == 2 ? 1 : 0)))
         let fittingLevel = (first..<count).first(where: { index in
             levels.reduce(0) { $0 + $1[index].width * $1[index].height * channels } <= available
         })
@@ -147,8 +156,9 @@ enum SceneTexture {
            depth == nil, width == pages[0].width, height == pages[0].height {
             let data = try pages[0].unpack()
             let small = try thumbnail(data, width: width, height: height, divisor: preferred, budget: available)
-            return .texture(SceneTextureFrames(images: [small], frames: [],
-                                               logicalSize: CGSize(width: width, height: height)))
+            let result = SceneTextureFrames(images: [small], frames: [], texFormat: format,
+                                            logicalSize: CGSize(width: width, height: height))
+            return try .texture(limited(result, to: maximumDimension))
         }
         let streamable = format == 0 && pages.allSatisfy { $0.decodedSize == $0.width * $0.height * 4 }
         let sampledAtlas = preferred > 1 && count == 1 && !frames.isEmpty &&
@@ -206,7 +216,8 @@ enum SceneTexture {
             }
             let image: CGImage
             if format == 0, !exactRGBA, isRaster(payload) {
-                let decoded = try raster(payload, budget: frames.isEmpty ? budget : base.width * base.height * 4)
+                let decoded = try raster(payload, budget: frames.isEmpty ? budget : base.width * base.height * 4,
+                                         embedded: true)
                 guard let first = decoded.images.first else { throw SceneInputError.malformed("empty raster") }
                 if !decoded.frames.isEmpty {
                     guard frames.isEmpty, pages.count == 1, first.width == width, first.height == height else {
@@ -242,10 +253,14 @@ enum SceneTexture {
         // A single, unpadded TEX with neither edge flag wraps across its
         // border. Never wrap an atlas frame into adjacent sprites.
         let wraps = frames.isEmpty && flags & (2 | 8) == 0 && width == storageWidth && height == storageHeight
-        let padded = frames.isEmpty && level == 0 && (width != originals[0].width || height != originals[0].height)
-        return .texture(SceneTextureFrames(images: images, frames: frames, repeatsAtEdges: wraps,
-                                            logicalSize: frames.first?.displaySize ?? CGSize(width: width, height: height),
-                                            pageSize: padded ? originals[0].size : nil))
+        // An authored mip changes the decoded pixels, not the page pivot.
+        // The header envelope may be larger than the physical first mip.
+        let padded = frames.isEmpty && (width != originals[0].width || height != originals[0].height)
+        let result = SceneTextureFrames(images: images, frames: frames, texFormat: format,
+                                        repeatsAtEdges: wraps, nearestSampling: flags & 1 != 0,
+                                        logicalSize: frames.first?.displaySize ?? CGSize(width: width, height: height),
+                                        pageSize: padded ? originals[0].size : nil)
+        return try .texture(depth == nil ? limited(result, to: maximumDimension) : result)
     }
 
     private struct Mip {
@@ -374,10 +389,10 @@ enum SceneTexture {
               image.bytesPerRow <= SceneArchive.resourceLimit / image.height else {
             throw SceneInputError.malformed("texture thumbnail")
         }
-        return try detached(image)
+        return try detached(image, embedded: true)
     }
 
-    private static func raster(_ bytes: Data, budget: Int) throws -> SceneTextureFrames {
+    private static func raster(_ bytes: Data, budget: Int, embedded: Bool = false) throws -> SceneTextureFrames {
         let options = [kCGImageSourceShouldCache: false] as CFDictionary
         guard let source = CGImageSourceCreateWithData(bytes as CFData, options) else {
             throw SceneInputError.malformed("raster image")
@@ -406,7 +421,7 @@ enum SceneTexture {
                   image.bytesPerRow <= SceneArchive.resourceLimit / height else {
                 throw SceneInputError.malformed("raster pixels")
             }
-            images.append(try detached(image))
+            images.append(try detached(image, embedded: embedded))
             if count > 1 {
                 let rect = CGRect(x: 0, y: 0, width: width, height: height)
                 guard frames.first == nil || frames.first?.rect == rect else {
@@ -417,6 +432,34 @@ enum SceneTexture {
             }
         }
         return SceneTextureFrames(images: images, frames: frames)
+    }
+
+    /// Reduce single-level artwork once at load time. Keep atlas coordinates
+    /// and animation timing in authored space. If a subpixel tile would vanish,
+    /// keep that atlas intact rather than dropping a frame or the whole scene.
+    private static func limited(_ source: SceneTextureFrames, to limit: Int) throws -> SceneTextureFrames {
+        guard let first = source.images.first,
+              source.images.contains(where: { max($0.width, $0.height) > limit }) else { return source }
+        let sizes = source.images.map { image in
+            let ratio = min(1, CGFloat(limit) / CGFloat(max(image.width, image.height)))
+            return CGSize(width: max(1, (CGFloat(image.width) * ratio).rounded()),
+                          height: max(1, (CGFloat(image.height) * ratio).rounded()))
+        }
+        var frames: [SceneTextureFrames.Frame] = []
+        for frame in source.frames {
+            let image = source.images[frame.imageIndex]
+            let original = CGSize(width: image.width, height: image.height)
+            guard let scaled = try? frame.rescaled(from: original, to: sizes[frame.imageIndex]) else { return source }
+            frames.append(scaled)
+        }
+        let images = try zip(source.images, sizes).map { image, size in
+            guard size != CGSize(width: image.width, height: image.height) else { return image }
+            return try detached(image, embedded: source.texFormat != nil, size: size, nearest: source.nearestSampling)
+        }
+        return SceneTextureFrames(images: images, frames: frames, texFormat: source.texFormat,
+                                  repeatsAtEdges: source.repeatsAtEdges, nearestSampling: source.nearestSampling,
+                                  logicalSize: source.logicalSize ?? CGSize(width: first.width, height: first.height),
+                                  pageSize: source.pageSize)
     }
 
     private static func frameDuration(_ properties: [CFString: Any]) throws -> Double {
@@ -437,15 +480,30 @@ enum SceneTexture {
 
     /// ImageIO can retain a whole encoded file, and a crop can keep the entire
     /// parent bitmap alive. Give the renderer only the pixels it budgets for.
-    private static func detached(_ image: CGImage) throws -> CGImage {
+    private static func detached(_ image: CGImage, embedded: Bool = false,
+                                 size: CGSize? = nil, nearest: Bool = false) throws -> CGImage {
+        let width = size.map { Int($0.width) } ?? image.width
+        let height = size.map { Int($0.height) } ?? image.height
+        // An RGB bitmap inside a TEX carries shader inputs, even when the
+        // embedded JPEG/PNG has an ICC profile. Preserve the channel numbers
+        // through the copy. Standalone artwork still uses ImageIO color matching.
+        let space = CGColorSpaceCreateDeviceRGB()
+        let bitmap: CGImage
+        if embedded, image.colorSpace?.model == .rgb {
+            guard let untagged = image.copy(colorSpace: space) else { throw SceneInputError.malformed("texture RGB") }
+            bitmap = untagged
+        } else {
+            bitmap = image
+        }
         guard let context = CGContext(
-            data: nil, width: image.width, height: image.height,
-            bitsPerComponent: 8, bytesPerRow: image.width * 4,
-            space: CGColorSpaceCreateDeviceRGB(),
+            data: nil, width: width, height: height,
+            bitsPerComponent: 8, bytesPerRow: width * 4,
+            space: space,
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else { throw SceneInputError.malformed("raster bitmap") }
         context.setBlendMode(.copy)
-        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        if size != nil { context.interpolationQuality = nearest ? .none : .high }
+        context.draw(bitmap, in: CGRect(x: 0, y: 0, width: width, height: height))
         guard let result = context.makeImage() else { throw SceneInputError.malformed("raster bitmap") }
         return result
     }

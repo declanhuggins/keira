@@ -17,8 +17,8 @@ isolated portable areas such as `Companion/` or documentation.
 
 ## Repository map
 
-- `Sources/KEIRA/`: MIT-licensed Swift application and bundled resources.
-- `Tests/KEIRATests/`: SwiftPM unit and integration tests.
+- `Sources/Keira/`: MIT-licensed Swift application and bundled resources.
+- `Tests/KeiraTests/`: SwiftPM unit and integration tests.
 - `KeiraRenderer/`: separately executable MIT Swift, Core Image and Metal renderer.
 - `Companion/`: dependency-free Node.js 20+ Windows/macOS desktop bridge and tests.
 - `iOS/`: native iOS 26+ companion application, portable core package, and tests.
@@ -66,7 +66,7 @@ it. Use `./script/build_and_run.sh` only when interactive app testing is needed.
 ## Default live handoff
 
 After completing and validating a change that affects the native Keira app or
-one of its bundled runtime components, check whether `KEIRA` is
+one of its bundled runtime components, check whether `Keira` is
 already running. If it is, the default final handoff step is:
 
 ```sh
@@ -143,7 +143,7 @@ publication and visibility changes under maintainer control. Preserve signing,
 branch protections and review history. Never copy Workshop recordings or the
 separate product site into the native Git history.
 
-For website changes, use the separate [keira-website](https://github.com/declanhuggins/keira-website)
+For website changes, use the separate [keiraengine-com](https://github.com/declanhuggins/keiraengine-com)
 checkout. Older checkouts of this native repository may still contain ignored
 Next.js files. Keep site changes in the website repository and follow the
 [Cloudflare release handoff](docs/MAC_RELEASES.md#website-handoff).

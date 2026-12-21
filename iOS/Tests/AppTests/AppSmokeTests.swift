@@ -1,7 +1,7 @@
 import CryptoKit
 import Foundation
 import Testing
-@testable import KEIRAiOS
+@testable import KeiraiOS
 
 struct AppSmokeTests {
     @Test func exportSessionsDoNotDeleteAConcurrentPreparedWallpaper() throws {
@@ -18,8 +18,22 @@ struct AppSmokeTests {
     }
 
     @Test func shortcutFramingMapsToStableExportCrops() {
-        #expect(KEIRAWallpaperFraming.fill.crop.mode == .fill)
-        #expect(KEIRAWallpaperFraming.fit.crop.mode == .fit)
+        #expect(KeiraWallpaperFraming.fill.crop.mode == .fill)
+        #expect(KeiraWallpaperFraming.fit.crop.mode == .fit)
+    }
+
+    @Test func wallpaperShortcutRequiresSetupForCurrentAppIntents() throws {
+        let suite = "com.keiraengine.keira.ios.tests.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        #expect(WallpaperShortcutConfiguration.configuredRunURL(defaults: defaults) == nil)
+        defaults.set(true, forKey: "wallpaperShortcutConfigured")
+        #expect(WallpaperShortcutConfiguration.configuredRunURL(defaults: defaults) == nil)
+
+        defaults.set(true, forKey: WallpaperShortcutConfiguration.configuredDefaultsKey)
+        let newURL = try #require(WallpaperShortcutConfiguration.configuredRunURL(defaults: defaults))
+        #expect(newURL.absoluteString == "shortcuts://run-shortcut?name=Set%20Keira%20Wallpaper")
     }
 
     @Test func shortcutHandoffPersistsOnlyAValidatedImage() async throws {

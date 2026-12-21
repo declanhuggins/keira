@@ -29,6 +29,33 @@ final class SceneTextureTests: XCTestCase {
         XCTAssertEqual(frame.pageSize, CGSize(width: 2, height: 1))
     }
 
+    func testReducedMipKeepsItsOriginalPhysicalPageForLayerPlacement() throws {
+        let dir = try FixtureDirectory()
+        let first = texture(Data(repeating: 0, count: 32), format: 7, width: 8,
+                            height: 8, visibleWidth: 6, levels: 2)
+        let small = words(4, 4, 0, 0, 8) + Data(repeating: 0, count: 8)
+        _ = try dir.write("materials/padded.tex", first + small)
+        let archive = try SceneArchive(manifestURL: dir.write("scene.json", Data("{}".utf8)))
+        guard case let .texture(page) = try archive.visual(at: "padded", decodedByteLimit: 128) else {
+            return XCTFail("Expected a static image")
+        }
+        XCTAssertEqual(page.images.first?.width, 3)
+        XCTAssertEqual(page.logicalSize, CGSize(width: 6, height: 8))
+        XCTAssertEqual(page.pageSize, CGSize(width: 8, height: 8))
+    }
+
+    func testNearestSamplingAndAddressModeAreIndependent() throws {
+        let dir = try FixtureDirectory()
+        let archive = try SceneArchive(manifestURL: dir.write("scene.json", "{}"))
+        for flags: UInt32 in [0, 1, 2, 3, 8, 9] {
+            let name = "sample\(flags).tex"
+            try dir.write(name, texture(Data([60, 90, 120, 255]), flags: flags))
+            let surface = try archive.texture(at: name)
+            XCTAssertEqual(surface.nearestSampling, flags & 1 != 0)
+            XCTAssertEqual(surface.repeatsAtEdges, flags < 2)
+        }
+    }
+
     func testRasterAndEmbeddedPNG() throws {
         let dir = try FixtureDirectory()
         let archive = try SceneArchive(manifestURL: dir.write("scene.json", "{}"))
@@ -48,6 +75,28 @@ final class SceneTextureTests: XCTestCase {
         XCTAssertEqual(try archive.image(at: "embed.tex").height, 1)
         try dir.write("unsafe.png", #"<svg><image href="https://example.invalid"/></svg>"#)
         XCTAssertThrowsError(try archive.image(at: "unsafe.png"))
+    }
+
+    func testEmbeddedRGBProfileCannotChangeShaderChannels() throws {
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.linearSRGB))
+        let context = try XCTUnwrap(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                              space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let color = try XCTUnwrap(CGColor(colorSpace: space, components: [0.25, 0.5, 0.75, 1]))
+        context.setFillColor(color)
+        context.fill(CGRect(x: 0, y: 0, width: 1, height: 1))
+        let buffer = NSMutableData()
+        let output = try XCTUnwrap(CGImageDestinationCreateWithData(buffer, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(output, try XCTUnwrap(context.makeImage()), nil)
+        XCTAssertTrue(CGImageDestinationFinalize(output))
+        let embedded = try decode(texture(buffer as Data))
+        for (actual, expected) in zip(embedded, [64, 128, 191, 255]) {
+            XCTAssertEqual(Int(actual), expected, accuracy: 1)
+        }
+        let dir = try FixtureDirectory()
+        let archive = try SceneArchive(manifestURL: dir.write("scene.json", "{}"))
+        try dir.write("original.png", buffer as Data)
+        let standalone = try XCTUnwrap(archive.image(at: "original.png").dataProvider?.data) as Data
+        XCTAssertGreaterThan(standalone[0], embedded[0] + 35)
     }
 
     func testLZ4AndGrayChannels() throws {
@@ -151,10 +200,10 @@ final class SceneTextureTests: XCTestCase {
 
     private func texture(
         _ bytes: Data, format: UInt32 = 0, width: UInt32 = 1, height: UInt32 = 1, visibleWidth: UInt32? = nil,
-        version: Int = 3, raw: UInt32 = 0, levels: UInt32 = 1
+        version: Int = 3, raw: UInt32 = 0, levels: UInt32 = 1, flags: UInt32 = 0
     ) -> Data {
         var file = Data("TEXV0005\0TEXI0001\0".utf8)
-        file += words(format, 0, width, height, visibleWidth ?? width, height, 0)
+        file += words(format, flags, width, height, visibleWidth ?? width, height, 0)
         file += Data("TEXB000\(version)\0".utf8)
         file += words(1)
         if version >= 3 { file += words(.max) }

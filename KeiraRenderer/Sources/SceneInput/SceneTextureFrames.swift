@@ -9,7 +9,12 @@ import ImageIO
 public struct SceneTextureFrames: Sendable {
     public let images: [CGImage]
     public let frames: [Frame]
+    /// Original TEX pixel format. Normal map channels depend on the
+    /// encoding even after the pixels are decoded into a CGImage.
+    public internal(set) var texFormat: Int? = nil
     public internal(set) var repeatsAtEdges = false
+    /// The point-filter flag is independent of atlas and wrap modes.
+    public internal(set) var nearestSampling = false
     /// Authored extent when the selected mip is smaller than the full image.
     public internal(set) var logicalSize: CGSize? = nil
     /// Original physical mip dimensions for a static image cropped at its

@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import KEIRAiOS
+@testable import KeiraiOS
 
 @Suite(.serialized)
 struct WorkshopPreviewInstallerTests {

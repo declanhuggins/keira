@@ -99,6 +99,32 @@ final class SceneWorldCameraTests: XCTestCase {
         }
     }
 
+    func testDefaultVerticalFieldAndTwoKeySplineAtQuarterTimes() throws {
+        try write(["objects": []], file: "scene.json")
+        let source = try SceneArchive(manifestURL: directory.appendingPathComponent("scene.json"))
+        try write(["paths": [["duration": 4, "transforms": [key(0, 0), key(8, 4)]]]], file: "shots.json")
+        let camera = try SceneWorldCamera(camera: ["paths": ["shots.json"]], general: [:],
+                                          bindings: Bindings([:]), resources: SceneResources(source))
+        let start = try camera.view(at: 0, aspect: 2)
+        XCTAssertEqual(start.clip.columns.1.y, -1 / tan(Float.pi * 25 / 180), accuracy: 0.0001)
+        XCTAssertEqual(start.clip.columns.0.x, -start.clip.columns.1.y / 2, accuracy: 0.0001)
+        for (time, x) in [(0.0, 0.0), (1, 1.625), (2, 4), (3, 6.375), (4, 0), (9, 1.625)] {
+            let sample = try camera.view(at: time, aspect: 2)
+            XCTAssertEqual(sample.eye.x, Float(x), accuracy: 0.0001)
+        }
+    }
+
+    func testOneKeyShotHoldsAcrossLoops() throws {
+        try requireMeshOutput()
+        try write(["paths": [["duration": 5, "transforms": [key(1, 0)]]]], file: "shots.json")
+        let composition = try scene([sheet("1 0 0", at: "0 0 0", scale: 0.4)], camera: ["paths": ["shots.json"]])
+        XCTAssertTrue(composition.isStatic)
+        for time in [0.0, 4.99, 10, 1] {
+            XCTAssertEqual(try pixel(composition, 30, 40, time: time), [255, 0, 0, 255])
+            XCTAssertEqual(try pixel(composition, 40, 40, time: time), [0, 0, 0, 255])
+        }
+    }
+
     func testExplicitOrthographicCanvasIgnoresEditorCamera() throws {
         try requireMeshOutput()
         let composition = try scene([sheet("0 0 1", at: "40 40 0", scale: 4)],
@@ -115,7 +141,7 @@ final class SceneWorldCameraTests: XCTestCase {
         for invalid: Object in [["nearz": -1], ["nearz": 14], ["fov": 180]] {
             XCTAssertThrowsError(try scene([surface], general: invalid))
         }
-        for frames in [[key(1, 0)], [key(1, 0), key(2, 0)], [key(0, 0), key(1, 3)],
+        for frames in [[], [key(1, 1)], [key(1, 0), key(2, 0)], [key(0, 0), key(1, 3)],
                        Array(repeating: key(1, 0), count: 513)] {
             try write(["paths": [["duration": 2, "transforms": frames]]], file: "shots.json")
             XCTAssertThrowsError(try scene([surface], camera: ["paths": ["shots.json"]]))

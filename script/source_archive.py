@@ -19,7 +19,7 @@ SKIP = {".DS_Store", ".build", ".swiftpm", "build", "dist", "DerivedData", "__py
         "node_modules", "xcuserdata", ".git"}
 EXTENSIONS = set("""swift md sh py js json m plist svg h xcconfig yml in pbxproj css toml entitlements
                     c html icns png mm xcscheme xcprivacy ps1 mjs""".split())
-BINARY = {"Sources/KEIRA/Resources/KEIRA.icns", "Sources/KEIRA/Resources/KEIRAIconSource.png"}
+BINARY = {"Sources/Keira/Resources/Keira.icns", "Sources/Keira/Resources/KeiraIconSource.png"}
 
 
 def source_paths(root):
@@ -54,7 +54,7 @@ def validate(name, data):
         if not data.startswith(b"icns" if name.endswith(".icns") else b"\x89PNG\r\n\x1a\n"):
             raise ValueError("Unexpected image format: " + name)
         return
-    if name not in NOTICES and name not in FILES and name != "script/KEIRASceneProviderProtocolVersion" and path.suffix[1:] not in EXTENSIONS - {"icns", "png"}:
+    if name not in NOTICES and name not in FILES and name != "script/KeiraSceneProviderProtocolVersion" and path.suffix[1:] not in EXTENSIONS - {"icns", "png"}:
         raise ValueError("Review unrecognized source: " + name)
     text = data.decode("utf-8")
     if name in NOTICES:

@@ -12,18 +12,20 @@ builds use Core Text. Run the scripted renderer tests to exercise both the
 hinted rasterizer and its fallback.
 
 - [SceneInput](Sources/SceneInput/) validates and reads projects, packages, local assets and textures.
-- [SceneDrawing](Sources/SceneDrawing/) evaluates layers at a specific time and composes a Core Image frame.
+- [SceneDrawing](Sources/SceneDrawing/) evaluates layers at a specific time and composes Metal and Core Image passes on one queue.
 - [KeiraSceneProvider](Sources/KeiraSceneProvider/) presents frames with Metal and implements Keira's host protocol. Fixed-size previews and exports run without an NSApplication.
 - [KeiraSceneCheck](Sources/KeiraSceneCheck/) samples explicit scene copies without starting a GUI. See [windowless scene checks](../docs/SCENE_RENDERER_COMPONENT.md#windowless-scene-checks).
 
 Scene option links compare literal values during initial loading and live
 edits. File-based text layers use private Core Text fonts from `fonts/`
 in the archive, project or shared asset root. Only local TTF and OTF files
-are accepted. The direct font reader allows 8 MiB per file. Static horizontal
-labels with up to 256 distinct printable ASCII or basic CJK characters can
+are accepted. The direct font reader allows 8 MiB per file. Horizontal labels
+with up to 256 distinct printable ASCII or basic CJK characters can
 also use a larger local TrueType file. For eligible fonts the renderer reads
 only the necessary tables and glyphs and builds a private subset. Reads share
-the 8 MiB allowance across label changes. Layout-dependent scripts, missing
+the 8 MiB allowance across label changes. A scripted label starts with its
+saved text and grows the subset when new characters appear. The character
+limit applies to the union of characters used by that label. Layout-dependent scripts, missing
 glyphs, unsupported outlines and restricted fonts reject this route. The
 font cache is limited to 16 MiB per scene. The renderer never registers
 these fonts system-wide. Text edits recompute
@@ -32,6 +34,102 @@ with kerning. Complex scripts keep Core Text layout. A missing Latin character c
 A missing glyph and any following spaces share the substitute font. The
 hinted path uses the system font when available and falls back to Core
 Text if access is unavailable. Outlines can differ from Windows.
+
+The built-in scrolling `genericimage`, masked `swayimage`, and two- and
+four-texture `flowimage` layouts use a fixed Metal kernel. Scrolling tiles
+the image. Flow crossfades between displaced samples and clamps at the
+edges. Four-texture flow reads the first texture as a direction map and
+composites three independently timed color layers in order. The kernel
+accepts validated texture slots and numeric controls only.
+
+For an always-visible surface warp on an unmodified static layer, the
+renderer can sample the original art at displaced coordinates in one
+pass. This applies down to one quarter of the source dimensions, within
+the shared per-frame sampling budget. Shake maps encode signed motion in
+red and green. Subsequent maps can control time offset and opacity.
+Ordinary image layers keep mip filtering when scaled down.
+
+Root layers react to their distance from the center of the canvas even at
+zero mouse influence. Children inherit their parent's displacement once.
+Camera shake scales with the shorter canvas dimension and follows the
+authored speed and roughness. Image lighting uses the surface position
+before the camera moves. Lit generic images use authored RGB values for
+diffuse and specular lighting, then return to the linear mesh target.
+An RGB image embedded in a TEX keeps its channel values even if it carries
+an ICC profile. Standalone images retain their normal color conversion.
+
+Point, spot and tube lights keep their scene-space reach when a flat
+camera zooms or stretches. Lit image planes use Schlick-GGX masking
+for highlights at shallow angles. They use parallel view rays when
+the scene specifies a separate perspective FOV override. The original
+`genericimage2` lighting variant always uses parallel rays, takes the
+first four visible lights and approximates point falloff with a bounded
+inverse-square curve that fades to zero at the light radius.
+Orthographic `genericimage3` materials also use parallel rays. Their
+point, spot and tube lights use the radius as the reference distance
+for inverse-square falloff and continue illuminating beyond it. Other
+exports without the override retain a finite viewing distance.
+Spotlights inherit in-plane rotation and accept reversed or equal cone
+limits. Tube endpoints use local control points, with a centered span
+for size-only tubes.
+
+With volumetrics enabled, flat scenes add point and spot scattering once
+over the completed artwork, before bloom. A light-only scene requires a
+visible volume and explicit canvas dimensions. The Metal pass samples
+eight positions per ray, limits its longest side to 2,048 pixels and
+shares a 16,777,216 light-pixel budget across up to 16 lights. The
+[light properties](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/ILightLayer.html)
+include `castvolumetrics`, `density`, `volumetricsscattering` and
+`volumetricsexponent`. Scattering is approximate. Projected texture
+cookies and directional light volumes remain unsupported.
+
+With shadows enabled, the first shadow-casting directional light in a
+depth batch uses a fitted Metal depth map for lit mesh receivers. This
+includes elevated receivers and skinned casters. The pass tests coverage
+at 50%, stores the closest depth at 128–1,024 pixels per side and samples
+a 3×3 neighborhood. Occlusion attenuates that light's direct contribution.
+The backdrop still receives planar projected shadows. Point and spot
+projections use the light's range, falloff, zoom and cone. Those lights
+do not cast depth-mapped shadows onto other meshes. Additive and custom
+mesh programs do not contribute to the map. The host quality setting
+and authored `castshadow` switches both apply.
+
+The seven-control `lens_distorsion` layout uses a fixed Metal pass.
+It samples separate red, green and blue positions from the two radial
+coefficients, focus, zoom and center offset. The lens type selects
+aspect-correct or normalized coordinates. The optional mask uses its
+red channel and can be inverted. The older size-based lens layout
+still uses the Core Image approximation.
+
+Depth parallax uses a scalar focus plane and a smoothed pointer. Its higher
+quality modes trace at most 24 or 64 depth samples per pixel. Shine uses
+masked highlights, directional sampling and two blur passes with two
+half-resolution single-channel targets. These are bounded approximations.
+Use the [matched frame comparison](../docs/WEBSITE_SCENE_PREVIEWS.md#measuring-visual-agreement)
+to check the output against a reference.
+
+Clouds sample two independently scrolling fields with separate repeat
+scales. Smoothness selects a mip level of the supplied or local cloud
+texture. Scenes without a cloud texture use procedural noise. Film grain
+reads packed noise channels independently of transparency. Layer bloom
+preserves the source silhouette, with approximate falloff for the
+multilevel filter.
+
+Custom materials can link a projection-only vertex shader that packs,
+scales or scrolls the primary texture coordinates. This includes editor
+fragments that read only `v_TexCoord`. The interpreter resolves mapped
+project properties, repeats unpadded TEX images when their flags allow it,
+and decodes normal maps using the original texture format. The combined
+program must fit 64 steps. Arbitrary vertex programs remain unsupported.
+
+For selected stock materials, Keira recognizes a pair of local shader files
+by digest and selects a fixed Metal implementation. This covers the moving
+terrain and striped sun in Neon Sunset, the car's paint, glass and reflected
+floor, Ricepod's exhaust, the helix in DNA Fragment, the audio response in
+Demon Core and Retro's animated pattern and grain. The renderer reads the
+user's assets and property values at runtime. The
+[renderer coverage notes](../docs/SCENE_RENDERER_COMPONENT.md#stock-materials-and-cameras)
+describe the input limits and visual differences that still need checking.
 
 Exported layer position, angle and scale animations require all three
 channel arrays. An empty array sets the component to zero. Omitting
@@ -47,12 +145,23 @@ Direct text links accept text input and string choices. A slider or checkbox
 linked to the text itself keeps the authored fallback. The same slider can
 still control a numeric field such as point size.
 
-A particle instance rate scales simulation time, including warmup. A zero
-clock suppresses the initial burst as well as subsequent births. Emitter
+Adjustable compositions draw contiguous flat image and text children into
+the parent rectangle before filtering, tinting and fading the group. With
+`copybackground` off the group starts transparent. An image with zero
+opacity can still anchor visible children. A hidden parent hides the group.
+A scene with animated coverage may begin with a blank frame.
+
+A particle instance rate scales simulation time, including warmup. Slow
+continuous emitters can use the full authored warmup when it covers a
+particle lifetime and scaling it would suppress every initial birth.
+A zero clock suppresses the initial burst as well as subsequent births. Emitter
 frequency defaults to 10 Hz. Count scales the frequency independently of
 the instantaneous burst. The first periodic birth follows one interval.
 For a fixed lifetime with continuous emission and no burst, a full pool
 suspends that interval until a slot becomes available.
+Scripted counts use up to 512 samples per emitter to preserve birth times
+across changes. Older samples combine in pairs, which can shift the ages
+of long-lived particles. Empty control point slots retain their indices.
 Each random particle color uses one interpolation factor across all three
 channels. Grayscale endpoints therefore yield grayscale particles.
 
@@ -64,6 +173,7 @@ up to 8 MiB of immutable metadata and accepts a single media payload.
 In-memory Ogg audio requires a local Vorbis decoder. The loader rejects
 chained and multiplexed streams. No external player or codec is fetched.
 
+See the [scene feature map](../docs/SCENE_FEATURE_COVERAGE.md) for supported exports and gaps.
 [SceneScript](SCENESCRIPT.md) remains opt-in. Windowless scene checks can
 use serialized property values for scripts in the scene and its materials.
 Render acceptance, frame-to-frame motion and visual agreement are separate

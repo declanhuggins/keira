@@ -2,6 +2,19 @@
 
 import Foundation
 
+/// Integrate a changing playback rate instead of rescaling the entire
+/// history on each audio sample. Pre-roll uses the first rate only.
+struct ParticlePlaybackClock {
+    let position: Double
+    let initialRate: Double
+
+    init(previous: Self?, time: Double, delta: Double, rate: Double) {
+        let speed = max(0, rate)
+        initialRate = previous?.initialRate ?? speed
+        position = previous.map { $0.position + delta * speed } ?? time * speed
+    }
+}
+
 /// For a fixed lifetime, a full pool admits a new birth only after an older
 /// one expires. The pattern repeats every ceil(rate * lifetime) attempts. A
 /// burst occupies the earliest slots in the first period. Index accepted births
@@ -63,9 +76,10 @@ private struct ParticleInterval {
     let high: Double
 
     init(_ item: Object, _ bindings: Bindings, _ field: String, default fallback: ClosedRange<Double>,
-         allowed: ClosedRange<Double>) throws {
+         allowed: ClosedRange<Double>, independentBounds: Bool = false) throws {
         low = try bindings.scalar(item, field + "min", fallback.lowerBound)
-        high = try bindings.scalar(item, field + "max", item[field + "min"] == nil ? fallback.upperBound : low)
+        let defaultHigh = independentBounds || item[field + "min"] == nil ? fallback.upperBound : low
+        high = try bindings.scalar(item, field + "max", defaultHigh)
         guard allowed.contains(low), allowed.contains(high), low <= high else {
             throw SceneDrawingError.invalid("particle \(field) range")
         }
@@ -96,10 +110,19 @@ struct ParticleOscillator {
 
     init(_ target: Target, item: Object, bindings: Bindings) throws {
         self.target = target
-        frequency = try ParticleInterval(item, bindings, "frequency", default: 1...1, allowed: 0...10000)
+        frequency = try ParticleInterval(item, bindings, "frequency", default: target == .position ? 1...5 : 1...1,
+                                         allowed: 0...10000)
         phase = try ParticleInterval(item, bindings, "phase", default: 0...(2 * .pi), allowed: -10000...10000)
-        let defaults: ClosedRange<Double> = target == .size ? 1...1 : 0...1
-        scale = try ParticleInterval(item, bindings, "scale", default: defaults, allowed: 0...(target == .alpha ? 1 : 65536))
+        let defaults: ClosedRange<Double>
+        switch target {
+        case .position: defaults = 0...0
+        case .alpha: defaults = 0...1
+        case .size: defaults = 1...1
+        }
+        // Ember and star presets omit the default fully opaque crest. Using
+        // the supplied trough for both bounds turns off their flicker.
+        scale = try ParticleInterval(item, bindings, "scale", default: defaults,
+                                     allowed: 0...(target == .alpha ? 1 : 65536), independentBounds: target == .alpha)
         mask = try bindings.vector(item, "mask", Vector(1, 1, 0, 0))
         movingOnly = try bindings.scalar(item, "onlywhilemoving") != 0
     }
@@ -110,7 +133,11 @@ struct ParticleOscillator {
         switch target {
         case .position:
             let amplitude = scale.value(random.next())
-            if moving || !movingOnly { value.offset += mask * (amplitude * wave) }
+            if moving || !movingOnly {
+                // Y leads X and Z by a quarter turn. A two-axis mask
+                // traces an ellipse, including at the instant of birth.
+                value.offset += mask * Vector(wave, cos(radians), wave, 0) * amplitude
+            }
         case .alpha:
             value.alpha *= scale.value(0.5 + 0.5 * wave)
         case .size:
@@ -128,9 +155,13 @@ struct ParticleGust {
     private let direction: Double
     private let scale: Double
     private let noiseSpeed: Double
+    private let scalarLaunch: Bool
 
     init(_ item: Object, bindings: Bindings) throws {
-        speed = try ParticleInterval(item, bindings, "speed", default: 1...1, allowed: 0...1_000_000)
+        // Presets such as embers omit both bounds and rely on a randomized launch speed.
+        let implicitSpeed = item["speedmin"] == nil && item["speedmax"] == nil
+        speed = try ParticleInterval(item, bindings, "speed", default: implicitSpeed ? 100...250 : 1...1,
+                                     allowed: 0...1_000_000)
         phase = try ParticleInterval(item, bindings, "phase", default: 0...0, allowed: -10000...10000)
         scale = try bindings.scalar(item, "scale", 1)
         noiseSpeed = try bindings.scalar(item, item["noisespeed"] != nil ? "noisespeed" : "timescale", 1)
@@ -141,15 +172,18 @@ struct ParticleGust {
             throw SceneDrawingError.unsupported("non-planar or invalid particle gust")
         }
         direction = normal.z > 0 ? 1 : -1
-        heading = try atan2(forward.y, forward.x) + direction * bindings.scalar(item, "offset")
+        let offset = try bindings.scalar(item, "offset")
+        heading = atan2(forward.y, forward.x) + direction * offset
+        scalarLaunch = item.present("forward") == nil && offset == 0
         try item.rejectActive(["audioresponse"])
     }
 
-    func sample(birth: Double, random: inout ParticleRandom) -> Vector {
+    func sample(birth: Double, random: inout ParticleRandom, travelScale: Double = 1) -> Vector {
         let t = (birth + phase.value(random.next())) * noiseSpeed
         let turn = 0.7 * sin(t) + 0.3 * sin(2.31 * t)
         let angle = heading + direction * .pi * scale * turn
-        return Vector(cos(angle), sin(angle), 0, 0) * speed.value(random.next())
+        let magnitude = speed.value(random.next()) * (scalarLaunch ? travelScale : 1)
+        return Vector(cos(angle), sin(angle), 0, 0) * magnitude
     }
 }
 
@@ -176,7 +210,8 @@ struct ParticleTurbulence {
         try item.rejectActive(["audioresponse"])
     }
 
-    func displacement(from point: Vector, birth: Double, age: Double, random: inout ParticleRandom) -> Vector {
+    func sample(from point: Vector, birth: Double, age: Double, tangent: Bool,
+                random: inout ParticleRandom) -> (displacement: Vector, velocity: Vector) {
         let shift = phase.value(random.next())
         let magnitude = speed.value(random.next())
         func integral(_ spatial: Double, _ frequency: Double) -> Double {
@@ -185,10 +220,16 @@ struct ParticleTurbulence {
             return age * envelope * sin(spatial + shift + frequency * birth + half)
         }
         let x = point.x * noiseScale, y = point.y * noiseScale
-        let diagonal = integral(1.7 * (x + y), 1.37 * noiseSpeed)
-        let dx = 0.7 * integral(y, noiseSpeed) + 0.3 * diagonal
-        let dy = 0.7 * integral(.pi / 2 - x, noiseSpeed) - 0.3 * diagonal
-        return Vector(dx, dy, 0, 0) * mask * magnitude
+        func field(_ wave: (Double, Double) -> Double) -> Vector {
+            let diagonal = wave(1.7 * (x + y), 1.37 * noiseSpeed)
+            let dx = 0.7 * wave(y, noiseSpeed) + 0.3 * diagonal
+            let dy = 0.7 * wave(.pi / 2 - x, noiseSpeed) - 0.3 * diagonal
+            return Vector(dx, dy, 0, 0) * mask * magnitude
+        }
+        // Use the derivative of the same waves for direction and stretch.
+        // Ordinary sprites need only the displacement and consume the same RNG.
+        let velocity = tangent ? field { sin($0 + shift + $1 * (birth + age)) } : .zero
+        return (field(integral), velocity)
     }
 }
 

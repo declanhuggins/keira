@@ -29,6 +29,70 @@ final class SceneLayerSamplingTests: XCTestCase {
         return result
     }
 
+    func testWarpPixelCentersRetainFractionalTranslationAcrossGridBoundaries() throws {
+        for translation in [0.25, 0.49, 0.51, 1.75, -3.25] {
+            let matrix = CGAffineTransform(translationX: translation, y: 14.3).scaledBy(x: 0.249, y: 0.249)
+            let size = CGSize(width: 293, height: 141)
+            let anchor = CGPoint(x: 0.5, y: 0.75)
+            let grid = try XCTUnwrap(WarpGrid(matrix: matrix, size: size, anchor: anchor))
+            let uv = grid.coordinates
+            let point = CGPoint(x: grid.bounds.maxX - 0.5, y: 0.5)
+            let local = point.applying(grid.placement).applying(matrix.inverted())
+            XCTAssertEqual(point.x / grid.bounds.width * CGFloat(uv.x) + CGFloat(uv.z),
+                           local.x / size.width + anchor.x, accuracy: 1e-6)
+            XCTAssertEqual(point.y / grid.bounds.height * CGFloat(uv.y) + CGFloat(uv.w),
+                           local.y / size.height + anchor.y, accuracy: 1e-6)
+            XCTAssertEqual(grid.placement.tx, grid.placement.tx.rounded())
+            XCTAssertNil(WarpGrid(matrix: matrix.rotated(by: 0.1), size: size, anchor: anchor))
+        }
+    }
+
+    func testFullScreenWarpRetains4KSourceAt1080pWithoutStealingTheLastMipBudget() {
+        let screen = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+        let original = CGRect(x: 0, y: 0, width: 3840, height: 2160)
+        let sampling = SceneLayerSampling()
+        XCTAssertEqual(sampling.warpSource(original, target: screen, quality: .standard), original)
+        XCTAssertNotEqual(sampling.warpSource(original, target: screen, quality: .standard), original)
+        XCTAssertGreaterThanOrEqual(sampling.available, 1_048_576)
+    }
+
+    func testPaintedWaveRetains4KAtQuarterSizeWithinItsTextureBudget() throws {
+        let source = CGRect(x: 0, y: 0, width: 3840, height: 2160)
+        let target = CGRect(x: 0, y: 0, width: 960, height: 540)
+        let sampling = SceneLayerSampling()
+        let before = sampling.available
+        XCTAssertEqual(sampling.warpSource(source, target: target, quality: .standard, paintedWave: true), source)
+        XCTAssertEqual(sampling.available, before - 3840 * 2160)
+        XCTAssertNotEqual(sampling.warpSource(source, target: target, quality: .standard, paintedWave: true), source)
+        XCTAssertGreaterThanOrEqual(sampling.available, 1_048_576)
+        let low = try XCTUnwrap(SceneSampling(tier: .low, maximumDimension: 2048, samples: 1))
+        let detail = try XCTUnwrap(SceneLayerSampling().warpSource(source, target: target, quality: low, paintedWave: true))
+        XCTAssertLessThanOrEqual(detail.width, 2048)
+    }
+
+    func testWarpSamplingKeepsSourceAcrossQuarterScaleAndObeysLimits() throws {
+        let source = CGRect(x: 0, y: 0, width: 2125, height: 1564)
+        for width in [529, 531, 532] {
+            let sampling = SceneLayerSampling()
+            let target = CGRect(x: 0, y: 0, width: width, height: 389)
+            let before = sampling.available
+            XCTAssertEqual(sampling.warpSource(source, target: target, quality: .standard), source)
+            XCTAssertEqual(before - sampling.available, 2125 * 1564)
+        }
+        let target = CGRect(x: 0, y: 0, width: 200, height: 148)
+        let widths = try [SceneSampling.Tier.low, .medium, .high, .ultra].map { tier in
+            let quality = try XCTUnwrap(SceneSampling(tier: tier, maximumDimension: 8192, samples: 1))
+            return try XCTUnwrap(SceneLayerSampling().warpSource(source, target: target, quality: quality)).width
+        }
+        XCTAssertEqual(widths.sorted(), widths)
+        XCTAssertEqual(Set(widths).count, 4)
+        let sampling = SceneLayerSampling()
+        XCTAssertNil(sampling.warpSource(.infinite, target: target, quality: .standard))
+        XCTAssertTrue(sampling.reserveSource(CGRect(x: 0, y: 0, width: 4096, height: 3072)))
+        XCTAssertNil(sampling.warpSource(source, target: target, quality: .standard))
+        XCTAssertEqual(sampling.available, 0)
+    }
+
     func testFractionalLODUsesAdjacentLevelsAndKeepsCropInOutputSpace() {
         let sampling = SceneLayerSampling()
         let before = sampling.available
@@ -68,6 +132,98 @@ final class SceneLayerSamplingTests: XCTestCase {
                                     croppedTo: clip)
         XCTAssertEqual(output.extent, clip)
         XCTAssertEqual(sampling.available, before)
+    }
+
+    func testOriginalWarpTexturesAndPyramidsShareOneAllowance() {
+        let sampling = SceneLayerSampling()
+        let before = sampling.available
+        let frame = CGRect(x: 0, y: 0, width: 3840, height: 2160)
+        XCTAssertTrue(sampling.reserveSource(frame))
+        XCTAssertFalse(sampling.reserveSource(frame))
+        XCTAssertFalse(sampling.reserveSource(frame.offsetBy(dx: 0.5, dy: 0)))
+        XCTAssertFalse(sampling.reserveSource(.infinite))
+        XCTAssertEqual(sampling.available, before - 3840 * 2160)
+        XCTAssertTrue(sampling.reservePyramid(for: CGSize(width: 2048, height: 1024)))
+        XCTAssertLessThan(sampling.available, before - 3840 * 2160)
+    }
+
+    func testShineDetailPreservesTheNativeGridOnlyWithinTheSharedBudget() {
+        let sampling = SceneLayerSampling()
+        let source = CGRect(x: 0, y: 0, width: 1024, height: 768)
+        let target = CGRect(x: 0, y: 0, width: 256, height: 192)
+        let before = sampling.available
+        XCTAssertTrue(sampling.reserveShineDetail(source, target: target, stages: 2))
+        XCTAssertEqual(before - sampling.available, (1024 * 768 - 256 * 192) * 4)
+        let remaining = sampling.available
+        XCTAssertFalse(sampling.reserveShineDetail(source, target: target, stages: 2))
+        XCTAssertFalse(sampling.reserveShineDetail(.infinite, target: target, stages: 1))
+        XCTAssertFalse(sampling.reserveShineDetail(source, target: target, stages: Int.max))
+        XCTAssertFalse(sampling.reserveShineDetail(source, target: source, stages: 1))
+        XCTAssertEqual(sampling.available, remaining)
+    }
+
+    func testWarpDetailChargesOnlyExtraWorkAndPreservesTheNativeLimit() throws {
+        let sampling = SceneLayerSampling()
+        let source = CGRect(x: 0, y: 0, width: 800, height: 401)
+        let before = sampling.available
+        let fine = try XCTUnwrap(sampling.reserveWarpDetail(source, scale: 0.25, stages: 4))
+        XCTAssertEqual(fine.size, CGSize(width: 350, height: 176))
+        XCTAssertEqual(before - sampling.available, (350 * 176 - 200 * 101) * 5)
+        let native = try XCTUnwrap(sampling.reserveWarpDetail(source, scale: 0.75, stages: 3))
+        XCTAssertEqual(native, source)
+        let remaining = sampling.available
+        XCTAssertNil(sampling.reserveWarpDetail(source, scale: 0.5, stages: 2))
+        XCTAssertNil(sampling.reserveWarpDetail(source, scale: 0, stages: 4))
+        XCTAssertNotNil(SceneLayerSampling().reserveWarpDetail(source, scale: 0.1, stages: 4))
+        XCTAssertNil(sampling.reserveWarpDetail(source, scale: 1, stages: 4))
+        XCTAssertNil(sampling.reserveWarpDetail(.infinite, scale: 0.5, stages: 4))
+        XCTAssertNil(sampling.reserveWarpDetail(source, scale: .nan, stages: 4))
+        XCTAssertEqual(sampling.available, remaining)
+    }
+
+    func testCausticWarpReservesDetailForForegroundCutouts() throws {
+        let sampling = SceneLayerSampling()
+        XCTAssertTrue(sampling.reserveSource(CGRect(x: 0, y: 0, width: 3072, height: 3072)))
+        let available = sampling.available
+        let large = CGRect(x: 0, y: 0, width: 2048, height: 1792)
+        let first = try XCTUnwrap(sampling.reserveWarpDetail(large, scale: 0.25, stages: 5, caustics: true))
+        XCTAssertGreaterThan(first.width, large.width * 0.25)
+        XCTAssertGreaterThan(sampling.available, available / 5)
+        let small = CGRect(x: 0, y: 0, width: 512, height: 256)
+        let second = try XCTUnwrap(sampling.reserveWarpDetail(small, scale: 0.25, stages: 2, caustics: true))
+        XCTAssertEqual(second.size, CGSize(width: 224, height: 112))
+        XCTAssertNil(sampling.reserveWarpDetail(small, scale: 0.25, stages: 1, caustics: true))
+    }
+
+    func testWarpDetailFallsBackWithoutConsumingTheRestOfTheFrame() {
+        let sampling = SceneLayerSampling()
+        let source = CGRect(x: 0, y: 0, width: 2048, height: 1536)
+        XCTAssertNotNil(sampling.reserveWarpDetail(source, scale: 0.25, stages: 5))
+        let remaining = sampling.available
+        XCTAssertNil(sampling.reserveWarpDetail(source, scale: 0.25, stages: 5))
+        XCTAssertNil(sampling.reserveWarpDetail(source, scale: 0.5, stages: 3))
+        XCTAssertEqual(sampling.available, remaining)
+        XCTAssertTrue(sampling.reserveSource(source))
+        let exhausted = SceneLayerSampling()
+        XCTAssertTrue(exhausted.reserveSource(CGRect(x: 0, y: 0, width: 4096, height: 3072)))
+        XCTAssertNil(exhausted.reserveWarpDetail(source, scale: 0.25, stages: 3))
+        XCTAssertEqual(exhausted.available, 0)
+    }
+
+    func testFittedSurfaceUsesTheCurrentTextureAcrossLayerChanges() throws {
+        guard MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("Requires Metal") }
+        let renderer = try SurfaceRenderer()
+        let source = CGRect(x: 0, y: 0, width: 72, height: 72)
+        let target = CGRect(x: 0, y: 0, width: 24, height: 24)
+        let red = CIImage(color: .red).cropped(to: source)
+        let blue = CIImage(color: .blue).cropped(to: source)
+        var controls = [SIMD4<Float>](repeating: .zero, count: 12)
+        controls[0].x = Float(SurfaceEffect.Kind.shake.rawValue)
+        for input in [red, red, blue, red] {
+            let image = try renderer.apply([input, nil, nil, nil], uniforms: controls, target: target)
+            XCTAssertEqual(image.extent, target)
+            XCTAssertEqual(pixel(image, x: 12, y: 12), input === red ? [255, 0, 0, 255] : [0, 0, 255, 255])
+        }
     }
 
     func testOddDimensionsWithSolidEdgesPreserveCoverage() {

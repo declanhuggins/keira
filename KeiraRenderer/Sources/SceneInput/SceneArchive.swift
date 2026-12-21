@@ -217,7 +217,8 @@ public final class SceneArchive: Sendable {
     /// Resolve a single asset once. Movies remain bounded, local bytes and are
     /// never handed to the media framework as a caller-supplied URL.
     public func visual(at relativePath: String, decodedByteLimit: Int = 128 * 1024 * 1024,
-                       preferredDivisor: Int = 1) throws -> SceneVisual {
+                       preferredDivisor: Int = 1, maximumDimension: Int = 16_384) throws -> SceneVisual {
+        guard (1...16_384).contains(maximumDimension) else { throw SceneInputError.unsupported("texture dimension") }
         guard decodedByteLimit > 0 else { throw SceneInputError.limitExceeded("decoded texture memory") }
         guard [1, 2, 4].contains(preferredDivisor) else { throw SceneInputError.unsupported("texture scale") }
         var path = try ResourcePath(relativePath)
@@ -252,7 +253,7 @@ public final class SceneArchive: Sendable {
             }
             let bytes = try file.bytes(in: bounds, limit: Self.resourceLimit)
             return try SceneTexture.decode(bytes, budget: min(decodedByteLimit, 384 * 1024 * 1024),
-                                           preferredDivisor: preferredDivisor)
+                                           preferredDivisor: preferredDivisor, maximumDimension: maximumDimension)
         }
         throw SceneInputError.missing(path.name)
     }

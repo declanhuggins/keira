@@ -4,7 +4,7 @@ import ImageIO
 
 /// Standalone copy of Keira's app-side writer for consumers that stage the
 /// screen-saver module independently. Keep its schema in sync with
-/// `Sources/KEIRA/Services/ScreenSaverHandoffWriter.swift`.
+/// `Sources/Keira/Services/ScreenSaverHandoffWriter.swift`.
 struct ScreenSaverHandoffWriter: Sendable {
     static let schemaVersion = 1
 

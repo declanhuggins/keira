@@ -2,6 +2,57 @@
 
 import CoreImage
 
+/// Texture resolution, distortion detail and mesh coverage are independent
+/// from the viewport size and the adaptive presentation budget.
+public struct SceneSampling: Sendable, Equatable {
+    public enum Tier: String, Sendable { case low, medium, high, ultra }
+    public let tier: Tier
+    public let maximumDimension: Int
+    public let samples: Int
+
+    public init?(tier: Tier, maximumDimension: Int, samples: Int) {
+        guard [2048, 4096, 8192, 16384].contains(maximumDimension),
+              [1, 2, 4, 8].contains(samples) else { return nil }
+        self.tier = tier
+        self.maximumDimension = maximumDimension
+        self.samples = samples
+    }
+
+    public static let standard = SceneSampling(tier: .high, maximumDimension: 8192, samples: 1)!
+
+    var warpDetail: CGFloat {
+        switch tier {
+        case .low: 1.25
+        case .medium: 2
+        case .high: 4.5
+        case .ultra: 8
+        }
+    }
+}
+
+/// Evaluate a displacement at the centers of the final covered pixels.
+/// A second fractional translation of an already warped image would blur
+/// thin lines. The fractional origin belongs in the UVs, not in a second draw.
+struct WarpGrid {
+    let bounds: CGRect
+    let placement: CGAffineTransform
+    let coordinates: SIMD4<Float>
+
+    init?(matrix: CGAffineTransform, size: CGSize, anchor: CGPoint) {
+        guard matrix.b == 0, matrix.c == 0, matrix.a > 0, matrix.d > 0 else { return nil }
+        let rect = CGRect(x: -size.width * anchor.x, y: -size.height * anchor.y,
+                          width: size.width, height: size.height).applying(matrix)
+        guard (2...16_384).contains(rect.width), (2...16_384).contains(rect.height),
+              abs(rect.minX) <= 16_777_216, abs(rect.minY) <= 16_777_216 else { return nil }
+        let x = ceil(rect.minX - 0.5), y = ceil(rect.minY - 0.5)
+        let w = ceil(rect.maxX - 0.5) - x, h = ceil(rect.maxY - 0.5) - y
+        bounds = CGRect(x: 0, y: 0, width: w, height: h)
+        placement = CGAffineTransform(translationX: x, y: y)
+        coordinates = SIMD4(Float(w / rect.width), Float(h / rect.height),
+                            Float((x - rect.minX) / rect.width), Float((y - rect.minY) / rect.height))
+    }
+}
+
 /// Filter the decoded image, rather than mixing in independently encoded
 /// levels. An authored JPEG mip can have a different compression error or
 /// crop. Each successive intermediate represents a 2x2 footprint in its
@@ -10,6 +61,93 @@ final class SceneLayerSampling {
     // This is optional scratch for one frame. It never borrows the render
     // graph's pass allowance, which may already be needed by later effects.
     private(set) var available = 12_582_912
+
+    private var detailPixels = 4_194_304
+
+    /// Several independent warp passes each interpolate their input. Reserve
+    /// a modest amount of the optional scratch budget for a finer working grid.
+    /// The graph already charges the display-sized surface for every pass.
+    func reserveWarpDetail(_ source: CGRect, scale: CGFloat, stages: Int, caustics: Bool = false,
+                           quality: SceneSampling = .standard) -> CGRect? {
+        guard source.origin == .zero, source == source.integral,
+              (2...16_384).contains(source.width), (2...16_384).contains(source.height),
+              scale > 0, scale < 1, ((caustics ? 2 : 3)...32).contains(stages) else { return nil }
+        let detail: CGFloat = switch quality.tier {
+        case .low: 1
+        case .medium: 1.25
+        case .high: 1.75
+        case .ultra: 2
+        }
+        let requested = min(1, scale * detail, CGFloat(quality.maximumDimension) / max(source.width, source.height))
+        // Caustic lighting often spans a stack of individually animated
+        // cutouts. Leave a quarter of the remaining scratch for the next
+        // layers instead of consuming it all on the first large surface.
+        // Each extra texel is charged once per pass plus the initial upload.
+        let extraArea = 0.75 * CGFloat(available) / CGFloat(stages + 1)
+        let shared = sqrt(scale * scale + extraArea / (source.width * source.height))
+        let fine = caustics ? min(requested, shared) : requested
+        let w = ceil(source.width * fine), h = ceil(source.height * fine)
+        let base = ceil(source.width * scale) * ceil(source.height * scale)
+        guard reserveDetail(area: w * h, base: base, stages: stages) else { return nil }
+        return CGRect(x: 0, y: 0, width: w, height: h)
+    }
+
+    /// Threshold before minification so narrow bright marks survive the
+    /// half-size extraction. Count four half-size passes as an extra stage.
+    func reserveShineDetail(_ source: CGRect, target: CGRect, stages: Int) -> Bool {
+        guard source.origin == .zero, source == source.integral,
+              (2...2048).contains(source.width), (2...2048).contains(source.height),
+              target.origin == .zero, target == target.integral,
+              (1...source.width).contains(target.width), (1...source.height).contains(target.height),
+              (1...32).contains(stages) else { return false }
+        return reserveDetail(area: source.width * source.height, base: target.width * target.height,
+                             stages: stages + 1)
+    }
+
+    private func reserveDetail(area: CGFloat, base: CGFloat, stages: Int) -> Bool {
+        // Include the first upload. Large surfaces and additional layers
+        // automatically fall back to ordinary fitted sampling.
+        let extra = (area - base) * CGFloat(stages + 1)
+        guard area <= 1_048_576, extra > 0, extra <= CGFloat(min(available, detailPixels)) else { return false }
+        detailPixels -= Int(extra)
+        available -= Int(extra)
+        return true
+    }
+
+    /// Keep extra source texels for the displaced lookup. Vary the upload
+    /// continuously with the footprint instead of switching to a display-sized
+    /// mip just below 1/4 scale. Reserve space for subsequent layers too.
+    func warpSource(_ source: CGRect, target: CGRect, quality: SceneSampling, paintedWave: Bool = false) -> CGRect? {
+        guard source.origin == .zero, source == source.integral,
+              (2...16_384).contains(source.width), (2...16_384).contains(source.height),
+              target.origin == .zero, target == target.integral,
+              (1...source.width).contains(target.width), (1...source.height).contains(target.height) else { return nil }
+        // Allow at least a 2x input grid for large layers so a 4K warp
+        // drawn at 1080p can keep the original upload. A single painted
+        // wave uses one displaced tap. Preserve its source grid up to 4K
+        // to avoid an extra fractional resize. The shared frame allowance
+        // and the reserve for later mip reductions still apply.
+        let layerLimit = max(paintedWave ? 8_388_608 : 6_291_456, 4 * target.width * target.height)
+        let limit = min(max(0, available - 1_048_576), Int(layerLimit))
+        let fit = max(target.width / source.width, target.height / source.height)
+        let factor = min(1, fit * quality.warpDetail,
+                         CGFloat(quality.maximumDimension) / max(source.width, source.height),
+                         sqrt(CGFloat(limit) / (source.width * source.height)))
+        let result = CGRect(x: 0, y: 0, width: floor(source.width * factor), height: floor(source.height * factor))
+        guard result.width >= target.width, result.height >= target.height, result != target,
+              reserveSource(result) else { return nil }
+        return result
+    }
+
+    /// A surface warp may read the original art instead of creating a mip
+    /// pyramid. Charge the whole upload to the same per-frame allowance.
+    func reserveSource(_ rect: CGRect) -> Bool {
+        guard rect.origin == .zero, rect == rect.integral,
+              (1...16_384).contains(rect.width), (1...16_384).contains(rect.height),
+              rect.width * rect.height <= CGFloat(available) else { return false }
+        available -= Int(rect.width * rect.height)
+        return true
+    }
 
     /// Metal generates a full pyramid for any mesh that can minify. Use the
     /// same bounded allowance as flat layers, across all batches in a frame.
@@ -23,6 +161,16 @@ final class SceneLayerSampling {
         }
         guard cost > 0, cost <= available else { return false }
         available -= cost
+        return true
+    }
+
+    /// Same cost as place() with a single level of reduction. The Metal
+    /// compositor can interpolate those samples in the destination tile.
+    func reserveHalfLevel(_ size: CGSize, clip: CGRect, fractional: Bool) -> Bool {
+        let half = Self.nextSize(size)
+        let pixels = half.width * half.height + (fractional ? clip.width * clip.height : 0)
+        guard pixels <= CGFloat(available) else { return false }
+        available -= Int(pixels)
         return true
     }
 

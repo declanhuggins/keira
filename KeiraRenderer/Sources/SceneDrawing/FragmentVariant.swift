@@ -36,6 +36,7 @@ struct FragmentVariant {
     /// These names select built-in numeric operations. They are never
     /// resolved as paths, expanded as source, or passed to a compiler.
     enum Library: String {
+        case vertex = "\"common_vertex.h\""
         case common = "\"common.h\""
         case fragment = "\"common_fragment.h\""
         case blending = "\"common_blending.h\""
@@ -55,7 +56,7 @@ struct FragmentVariant {
     private(set) var libraries = Set<Library>()
 
     init(_ raw: String, combos: Object, bound: Set<Int>, bindings: Bindings,
-         siblings: FragmentCombinations.Flags? = nil) throws {
+         siblings: FragmentCombinations.Flags? = nil, vertex: Bool = false) throws {
         guard raw.utf8.count <= 32_768, combos.count <= 32 else {
             throw SceneDrawingError.budget("fragment source or combinations")
         }
@@ -83,9 +84,11 @@ struct FragmentVariant {
                 let statement = code.dropFirst().trimmingCharacters(in: .whitespaces)
                 let name = String(statement.prefix(while: { $0.isLetter }))
                 let argument = statement.dropFirst(name.count).trimmingCharacters(in: .whitespaces)
+                guard !vertex || name == "include" else { throw SceneDrawingError.unsupported("vertex directive") }
                 switch name {
                 case "include":
-                    guard let library = Library(rawValue: argument) else {
+                    guard let library = Library(rawValue: argument),
+                          vertex ? library == .vertex : library != .vertex else {
                         throw SceneDrawingError.unsupported("fragment directive include")
                     }
                     guard active, branch.isEmpty, source.isEmpty, libraries.insert(library).inserted else {

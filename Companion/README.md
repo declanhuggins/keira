@@ -32,7 +32,7 @@ development fixture.
 Install [Node.js 20 or newer](https://nodejs.org/), open PowerShell, then:
 
 ```powershell
-cd C:\path\to\wallpaper-engine\Companion
+cd C:\path\to\keira\Companion
 npm test
 node .\src\cli.js scan
 node .\src\cli.js serve --host 0.0.0.0
@@ -47,8 +47,11 @@ node .\src\cli.js serve --steam-root "D:\Apps\Steam" --host 0.0.0.0
 
 The Windows service prints its port (43196 by default) and a generated pairing
 token.
-The token is persisted under `%LOCALAPPDATA%\KEIRA Companion\pairing-token`
-so a paired client does not break on every restart. A different location can be
+The token is persisted under `%LOCALAPPDATA%\Keira Companion\pairing-token`
+so pairing survives restarts. On an upgrade, the bridge renames the original
+directory in place. If the move fails, it keeps using the existing files. If
+both directories exist separately, it uses the new one and leaves the original
+untouched. A different location can be
 selected with `--token-file`. Workshop requests are stored beside it in
 `requests.json` by default; use `--request-file` to select another location.
 The installed command is `keira-companion`.

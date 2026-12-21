@@ -268,7 +268,12 @@ def main():
     parser.add_argument("--candidate", type=Path, required=True, help="In-tree provider .app")
     parser.add_argument("--report", type=Path, help="Write JSON to a new file outside source directories")
     args = parser.parse_args()
-    binaries = [app.resolve() / "Contents/MacOS/KEIRASceneRenderer" for app in (args.reference, args.candidate) if app]
+    binaries = []
+    for app in (args.reference, args.candidate):
+        if app:
+            directory = app.resolve() / "Contents/MacOS"
+            binary = directory / "KeiraSceneRenderer"
+            binaries.append(binary if binary.is_file() else directory / "KEIRASceneRenderer")
     hashes = [hashlib.sha256(path.read_bytes()).hexdigest() for path in binaries]
     recorded = None
     if args.recorded_reference:

@@ -3,11 +3,11 @@ import SwiftUI
 struct HomeView: View {
     @Environment(AppModel.self) private var model
     @State private var discoverStore = DiscoverStore()
-    @ScaledMetric(relativeTo: .body) private var compactTileLength = KEIRATheme.compactTileLength
+    @ScaledMetric(relativeTo: .body) private var compactTileLength = KeiraTheme.compactTileLength
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: KEIRATheme.sectionSpacing) {
+            VStack(alignment: .leading, spacing: KeiraTheme.sectionSpacing) {
                 header
                 if let recentPreview = model.lastPreviewedProject {
                     continuePreview(recentPreview)
@@ -23,7 +23,7 @@ struct HomeView: View {
                 hostSection
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, KEIRATheme.pageInset)
+            .padding(.horizontal, KeiraTheme.pageInset)
             .padding(.bottom, 140)
         }
         .background(AuroraBackdrop())
@@ -44,7 +44,7 @@ struct HomeView: View {
                 .frame(width: 48, height: 48)
                 .keiraGlass(
                     cornerRadius: 17,
-                    tint: KEIRATheme.motionViolet.opacity(0.28),
+                    tint: KeiraTheme.motionViolet.opacity(0.28),
                     interactive: true
                 )
             }
@@ -72,21 +72,21 @@ struct HomeView: View {
 
     private func continuePreview(_ project: WallpaperProject) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            KEIRASectionHeader(
+            KeiraSectionHeader(
                 title: "Continue preview",
                 subtitle: "Last opened in Keira"
             )
             Button {
                 model.play(project)
             } label: {
-                KEIRAMediaTile(
+                KeiraMediaTile(
                     title: project.title,
                     prominence: .hero
                 ) {
                     ProjectArtwork(project: project)
                 }
             }
-            .buttonStyle(KEIRATileButtonStyle())
+            .buttonStyle(KeiraTileButtonStyle())
             .accessibilityHint("Reopens the full-screen wallpaper preview")
         }
     }
@@ -95,7 +95,7 @@ struct HomeView: View {
         VStack(alignment: .leading, spacing: 20) {
             Image(systemName: "sparkles.rectangle.stack.fill")
                 .font(.system(size: 46))
-                .foregroundStyle(KEIRATheme.auroraCyan, KEIRATheme.motionViolet)
+                .foregroundStyle(KeiraTheme.auroraCyan, KeiraTheme.motionViolet)
             Text("Your next world is one tap away")
                 .font(.largeTitle.bold())
             Text("Browse Wallpaper Engine community artwork, then let your paired desktop render a full-quality iPhone wallpaper with the complete Keira engine.")
@@ -113,14 +113,14 @@ struct HomeView: View {
         }
         .padding(22)
         .keiraContentSurface(
-            cornerRadius: KEIRATheme.panelCornerRadius,
-            tint: KEIRATheme.motionViolet.opacity(0.08)
+            cornerRadius: KeiraTheme.panelCornerRadius,
+            tint: KeiraTheme.motionViolet.opacity(0.08)
         )
     }
 
     private var featuredSection: some View {
         VStack(alignment: .leading, spacing: 14) {
-            KEIRASectionHeader(
+            KeiraSectionHeader(
                 title: "Trending now",
                 subtitle: "From the Wallpaper Engine Workshop",
                 actionTitle: "See All",
@@ -133,14 +133,14 @@ struct HomeView: View {
                             NavigationLink {
                                 DiscoverDetailView(metadata: metadata)
                             } label: {
-                                KEIRAMediaTile(
+                                KeiraMediaTile(
                                     title: metadata.title
                                 ) {
                                     WorkshopArtwork(metadata: metadata)
                                 }
                                 .frame(width: compactTileLength)
                             }
-                            .buttonStyle(KEIRATileButtonStyle())
+                            .buttonStyle(KeiraTileButtonStyle())
                             WorkshopGetButton(metadata: metadata, presentation: .card)
                                 .padding(8)
                         }
@@ -155,7 +155,7 @@ struct HomeView: View {
 
     private var recentSection: some View {
         VStack(alignment: .leading, spacing: 14) {
-            KEIRASectionHeader(
+            KeiraSectionHeader(
                 title: "Recent wallpapers",
                 subtitle: "Ready on this iPhone",
                 actionTitle: "See All",
@@ -167,13 +167,13 @@ struct HomeView: View {
                         Button {
                             model.play(project)
                         } label: {
-                            KEIRAMediaTile(
+                            KeiraMediaTile(
                                 title: project.title,
                                 trailingBadge: model.isFavorite(project)
                                     ? .init(
                                         title: "Favorite",
                                         systemImage: "heart.fill",
-                                        tint: KEIRATheme.hearthCopper
+                                        tint: KeiraTheme.hearthCopper
                                     )
                                     : nil
                             ) {
@@ -181,7 +181,7 @@ struct HomeView: View {
                             }
                             .frame(width: compactTileLength)
                         }
-                        .buttonStyle(KEIRATileButtonStyle())
+                        .buttonStyle(KeiraTileButtonStyle())
                     }
                 }
                 .scrollTargetLayout()
@@ -194,7 +194,7 @@ struct HomeView: View {
         HStack(spacing: 14) {
             Image(systemName: "macbook.and.iphone")
                 .font(.title2)
-                .foregroundStyle(KEIRATheme.auroraCyan)
+                .foregroundStyle(KeiraTheme.auroraCyan)
                 .frame(width: 46, height: 46)
                 .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             VStack(alignment: .leading, spacing: 3) {

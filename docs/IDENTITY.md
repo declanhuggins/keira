@@ -4,7 +4,9 @@ Use **Keira** in app names, interface text, and web copy. The original
 expansion, *Keira Engine for Interactive Rendering & Animation*, explains
 the name. The Mac app and its executable are both named `Keira`. The packaged
 provider and extension use `KeiraWallpaperProvider` and `KeiraWallpaperExtension`.
-Keep the Swift module, icon asset and signed identifiers stable. The installer
+Use `Keira` for the Swift module and shared icon, `KeiraSceneRenderer` for
+the bundled helper and `Keira` in type names, functions and license notices.
+Keep signed identifiers stable. The installer
 normalizes Library folder casing on case-insensitive volumes. Existing data on
 case-sensitive volumes stays in its original directory. The primary domain is
 [keiraengine.com](https://keiraengine.com). The app opens stable links on
@@ -39,7 +41,7 @@ of the website.
 - Screen saver: `com.keiraengine.keira.screensaver`
 - Scene renderer: `com.keiraengine.keira.scene-renderer`
 - Windows companion Keychain service: `com.keiraengine.keira.companion`
-- Scene provider marker: `KEIRASceneProviderProtocolVersion`
+- Scene provider marker: `KeiraSceneProviderProtocolVersion`
 - Scene provider environment namespace: `KEIRA_SCENE_*`
 - Companion package and command: `keira-windows-companion` and
   `keira-companion`
@@ -49,9 +51,17 @@ Keira owns these user-visible locations:
 - `~/Library/Application Support/Keira`
 - `~/Library/Caches/Keira`
 - `~/Library/Logs/Keira`
-- `~/Library/Screen Savers/KEIRA.saver`
-- `%LOCALAPPDATA%\KEIRA Companion` on Windows
-- `Application Support/KEIRA` inside the iOS application container
+- `~/Library/Screen Savers/Keira.saver`
+- `%LOCALAPPDATA%\Keira Companion` on Windows
+- `Application Support/Keira` inside the iOS application container
+
+The live updater normalizes the case of existing Library directories,
+the shader cache and the installed screen saver on case-insensitive volumes.
+It preserves distinct paths on case-sensitive volumes. New bundles use
+`KeiraAbsoluteSceneFraming` and the title-case provider marker. The host
+can read the earlier spellings from existing providers. Keep the lowercase
+reverse-DNS identifiers, environment variables and compiler flags stable.
+Recreate any Shortcuts made with prerelease iOS action identifiers.
 
 The application does not ship aliases for another product identity. Changing
 any identifier above is a coordinated signing and data-boundary change and must
@@ -84,7 +94,7 @@ active, the signed provider update remains pending until the process exits
 naturally, unless an explicit `--restart-provider` requests termination of
 the verified extension. When dormant, the updater replaces and registers the provider before
 arming bounded receipt recovery. An already-installed
-`~/Library/Screen Savers/KEIRA.saver` is refreshed only when its bytes changed.
+`~/Library/Screen Savers/Keira.saver` is refreshed only when its bytes changed.
 
 The [Mac distribution workflow](MAC_RELEASES.md) uses a notarized ZIP and an optional signed Sparkle feed. The experimental provider remains a separate development install. There is no app group, login-item helper or LaunchAgent. Launch at login
 uses `SMAppService.mainApp` from the main app. New distribution surfaces must

@@ -6,6 +6,19 @@ import XCTest
 @testable import SceneDrawing
 
 final class ParticleRopeTests: XCTestCase {
+    func testSparseControlPointSlotsKeepIDsAndChargeHoles() throws {
+        let point: Object = ["id": 3, "offset": "1 2 3"]
+        let system: Object = ["controlpoint": [NSNull(), point, NSNull()] as [Any]]
+        let points = try system.particleControlPoints()
+        let bindings = try Bindings([:])
+        XCTAssertEqual(try ParticleAnchor(id: 3, points: points, bindings: bindings).offset.x, 1)
+        XCTAssertThrowsError(try ParticleAnchor(id: 1, points: points, bindings: bindings))
+        let invalid: Object = ["controlpoint": [false]]
+        XCTAssertThrowsError(try invalid.particleControlPoints())
+        let over: Object = ["controlpoint": Array(repeating: NSNull(), count: 33)]
+        XCTAssertThrowsError(try over.particleControlPoints())
+    }
+
     private func fixture(_ renderer: Object, extraRenderer: Object? = nil, instance: Object = [:],
                          emitter: Object, initializer: Object,
                          points: [Object] = [["id": 0], ["id": 1, "offset": "40 0 0"]],
@@ -40,6 +53,36 @@ final class ParticleRopeTests: XCTestCase {
         })
         XCTAssertLessThanOrEqual(output.count, system.capacity)
         return output
+    }
+
+    func testInstanceControlPointSpaceAndPointerLock() throws {
+        func emit(_ flags: Int, enabled: Bool = true) throws -> CGRect {
+            let system = try fixture(["name": "sprite"], instance: ["controlpoint1": "24 19 0", "enabled": enabled],
+                                     emitter: ["name": "boxrandom", "instantaneous": 1, "rate": 0,
+                                               "controlpoint": 1, "distancemax": "0 0 0"],
+                                     initializer: ["name": "sizerandom", "min": 4],
+                                     points: [["id": 1, "offset": "3 0 0", "flags": flags]])
+            return try XCTUnwrap(segments(system, time: 0, pointer: CGPoint(x: 9, y: 13)).first)
+        }
+        XCTAssertEqual(try emit(0).midX, 64, accuracy: 0.001)
+        XCTAssertEqual(try emit(0, enabled: false).midX, 43, accuracy: 0.001)
+        XCTAssertEqual(try emit(2).midX, 24, accuracy: 0.001)
+        XCTAssertEqual(try emit(1).midX, 12, accuracy: 0.001)
+    }
+
+    func testPointOverrideKeepsOperatorOffsetAndRecomputesSpace() throws {
+        let bindings = try Bindings([:])
+        let spec: Object = ["controlpoint": [["id": 1, "offset": "2 0 0", "flags": 2] as Object]]
+        let points = try ParticleControlPoints(spec, overrides: ["controlpoint1": [120, 20, 0]], bindings: bindings)
+        let camera = CGAffineTransform(scaleX: 2, y: 2)
+        let matrix = camera.translatedBy(x: 100, y: 20).scaledBy(x: -2, y: 1)
+        let local = points.positions(at: 0, transform: matrix, camera: camera)
+        XCTAssertEqual(local[1]?.x, -10)
+        let force = try ParticleAttraction(["controlpoint": 1, "origin": "20 0 0", "scale": 1, "threshold": 20],
+                                           system: spec, bindings: bindings)
+        XCTAssertEqual(force.acceleration(at: .zero, pointer: nil, points: local).x, 0.5, accuracy: 0.001)
+        XCTAssertEqual(force.acceleration(at: .zero, pointer: nil), .zero)
+        XCTAssertTrue(points.positions(at: 0, transform: .init(scaleX: 0, y: 0), camera: camera).isEmpty)
     }
 
     func testCursorRopeUsesBirthPositionAndForgetsStaleMotion() throws {
@@ -111,6 +154,68 @@ final class ParticleRopeTests: XCTestCase {
         XCTAssertEqual(result.map(\.midX), [62.5, 67.5, 72.5, 77.5])
         XCTAssertEqual(try segments(system, time: 0.25).last?.maxX, 50)
         XCTAssertEqual(try segments(system, time: 1), result)
+    }
+
+    func testTrailUsesOneTextureAcrossTheEntireTravelWindow() throws {
+        let trail = try ParticleRope(["length": 0.4, "segments": 4], isTrail: true,
+                                     capacity: 1, bindings: Bindings([:]))
+        let pass = try SpritePass()
+        let bounds = CGRect(x: 0, y: 0, width: 80, height: 16)
+        var canvas = CIImage(color: .black).cropped(to: bounds)
+        // Only the head quarter emits light. Tiling the whole texture
+        // onto each segment would produce four isolated bright dashes.
+        let texture = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 48, width: 8, height: 16))
+            .composited(over: CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: 8, height: 64)))
+        let batch = pass.batch(bounds, over: canvas, normalMap: nil, refraction: 0, budget: ParticleFrameBudget())
+        let points = (0...4).map { Vector(Double(1 + 4 * $0), 2, 0, 0) }
+        XCTAssertTrue(try trail.drawTrail(points, firstFraction: 1, width: 4, tint: .white, alpha: 1,
+                                          image: texture, transform: .init(scaleX: 4, y: 4),
+                                          camera: .identity, blend: .normal, canvas: &canvas, batch: batch, sink: nil))
+        XCTAssertEqual(batch.instances.count, 4)
+        XCTAssertEqual(batch.runs.count, 1)
+        let image = try pass.draw(batch, over: canvas, normalMap: nil, refraction: 0)
+        var pixels = [UInt8](repeating: 0, count: 80 * 16 * 4)
+        CIContext().render(image, toBitmap: &pixels, rowBytes: 320, bounds: bounds, format: .RGBA8,
+                           colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+        XCTAssertEqual([16, 32, 48, 64].map { pixels[(8 * 80 + $0) * 4] }, [0, 0, 0, 255])
+        XCTAssertEqual((0..<16).filter { pixels[($0 * 80 + 64) * 4] > 0 }.count, 4)
+    }
+
+    func testGrowingAndTurningRibbonSharesEdgesAndPartialUVs() throws {
+        let trail = try ParticleRope(["length": 1, "segments": 4], isTrail: true,
+                                     capacity: 1, bindings: Bindings([:]))
+        let bounds = CGRect(x: 0, y: 0, width: 40, height: 40)
+        let batch = SpriteBatch(bounds)
+        var canvas = CIImage(color: .black).cropped(to: bounds)
+        let path = [Vector(4, 10, 0, 0), Vector(12, 10, 0, 0), Vector(12, 26, 0, 0)]
+        let image = CIImage(color: .white).cropped(to: CGRect(x: 6, y: 3, width: 8, height: 8))
+        XCTAssertTrue(try trail.drawTrail(path, firstFraction: 0.5, width: 4, tint: .white, alpha: 1,
+                                          image: image, transform: .identity, camera: .identity, blend: .normal,
+                                          canvas: &canvas, batch: batch, sink: nil))
+        let a = try XCTUnwrap(batch.instances.first), b = try XCTUnwrap(batch.instances.last)
+        XCTAssertEqual(a.tile.y, 0.625)
+        XCTAssertEqual(a.tile.w, b.tile.y)
+        XCTAssertEqual(b.tile.w, 1)
+        XCTAssertEqual(a.placement.x + a.axes.z, b.placement.x)
+        XCTAssertEqual(a.placement.y + a.axes.w, b.placement.y)
+        XCTAssertEqual(a.axes.x + a.placement.z, b.axes.x)
+        XCTAssertEqual(a.axes.y + a.placement.w, b.axes.y)
+    }
+
+    func testOneAxisSpherePreservesItsRadiusAndUsesBothSidesOfTheLine() throws {
+        for (axis, cone) in [("1 0 0", 0), ("0 1 0", 1)] {
+            let system = try fixture(["name": "sprite"],
+                                     emitter: ["name": "sphererandom", "rate": 0, "instantaneous": 64,
+                                               "directions": axis, "distancemin": 10, "distancemax": 30, "cone": cone],
+                                     initializer: ["name": "sizerandom", "min": 2])
+            let frames = try segments(system, time: 0.5)
+            XCTAssertEqual(frames.count, 64)
+            let offsets = frames.map { (axis == "1 0 0" ? $0.midX : $0.midY) - 40 }
+            XCTAssertTrue(offsets.allSatisfy { (10...30).contains(abs($0)) })
+            XCTAssertTrue(offsets.contains { $0 < -20 })
+            XCTAssertTrue(offsets.contains { $0 > 20 })
+            XCTAssertTrue(frames.allSatisfy { (axis == "1 0 0" ? $0.midY : $0.midX) == 40 })
+        }
     }
 
     func testVortexAndLegacySignsPreserveRadius() throws {

@@ -2,10 +2,10 @@
 
 import CoreImage
 
-/// Approximate the exported adjustment controls in the renderer's working
-/// color space. Opacity and channel influence interpolate each matrix row
-/// against its identity row. A separate mask limits the whole adjustment.
-struct WorkshopColorGrade {
+/// Evaluate the exported adjustment controls in display RGB. Opacity and
+/// channel influence interpolate each matrix row against its identity row.
+/// A separate mask limits the whole adjustment.
+final class WorkshopColorGrade {
     private let brightness, contrast, saturation, opacity, channels: Track
     private let gamma, temperature, tint: Track
     private let mask: Texture?
@@ -48,9 +48,15 @@ struct WorkshopColorGrade {
         guard alpha > 0, weights.x > 0 || weights.y > 0 || weights.z > 0 else { return input }
         let kelvin = 6500 + temperature.at(time).x.clamped(to: -1...1) * 4000 * alpha
         let shift = tint.at(time).x.clamped(to: -1...1) * 100 * alpha
-        var image = input
+        // A lazy filter can be evaluated by either the display compositor
+        // or a linear-light mesh upload. Keep the same mid-gray contrast
+        // pivot and gamma in both paths.
+        guard let display = CGColorSpace(name: CGColorSpace.extendedSRGB),
+              var image = input.matchedFromWorkingSpace(to: display) else {
+            throw SceneDrawingError.unsupported("color grading input space")
+        }
         if kelvin != 6500 || shift != 0 {
-            image = input.applyingFilter("CITemperatureAndTint", parameters: [
+            image = image.applyingFilter("CITemperatureAndTint", parameters: [
                 "inputNeutral": CIVector(x: 6500, y: 0), "inputTargetNeutral": CIVector(x: kelvin, y: shift)
             ])
         }
@@ -58,9 +64,13 @@ struct WorkshopColorGrade {
         if power != 1 {
             image = image.applyingFilter("CIGammaAdjust", parameters: ["inputPower": 1 + (power - 1) * alpha])
         }
-        let gain = 1 + contrast.at(time).x.clamped(to: -1...3)
+        // Scale the graded signal, including the contrast pivot. An additive
+        // bias would turn the dark background of a pulsing video gray.
+        let exposure = 1 + brightness.at(time).x.clamped(to: -1...1)
+        let slope = 1 + contrast.at(time).x.clamped(to: -1...3)
+        let gain = exposure * slope
         let color = 1 + saturation.at(time).x.clamped(to: -1...3)
-        let offset = brightness.at(time).x.clamped(to: -1...1) + 0.5 * (1 - gain)
+        let offset = 0.5 * exposure * (1 - slope)
         let luma = Vector(0.2126, 0.7152, 0.0722, 0)
         var matrix = [String: CIVector]()
         var bias = Vector.zero
@@ -72,7 +82,10 @@ struct WorkshopColorGrade {
             bias[i] = offset * amount
         }
         matrix["inputBiasVector"] = CIVector(x: bias.x, y: bias.y, z: bias.z, w: 0)
-        let result = image.applyingFilter("CIColorMatrix", parameters: matrix).cropped(to: input.extent)
+        let graded = image.applyingFilter("CIColorMatrix", parameters: matrix).cropped(to: input.extent)
+        guard let result = graded.matchedToWorkingSpace(from: display) else {
+            throw SceneDrawingError.unsupported("color grading output space")
+        }
         guard let mask else { return result }
         let matte = mask.frame(at: time)
         let placement = CGAffineTransform(translationX: input.extent.minX, y: input.extent.minY)

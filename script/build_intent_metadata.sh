@@ -7,22 +7,22 @@ config="$2"
 arch="$(uname -m)"
 mode=Debug
 [[ "$config" != release ]] || mode=Release
-objects="$PWD/.build/out/Intermediates.noindex/KEIRA.build/$mode/KEIRA-p.build/Objects-normal/$arch"
+objects="$PWD/.build/out/Intermediates.noindex/Keira.build/$mode/Keira-p.build/Objects-normal/$arch"
 tool="$(xcrun --find appintentsmetadataprocessor)"
 list=$(mktemp)
 trap 'rm -f "$list"' EXIT
 if [[ -s "$objects/WallpaperIntents.swiftconstvalues" ]]; then
   printf '%s\n' "$objects/WallpaperIntents.swiftconstvalues" > "$list"
-elif [[ -s "$objects/KEIRA-primary.swiftconstvalues" ]]; then
-  printf '%s\n' "$objects/KEIRA-primary.swiftconstvalues" > "$list"
+elif [[ -s "$objects/Keira-primary.swiftconstvalues" ]]; then
+  printf '%s\n' "$objects/Keira-primary.swiftconstvalues" > "$list"
 else
   echo "Missing App Intents build metadata in $objects" >&2
   exit 1
 fi
 "$tool" --toolchain-dir "$(dirname "$(dirname "$(dirname "$tool")")")" \
-  --module-name KEIRA --sdk-root "$(xcrun --sdk macosx --show-sdk-path)" \
+  --module-name Keira --sdk-root "$(xcrun --sdk macosx --show-sdk-path)" \
   --xcode-version "$(xcodebuild -version | awk '/Build version/ {print $NF}')" \
   --platform-family macOS --deployment-target 14.0 --target-triple "$arch-apple-macos14.0" \
-  --output "$dest" --source-file-list "$objects/KEIRA.SwiftFileList" \
+  --output "$dest" --source-file-list "$objects/Keira.SwiftFileList" \
   --swift-const-vals-list "$list" --force --deployment-aware-processing
 test -s "$dest/Metadata.appintents/extract.actionsdata"

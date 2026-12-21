@@ -255,6 +255,6 @@ private struct LayerReference: @unchecked Sendable { let value: CALayer }
         } catch { writer.cancelWriting(); throw error }
     }
     nonisolated static func probeError(_ message: String) -> NSError {
-        NSError(domain: "KEIRAPresentationProbe", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
+        NSError(domain: "KeiraPresentationProbe", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
     }
 }

@@ -33,39 +33,102 @@ struct LayerEffect {
     private var lens: WorkshopLens?
     private var trail: TemporalBlur?
     private var fluid: FluidEffect?
-    private var relativeRadius = false
+    private var coarseBlur: CompositionBlur?
     private var blurScale: Track?
+    private var verticalBlurScale: Track?
+    var requiresCompletion: Bool {
+        // Other Core Image filters only build lazy graphs. Foreign fragment
+        // queues, fluid simulation and history reads consume the pixels now.
+        !programs.isEmpty || trail != nil || fluid != nil
+    }
+    var generatesAudioBars: Bool { audioBars != nil }
+    var usesWaterCaustics: Bool { surface?.isWaterCaustics == true }
+    func castsShine(at time: Double) -> Bool { surface?.isStockShine == true && visible.at(time).x != 0 }
+
+    /// A full-texel Gaussian on both axes before Shine already smooths
+    /// glyph coverage. A second mip reduction smears narrow strokes into
+    /// the glow. Keep normal filtering for masks and sub-texel kernels.
+    static func prefilteredCaption(_ effects: [LayerEffect], at time: Double) -> Bool {
+        guard effects.count == 2, effects[1].castsShine(at: time) else { return false }
+        let blur = effects[0]
+        guard blur.mask == nil, blur.visible.at(time).x != 0,
+              let x = blur.blurScale, let y = blur.verticalBlurScale,
+              x.isConstant, y.isConstant else { return false }
+        return abs(x.at(time).x) >= 1 && abs(y.at(time).y) >= 1
+    }
+    var isSinglePaintedWave: Bool { following.isEmpty && surface?.isPaintedWave == true }
+    var usesCursorRipple: Bool { filter?.ripple != nil }
+    func clearsSilentBars(at time: Double) -> Bool {
+        audioBars?.hasBaseline(at: time) == false && visible.at(time).x != 0
+    }
+
+    // These operations only remap samples, so a silent bar generator
+    // followed by one of them still contributes exactly transparent black.
+    var preservesSilence: Bool {
+        guard programs.isEmpty, following.isEmpty, filter == nil else { return false }
+        if let surface { return surface.isScroll || operation == .fisheye }
+        return operation == .fisheye || operation == .scroll
+    }
+
+    var isFixedImageFilter: Bool {
+        isStatic && independentOfCanvas && referenceID == nil && fragmentCount == 0 && !usesSpectrum
+    }
+    var directLight: Bool { surface?.directLight == true }
+    var usesProjectedNoise: Bool { filter?.usesProjectedNoise == true }
     var independentOfCanvas: Bool { programs.isEmpty && filter?.independentOfCanvas != false }
     var referenceID: Int? { surface?.referenceID ?? filter?.referenceID }
     var usesSpectrum: Bool { audioBars != nil || surface?.usesSpectrum == true || filter?.usesSpectrum == true || following.contains(where: \.usesSpectrum) }
     var passCount: Int { fluid == nil ? max(1, programs.count) : FluidEffect.passCount }
-    var fragmentCount: Int { programs.count + (surface == nil && fluid == nil ? 0 : 1) }
+    var canAlignWarp: Bool {
+        guard let surface, surface.canAlignWarp, referenceID == nil else { return false }
+        return following.allSatisfy(\.canAlignWarp)
+    }
+
+    func samplesSource(at scale: CGFloat) -> Bool {
+        visible.isConstant && visible.at(0).x != 0 && surface?.samplesSource(at: scale) == true && referenceID == nil
+    }
+
+    var fragmentCount: Int {
+        let native = surface != nil || fluid != nil || coarseBlur != nil || verticalBlurScale != nil || usesCursorRipple
+        return programs.count + (native || usesProjectedNoise ? 1 : 0)
+    }
 
     /// Two consecutive unconditional Metal passes keep just the second
     /// texture in the lazy canvas. The first texture is only a temporary
     /// input. Charge both to the frame's pixel budget in all cases.
     static func retainedPasses(_ effects: [LayerEffect]) -> Int {
-        var total = 0, previousSurface = false
+        var total = 0, previousSurface = false, throughTrail = false
         for effect in effects {
-            let materializes = effect.surface != nil && effect.visible.isConstant
-                && effect.visible.at(0).x != 0 && effect.referenceID == nil
-            if previousSurface && materializes {
+            let unconditional = effect.visible.isConstant && effect.visible.at(0).x != 0 && effect.referenceID == nil
+            let materializes = effect.surface != nil && unconditional
+            // An intervening temporal pass retains its own history. The
+            // next unconditional shader consumes the lazy mix, releasing
+            // the first surface. Never cross a second trail or a bypass.
+            if previousSurface && !throughTrail && effect.trail != nil && unconditional {
+                total += effect.passCount
+                throughTrail = true
+                continue
+            }
+            if previousSurface && materializes && (!throughTrail || effect.surface?.startsChain == true) {
                 previousSurface = false
             } else {
                 total += effect.passCount
                 previousSurface = materializes
             }
+            throughTrail = false
         }
         return total
     }
 
     var isStatic: Bool {
-        guard audioBars == nil, trail == nil, fluid == nil, blurScale?.isConstant != false, visible.isConstant,
+        guard audioBars == nil, trail == nil, fluid == nil, blurScale?.isConstant != false,
+              verticalBlurScale?.isConstant != false, visible.isConstant,
               amount.isConstant, radius.isConstant, speed.isConstant,
               tint.isConstant, mask?.isAnimated != true, center.isConstant, wavelength.isConstant,
               angle.isConstant, programs.allSatisfy(\.isStatic) else { return false }
         if let surface { return surface.isStatic && following.allSatisfy(\.isStatic) }
         if let filter { return filter.isStatic }
+        if let coarseBlur { return coarseBlur.isStatic }
         if let colorGrade { return colorGrade.isStatic }
         if let gradient { return gradient.isStatic }
         if let lens { return lens.isStatic }
@@ -80,6 +143,7 @@ struct LayerEffect {
     /// one Metal dispatch. Keep reference reads, history, variable visibility,
     /// and neighbourhood filters as barriers in the original paint order.
     static func coalesce(_ effects: [LayerEffect]) -> [LayerEffect] {
+        let effects = effects.filter { !$0.visible.isConstant || $0.visible.at(0).x != 0 }
         var passes: [LayerEffect] = []
         guard let owner = effects.lazy.compactMap(\.surface).first(where: \.startsChain) else { return effects }
         for var effect in effects {
@@ -96,31 +160,57 @@ struct LayerEffect {
         return passes
     }
 
+    // Some saved combine passes spell out the original incoming texture.
+    // Resolve only the owner's two scratch buffers, never an arbitrary RT.
+    static func isLocalSampler(_ item: Any, layerID: Int?) -> Bool {
+        guard let id = layerID, id >= 0, let name = (item as? String)?.lowercased() else { return false }
+        let prefix = "_rt_imagelayercomposite_\(id)_"
+        return name == prefix + "a" || name == prefix + "b"
+    }
+
     init?(_ original: Object, bindings: Bindings, resources: SceneResources, layerID: Int? = nil) throws {
-        visible = try bindings.track(original, "visible", .white)
-        if visible.isConstant && visible.at(0).x == 0 { return nil }
+        visible = try bindings.effectVisibility(original)
+        if visible.isConstant && visible.at(0).x == 0 {
+            // A disabled pass can still publish shared values. Bind its
+            // scripted parameters through the normal typed effect layout,
+            // without inserting a draw or merging it into a visible pass.
+            let parameters = (original["passes"] as? [Object] ?? []).compactMap { $0["constantshadervalues"] as? Object }
+            guard parameters.contains(where: { values in
+                values.values.contains { !(($0 as? Object)?["script"] as? String ?? "").isEmpty }
+            }) else { return nil }
+        }
         let originalPath = try original.text("file")
-        let effect = try WorkshopEffect.resolve(path: originalPath, effect: original, resources: resources, layerID: layerID) ?? original
+        let stock = try StockEffectParameters.resolve(original, path: originalPath)
+        let effect = try WorkshopEffect.resolve(path: originalPath, effect: stock, resources: resources, layerID: layerID) ?? stock
         let path = try effect.text("file")
         let parts = path.lowercased().split(separator: "/", omittingEmptySubsequences: false)
         guard parts.count >= 3, parts[0] == "effects", parts.last == "effect.json" else {
             throw SceneDrawingError.unsupported("layer effect \(path)")
         }
-        let names = ["blurprecise": "blur", "localcontrast": "sharpen"]
+        let names = ["blurprecise": "blur", "localcontrast": "sharpen", "refract": "refraction"]
         let name = names[String(parts[1])] ?? String(parts[1])
         let operation = parts.count == 3 ? Operation(rawValue: name) ?? .custom : .custom
         self.operation = operation
         let fluidLayout = path.lowercased() == FluidEffect.path
         let authored = try effect.objects("passes", limit: fluidLayout ? FluidEffect.passCount : 16)
         let parameters0 = authored.first?["constantshadervalues"] as? Object ?? [:]
-        if fluidLayout {
+        if parts.count == 3, authored.count == 4, parts[1] == "blur" || parts[1] == "localcontrast" {
+            coarseBlur = try CompositionBlur(authored, bindings: bindings, resources: resources, layerID: layerID,
+                                             localContrast: parts[1] == "localcontrast")
+        } else if fluidLayout {
             fluid = try FluidEffect(effect, passes: authored, resources: resources)
+        } else if name == "tintwave", let pass = try SampledEffectLayout.tint.resolve(
+            path: originalPath, overrides: authored, resources: resources, bindings: bindings
+        ) {
+            surface = try SurfaceEffect(kind: .sampledTint, passes: [pass], bindings: bindings, resources: resources)
         } else if parts.count == 3, WorkshopFilter.names.contains(name) {
-            filter = try WorkshopFilter(name: name, passes: authored, bindings: bindings, resources: resources)
+            filter = try WorkshopFilter(name: name, passes: authored, bindings: bindings, resources: resources, layerID: layerID)
         } else if parts.count == 3, name == "audiobars" {
             audioBars = try WorkshopAudioBars(passes: authored, bindings: bindings)
         } else if parts.count == 3, name == "colorgrading" {
             colorGrade = try WorkshopColorGrade(passes: authored, bindings: bindings, resources: resources)
+        } else if originalPath.lowercased() == "effects/blendgradient/effect.json" {
+            surface = try SurfaceEffect(kind: .gradientBlend, passes: authored, bindings: bindings, resources: resources)
         } else if parts.count == 3, ["blendgradient", "gradientcolor", "cutoutvignette"].contains(name) {
             gradient = try WorkshopGradient(passes: authored, bindings: bindings, resources: resources)
         } else if parts.count == 3, ["lensflaresun", "depthoffield"].contains(name) {
@@ -128,14 +218,21 @@ struct LayerEffect {
         } else if operation == .motionblur, authored.count == 2 {
             trail = try TemporalBlur(authored, bindings: bindings, resources: resources)
         } else if parts.count == 3, let kind = SurfaceEffect.Kind.names[name],
-           !(kind == .spin && parameters0["size"] == nil && parameters0["ratio"] == nil),
-           !(kind == .fringe && parameters0["centerfalloff"] == nil && parameters0["ui_editor_properties_center_falloff"] == nil),
+           !(kind == .spin && parameters0["size"] == nil && parameters0["ratio"] == nil && parameters0["center"] == nil),
+           !(kind == .fringe && (parameters0["amount"] != nil || parameters0["angle"] != nil)
+             && parameters0["centerfalloff"] == nil && authored.first?["combos"] == nil),
            !(kind == .scroll && parameters0["speed"] != nil),
            !(authored.isEmpty && (kind == .pulse || kind == .shake || kind == .scroll)) {
-            surface = try SurfaceEffect(kind: kind, passes: authored, bindings: bindings, resources: resources)
+            if kind == .filmgrain, let pass = try SampledEffectLayout.grain.resolve(
+                path: path, overrides: authored, resources: resources, bindings: bindings
+            ) {
+                surface = try SurfaceEffect(kind: .sampledGrain, passes: [pass], bindings: bindings, resources: resources)
+            } else {
+                surface = try SurfaceEffect(kind: kind, passes: authored, bindings: bindings, resources: resources)
+            }
         }
         if surface != nil || filter != nil || audioBars != nil || colorGrade != nil || gradient != nil ||
-            lens != nil || trail != nil || fluid != nil {
+            lens != nil || trail != nil || fluid != nil || coarseBlur != nil {
             programs = []
             mask = nil
             angle = Track(.zero)
@@ -216,6 +313,22 @@ struct LayerEffect {
                 mask = try resources.image(path)
             }
         }
+        // The second, vertical pass of precise blur has two implicit inputs
+        // (horizontal blur and original art). Its third slot is the painted
+        // coverage, applied after filtering both axes.
+        if operation == .blur, passes.count == 2, let raw = passes[1]["textures"] {
+            guard let textures = raw as? [Any], textures.count <= 8 else {
+                throw SceneDrawingError.invalid("blur textures")
+            }
+            let flags = passes[1]["combos"] as? Object ?? [:]
+            if textures.count > 2, try bindings.scalar(flags, "ENABLEMASK", 1) != 0,
+               !(textures[2] is NSNull), textures[2] as? String != "" {
+                guard mask == nil, let path = textures[2] as? String, !path.lowercased().hasPrefix("_rt_") else {
+                    throw SceneDrawingError.unsupported("blur mask")
+                }
+                mask = try resources.image(path)
+            }
+        }
         self.mask = mask
         var parameters = parameters0
         for (key, raw) in parameters0 where key.hasPrefix("ui_editor_properties_") {
@@ -224,19 +337,29 @@ struct LayerEffect {
             if parameters[field] == nil { parameters[field] = raw }
         }
         if parts[1] == "localcontrast" {
-            blurScale = try bindings.track(parameters, "scale", Vector(repeating: 2), count: 2)
+            let scales = passes.compactMap { ($0["constantshadervalues"] as? Object)?["scale"] }
+            blurScale = try bindings.track(["scale": parameters["scale"] ?? scales.first ?? "2 2"], "scale", .white, count: 2)
             let values = passes.compactMap { ($0["constantshadervalues"] as? Object)?["strength"] }
             parameters = ["strength": values.first ?? 1]
         }
         if operation == .blur, passes.count > 1 {
             let sizes = passes.compactMap { ($0["constantshadervalues"] as? Object)?["scale"] }
             blurScale = try bindings.track(["scale": sizes.first ?? "2 2"], "scale", .white, count: 2)
+            if passes.count == 2 {
+                // The exported precise blur has one authored spacing per axis.
+                verticalBlurScale = try bindings.track(["scale": sizes.last ?? "2 2"], "scale", .white, count: 2)
+                _ = try resources.surfaceRenderer()
+            }
             parameters = ["strength": 1.0]
         }
-        if operation == .fisheye, let distortion = parameters.removeValue(forKey: "distortion") {
-            parameters["strength"] = distortion
-            parameters["radius"] = parameters.removeValue(forKey: "size") ?? 1
-            relativeRadius = true
+        if operation == .fisheye, parameters["distortion"] != nil {
+            // The exported diameter is in normalized layer coordinates.
+            // Older loose effects instead supply a pixel radius to Core Image.
+            guard Set(parameters.keys).isSubset(of: ["center", "distortion", "size"]) else {
+                throw SceneDrawingError.unsupported("fisheye parameter")
+            }
+            surface = try SurfaceEffect(kind: .fisheye, passes: passes, bindings: bindings, resources: resources)
+            parameters.removeAll()
         }
         let allowed: Set<String> = ["strength", "amount", "radius", "speed", "color", "alpha", "angle", "center",
                                     "wavelength", "scale", "direction", operation.rawValue]
@@ -257,20 +380,48 @@ struct LayerEffect {
         }
     }
 
+    var translatesComposition: Bool { following.isEmpty && surface?.translatesComposition == true }
+
+    func compositionPhase(at time: Double) -> CGPoint {
+        guard visible.at(time).x != 0, translatesComposition else { return .zero }
+        return surface?.scrollPhase(at: time) ?? .zero
+    }
+
+    func scrollExtent(_ bounds: CGRect, time: Double) -> CGRect? {
+        guard following.isEmpty, visible.at(time).x != 0 else { return nil }
+        return surface?.scrollExtent(bounds, time: time)
+    }
+
     func apply(to input: CIImage, time: Double, canvas: CIImage, spectrum: [Float] = [],
-               pointer: CGPoint = CGPoint(x: 0.5, y: 0.5), previousLayers: [Int: CIImage] = [:]) throws -> CIImage {
+               implicitBarBackdrop: Bool = false,
+               pointer: CGPoint = CGPoint(x: 0.5, y: 0.5), pointerActive: Bool = true, pointerDown: Bool = false,
+               parallaxPointer: CGPoint? = nil, waterProjection: CGSize? = nil,
+               previousLayers: [Int: CIImage] = [:], grid: WarpGrid? = nil, target: CGRect? = nil, pointScroll: Bool = false,
+               artwork: CIImage? = nil, filtered: Bool = false, sourceTint: Vector = .white,
+               normalized: Bool = false, canvasScale: Double = 1, magnification: CGSize = CGSize(width: 1, height: 1),
+               artworkSize: CGSize? = nil, renderer: SurfaceRenderer? = nil) throws -> CIImage {
         guard visible.at(time).x != 0 else { return input }
         if let filter {
-            return try filter.apply(to: input, time: time, pointer: pointer, spectrum: spectrum, canvas: canvas,
-                                    previousLayers: previousLayers)
+            return try filter.apply(to: input, time: time, pointer: pointer, pointerActive: pointerActive,
+                                    pointerDown: pointerDown, spectrum: spectrum, canvas: canvas,
+                                    previousLayers: previousLayers, renderer: renderer)
         }
-        if let audioBars { return try audioBars.apply(to: input, time: time, spectrum: spectrum) }
+        if let coarseBlur { return try coarseBlur.apply(input, time: time, magnification: magnification) }
+        if let audioBars {
+            return try audioBars.apply(to: input, time: time, spectrum: spectrum, implicitBackdrop: implicitBarBackdrop)
+        }
         if let colorGrade { return try colorGrade.apply(to: input, time: time) }
         if let gradient { return try gradient.apply(to: input, time: time) }
-        if let lens { return try lens.apply(to: input, time: time, pointer: pointer) }
+        if let lens { return try lens.apply(to: input, time: time, pointer: pointer, canvasScale: canvasScale) }
         if let trail { return try trail.apply(to: input, at: time) }
         if let fluid { return try fluid.apply(to: input, time: time, pointer: pointer) }
-        if let surface { return try surface.apply(to: input, time: time, spectrum: spectrum, pointer: pointer, previousLayers: previousLayers, following: following) }
+        if let surface {
+            return try surface.apply(to: input, time: time, spectrum: spectrum, pointer: pointer,
+                                     parallaxPointer: parallaxPointer, waterProjection: waterProjection,
+                                     previousLayers: previousLayers, following: following,
+                                     grid: grid, target: target, pointScroll: pointScroll, artwork: artwork, filtered: filtered,
+                                     sourceTint: sourceTint, normalized: normalized, artworkSize: artworkSize)
+        }
         let bounds = input.extent
         let value = amount.at(time).x
         let width = (blurScale.map { track in
@@ -307,7 +458,7 @@ struct LayerEffect {
             let argument = operation == .whirl ? kCIInputAngleKey : kCIInputScaleKey
             result = input.clampedToExtent().applyingFilter(filter, parameters: [
                 kCIInputCenterKey: origin,
-                kCIInputRadiusKey: (radius.at(time).x * (relativeRadius ? bounds.height : 1)).clamped(to: 1...4096),
+                kCIInputRadiusKey: radius.at(time).x.clamped(to: 1...4096),
                 argument: operation == .whirl ? sin(phase) * value.clamped(to: -8...8) : value.clamped(to: -1...1)
             ])
         case .mirror:
@@ -338,7 +489,43 @@ struct LayerEffect {
                 kCIInputScaleKey: value.clamped(to: -128...128)
             ])
         case .blur:
-            result = input.clampedToExtent().applyingGaussianBlur(sigma: (value * width).clamped(to: 0...64))
+            // Multi-pass composition filters specify the radius on the
+            // authored canvas. A reduced framebuffer covers the same area.
+            // Local filters can follow a warp or an upload that reduced
+            // the source to its display size. Convert from original texels
+            // exactly once, allowing for independent rounding of each axis.
+            let step: CGSize
+            if verticalBlurScale != nil, let artworkSize, artworkSize.width > 0, artworkSize.height > 0 {
+                step = CGSize(width: bounds.width / artworkSize.width, height: bounds.height / artworkSize.height)
+            } else {
+                let factor = blurScale == nil ? 1 : canvasScale
+                step = CGSize(width: factor, height: factor)
+            }
+            // Precise blur spaces a fixed Gaussian kernel farther apart.
+            // Changing sigma instead also changes the peak and loses the
+            // characteristic separated samples at large scale settings.
+            // Reserve input, intermediate and output, plus the largest
+            // permitted mask. Oversized layers keep the lazy CI path.
+            let pixels = bounds.width * bounds.height
+            if let horizontal = blurScale, let vertical = verticalBlurScale, let renderer,
+               bounds == bounds.integral, bounds.origin == .zero, bounds.width <= 16_384, bounds.height <= 16_384,
+               3 * pixels + 4096 * 4096 <= 50_331_648 {
+                let dx = (abs(horizontal.at(time).x) * step.width).clamped(to: 0...64)
+                let dy = (abs(vertical.at(time).y) * step.height).clamped(to: 0...64)
+                if dx == 0 && dy == 0 { return input }
+                return try renderer.blur(input, sigma: 2, mask: mask, time: time,
+                                         spacing: CGSize(width: dx, height: dy))
+            }
+            let sigma = (value * width * max(step.width, step.height) * (verticalBlurScale == nil ? 1 : 2)).clamped(to: 0...64)
+            // Below this threshold a Gaussian's nearest off-center
+            // contribution is below half-precision's smallest subnormal.
+            if sigma < 0.1 { return input }
+            if let renderer, sigma <= 4, input.extent == input.extent.integral,
+               input.extent.origin == .zero, input.extent.width * input.extent.height <= 4_194_304,
+               renderer.stream.texture(for: input) != nil {
+                return try renderer.blur(input, sigma: sigma, mask: mask, time: time)
+            }
+            result = input.clampedToExtent().applyingGaussianBlur(sigma: sigma)
         case .bloom:
             result = input.clampedToExtent().applyingFilter("CIBloom", parameters: [
                 kCIInputRadiusKey: width, kCIInputIntensityKey: value.clamped(to: 0...4)
@@ -405,7 +592,7 @@ struct LayerEffect {
         // Opacity masks scale coverage even when alpha is one. A black mask
         // removes the layer, whereas a black tint mask restores its input.
         let background = operation == .opacity ? CIImage(color: .clear).cropped(to: bounds) : input
-        return filtered.applyingFilter(paint ? "CIBlendWithRedMask" : "CIBlendWithMask", parameters: [
+        return filtered.applyingFilter(paint || operation == .blur ? "CIBlendWithRedMask" : "CIBlendWithMask", parameters: [
             kCIInputBackgroundImageKey: background,
             kCIInputMaskImageKey: matte.transformed(by: scale)
         ]).cropped(to: bounds)

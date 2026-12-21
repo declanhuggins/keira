@@ -39,8 +39,8 @@ if [[ -z "${DEVELOPER_DIR:-}" && "$(/usr/bin/xcode-select -p)" == "/Library/Deve
   fi
 fi
 
-project="$repository_root/iOS/KEIRAiOS.xcodeproj"
-scheme="KEIRAiOS"
+project="$repository_root/iOS/KeiraiOS.xcodeproj"
+scheme="KeiraiOS"
 derived_data="$repository_root/.build/ios-derived-data"
 
 if [[ "$skip_core_tests" == false ]]; then

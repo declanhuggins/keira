@@ -66,7 +66,9 @@ Keira builds the [Swift scene renderer](SCENE_RENDERER_COMPONENT.md) as a separa
 ## Scene renderer boundary
 
 Fresh builds use the in-tree MIT implementation. Its [tested subset](SCENE_RENDERER_COMPONENT.md)
-includes selected 3D, material, media, audio and animation features. The
+includes selected 3D, material, media, audio and animation features. See
+[stock materials and cameras](SCENE_RENDERER_COMPONENT.md#stock-materials-and-cameras)
+for the supported shader pairs, world-space particles and limitations. The
 following advanced playback notes describe the separate compatibility
 build. Shared assets and Workshop content remain user-owned inputs.
 
@@ -126,6 +128,10 @@ desktop capability. See [iOS companion architecture](IOS_COMPANION.md).
 ## Web runtime boundary
 
 Keira blocks remote HTTP(S), WebSocket, FTP, WebRTC, and WebTransport access for untrusted Web projects. Web Workers and Shared Workers are disabled in the current MVP because WebKit content rules do not govern every worker-global transport. As a result, local Web wallpapers that depend on workers are visible but may not function until the renderer moves to a stronger helper-process network sandbox.
+
+With metadata enabled, the Web host uses [Now Playing](WEB_WALLPAPER_NETWORK.md#system-now-playing) for supported sessions. Browsers and other system players are optional and can include private windows. Keira checks individual players when the selected session is paused. Native readers cover Apple Music, Spotify, Swinsian, Apple TV, QuickTime Player and VLC. Core Audio can provide an optional app-name fallback. Metadata availability depends on the publisher and macOS version.
+
+Optional [Web wallpaper services](WEB_WALLPAPER_NETWORK.md) mediate LRCLIB lyrics, Now Playing, Music and Spotify artwork, Open-Meteo current conditions and selected static fonts and images. These per-project options apply to desktop playback only. Other providers and direct network requests remain blocked.
 
 The `audioprocessing` property reflects Keira's Web audio-response setting. Paused Web renderers stop audio capture and media polling. The optional battery cap limits animation callbacks and exposes a lower device pixel ratio to canvases that size their backing buffers from that API. CSS layout retains its full viewport.
 

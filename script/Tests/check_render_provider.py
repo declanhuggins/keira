@@ -56,7 +56,7 @@ def test(app, root):
              "objects": [{"id": 1, "image": "white.png", "size": "640 360",
                           "color": {"user": "tint", "value": "1 0 0"}}]}
     (root / "scene.pkg").write_bytes(package({"scene.json": json.dumps(scene).encode(), "white.png": png()}))
-    binary = Path(app) / "Contents/MacOS/KEIRASceneRenderer"
+    binary = Path(app) / "Contents/MacOS/KeiraSceneRenderer"
     status = root / ("status-%s.json" % uuid.uuid4())
     poster = root / (".scene-first-frame-%s.png" % uuid.uuid4())
     token = str(uuid.uuid4())
@@ -80,7 +80,7 @@ def test(app, root):
                         assert result["token"] == token and result["pid"] == child.pid
                         return result
                 if child.poll() is not None:
-                    break
+                    raise AssertionError(("Provider exited before receipt", child.returncode, request, result))
                 time.sleep(.01)
             raise AssertionError(("Provider receipt timeout", request, result))
 
@@ -128,13 +128,18 @@ def test(app, root):
         wait_for_pixel(green)
         bad.write_text(project.read_text())
         (other / "scene.pkg").write_bytes((root / "scene.pkg").read_bytes())
-        change["requestToken"] = str(uuid.uuid4())
-        send(**change)
-        replacement = wait_for_status(change["requestToken"])
-        assert replacement["status"] == "ready", replacement
-        assert replacement["previewSurfaceID"] == receipt["previewSurfaceID"]
-        assert new_poster.read_bytes()[16:24] == struct.pack(">II", 640, 360)
-        wait_for_pixel(red)
+        # Exercise repeated off-main first-frame draws, including returning
+        # to the original graph after the initial rejected switch.
+        for manifest, tint, expected in [(bad, "1 0 0", red), (project, "0 1 0", green)] * 2:
+            snapshot = root / (".scene-first-frame-%s.png" % uuid.uuid4())
+            change.update(requestToken=str(uuid.uuid4()), projectManifestPath=str(manifest),
+                          fallbackSnapshotPath=str(snapshot), properties={"tint": tint})
+            send(**change)
+            replacement = wait_for_status(change["requestToken"])
+            assert replacement["status"] == "ready", replacement
+            assert replacement["previewSurfaceID"] == receipt["previewSurfaceID"]
+            assert snapshot.read_bytes()[16:24] == struct.pack(">II", 640, 360)
+            wait_for_pixel(expected)
         child.stdin.close()
         assert child.wait(timeout=12) == 0
     project.write_text('{"type":"application","file":"start.exe"}')

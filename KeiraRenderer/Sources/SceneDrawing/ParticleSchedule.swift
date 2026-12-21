@@ -2,6 +2,54 @@
 
 import Foundation
 
+/// A live count changes future births without changing the ages of particles
+/// already in flight. Integrate in emitter time so a paused playback clock
+/// never accrues births. Each emitter has its own delay and warmup.
+final class ParticleCountHistory {
+    private struct Sample {
+        let time: Double
+        let area: Double
+    }
+
+    private let track: Track
+    private var samples = [Sample(time: 0, area: 0)]
+    private var lastSceneTime: Double = 0
+
+    init(_ track: Track) { self.track = track }
+
+    func advance(to elapsed: Double, sceneTime: Double) throws -> Double {
+        if sceneTime < lastSceneTime || elapsed < samples[samples.count - 1].time {
+            samples.removeSubrange(1...)
+        }
+        lastSceneTime = sceneTime
+        let previous = samples[samples.count - 1]
+        guard elapsed > previous.time else { return previous.area }
+        let count = track.at(sceneTime).x
+        let area = previous.area + (elapsed - previous.time) * max(0, count)
+        guard count.isFinite, area.isFinite else { throw SceneDrawingError.invalid("particle count") }
+        if samples.count == 512 {
+            // Retain the exact recent intervals. Coarsen older intervals
+            // without changing their cumulative number of births.
+            for index in 1...128 { samples[index] = samples[index * 2] }
+            samples.removeSubrange(129...256)
+        }
+        samples.append(Sample(time: elapsed, area: area))
+        return area
+    }
+
+    func time(at area: Double) -> Double {
+        var low = 0, high = samples.count - 1
+        while low + 1 < high {
+            let middle = (low + high) / 2
+            if samples[middle].area >= area { high = middle } else { low = middle }
+        }
+        let a = samples[low], b = samples[high]
+        guard b.area > a.area else { return a.time }
+        let fraction = ((area - a.area) / (b.area - a.area)).clamped(to: 0...1)
+        return a.time + fraction * (b.time - a.time)
+    }
+}
+
 /// The integral of a count animation is the number of nominal emitter
 /// intervals that have elapsed. Inverting the same table recovers each
 /// particle's birth time, including after pauses and backwards seeks.

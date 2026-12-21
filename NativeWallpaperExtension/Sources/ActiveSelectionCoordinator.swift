@@ -179,7 +179,7 @@ final class ActiveSelectionCoordinator: Sendable {
             }
             renderer.variantSelector = selector
             renderer.start(initialPolicy: {
-                KEIRAWallpaperExtension.currentPlaybackPolicy(forDisplayID: key.displayID)
+                KeiraWallpaperExtension.currentPlaybackPolicy(forDisplayID: key.displayID)
             }) { result in
                 switch result {
                 case .success:

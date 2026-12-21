@@ -7,6 +7,26 @@ import SceneInput
 import XCTest
 
 final class SceneCompiledAssetTests: XCTestCase {
+    func testTextureLimitUsesMipAndPreservesLogicalBoundsWithoutMips() throws {
+        let directory = try FixtureDirectory()
+        let archive = try SceneArchive(manifestURL: directory.write("scene.json", "{}"))
+        try directory.write("mipped.tex", texture())
+        var single = Data("TEXV0005\0TEXI0001\0".utf8) + words(0, 3, 4, 2, 4, 2, 0)
+        single += Data("TEXB0003\0".utf8) + words(1, .max, 1)
+        single += words(4, 2, 0, 0, 32) + Data(repeating: 255, count: 32)
+        try directory.write("single.tex", single)
+        for name in ["mipped", "single"] {
+            guard case let .texture(result) = try archive.visual(at: name, maximumDimension: 2) else {
+                return XCTFail("Expected texture")
+            }
+            XCTAssertEqual(result.logicalSize, CGSize(width: 4, height: 2))
+            XCTAssertEqual(result.images.first?.width, 2)
+            XCTAssertEqual(result.images.first?.height, 1)
+            XCTAssertEqual(result.nearestSampling, name == "single")
+        }
+        XCTAssertThrowsError(try archive.visual(at: "mipped", maximumDimension: 0))
+    }
+
     func testCurrentPackageAndCompiledFileNamesRespectExactReads() throws {
         let directory = try FixtureDirectory()
         let bytes = package([

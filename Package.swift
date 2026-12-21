@@ -3,16 +3,16 @@
 import PackageDescription
 
 let package = Package(
-    name: "KEIRA",
+    name: "Keira",
     platforms: [
         .macOS(.v14)
     ],
     products: [
-        .executable(name: "KEIRA", targets: ["KEIRA"])
+        .executable(name: "Keira", targets: ["Keira"])
     ],
     targets: [
         .target(
-            name: "KEIRAAudioBridge",
+            name: "KeiraAudioBridge",
             publicHeadersPath: "include",
             linkerSettings: [
                 .linkedFramework("Accelerate"),
@@ -24,15 +24,15 @@ let package = Package(
             linkerSettings: [.linkedLibrary("curl")]
         ),
         .executableTarget(
-            name: "KEIRA",
-            dependencies: ["KEIRAAudioBridge", "KeiraWebTransport"],
+            name: "Keira",
+            dependencies: ["KeiraAudioBridge", "KeiraWebTransport"],
             resources: [
                 .copy("Resources")
             ]
         ),
         .testTarget(
-            name: "KEIRATests",
-            dependencies: ["KEIRA"]
+            name: "KeiraTests",
+            dependencies: ["Keira"]
         )
     ]
 )

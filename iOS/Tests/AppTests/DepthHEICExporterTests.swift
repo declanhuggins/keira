@@ -3,7 +3,7 @@ import CoreGraphics
 import CoreVideo
 import ImageIO
 import Testing
-@testable import KEIRAiOS
+@testable import KeiraiOS
 
 struct DepthHEICExporterTests {
     @Test

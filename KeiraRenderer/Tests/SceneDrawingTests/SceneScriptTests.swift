@@ -219,11 +219,27 @@ final class SceneScriptTests: XCTestCase {
         bins[63] = 0.25
         bins[127] = 0.75
         try bindings.beginFrame(time: 1, canvas: size, size: size, pointer: nil, spectrum: bins)
-        XCTAssertEqual(t.at(1), Vector(0.25, 0.25, 0.5, 0))
+        XCTAssertEqual(t.at(1), Vector(1, 0.5, 0.5, 0))
         bins[0] = .nan
         XCTAssertThrowsError(try bindings.beginFrame(time: 2, canvas: size, size: size, pointer: nil, spectrum: bins))
         XCTAssertThrowsError(try bindings.beginFrame(time: 2, canvas: size, size: size, pointer: nil, spectrum: [1]))
-        XCTAssertEqual(t.at(2), Vector(0.25, 0.25, 0.5, 0))
+        XCTAssertEqual(t.at(2), Vector(1, 0.5, 0.5, 0))
+    }
+
+    func testOverlayAudioRetainsStereoPeaksWithinEachGroup() {
+        var bins = [Float](repeating: 0, count: 128)
+        bins[3] = 1
+        bins[4] = 0.25
+        bins[64] = 0.5
+        let frame = OverlayFrame(time: 0, delta: 0, date: .distantPast, size: size,
+                                 cursor: nil, down: false, spectrum: bins, shared: [:], seed: 0)
+        XCTAssertEqual(frame.audio("average", 16, 0).scalar, 0.75)
+        XCTAssertEqual(frame.audio("left", 16, 1).scalar, 0.25)
+        XCTAssertEqual(frame.audio("left", 32, 0).scalar, 0)
+        XCTAssertEqual(frame.audio("left", 32, 1).scalar, 1)
+        XCTAssertEqual(frame.audio("right", 32, 0).scalar, 0.5)
+        XCTAssertEqual(frame.audio("average", 64, 3).scalar, 0.5)
+        XCTAssertEqual(frame.audio("left", 16, 16).scalar, 0)
     }
 
     func testNoUnboundedSyntaxDynamicCallsOrUntrackedScripts() throws {
@@ -264,6 +280,33 @@ final class SceneScriptTests: XCTestCase {
         try budget.step()
         XCTAssertThrowsError(try budget.step())
         XCTAssertThrowsError(try ScriptBudget(duration: .seconds(-1)).step())
+    }
+
+    func testOneMissedDeadlineHoldsCompletedValuesWithoutExtendingBudget() throws {
+        let scripts = SceneScripts(properties: [:], previous: nil)
+        let clock = SceneWallClock()
+        let slot = try scripts.bind("export function update(v) { return v + 1; }", field: "alpha",
+                                    base: .zero, width: 1, overrides: [:])
+        func tick(_ time: Double, _ budget: ScriptBudget) throws {
+            try scripts.advance(time: time, canvas: size, size: size, pointer: nil,
+                                spectrum: [], clock: clock, budget: budget)
+        }
+        func expired() -> ScriptBudget { ScriptBudget(duration: .seconds(-1)) }
+        XCTAssertThrowsError(try tick(0, expired()))
+        try tick(0, ScriptBudget())
+        XCTAssertEqual(slot.value.x, 1)
+        XCTAssertEqual(scripts.heldFrames, 0)
+        try tick(1, expired())
+        XCTAssertEqual(scripts.heldFrames, 1)
+        XCTAssertEqual(slot.value.x, 1)
+        try tick(2, ScriptBudget())
+        XCTAssertEqual(slot.value.x, 2)
+        XCTAssertThrowsError(try tick(3, ScriptBudget(instructions: 1)))
+        XCTAssertThrowsError(try tick(0, expired()))
+        try tick(4, expired())
+        XCTAssertThrowsError(try tick(5, expired()))
+        XCTAssertEqual(scripts.heldFrames, 2)
+        XCTAssertEqual(slot.value.x, 2)
     }
 
     func testManySmallProgramsShareOneFrameBudget() throws {
