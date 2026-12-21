@@ -278,40 +278,55 @@ private struct FullDescriptionTextHeightKey: PreferenceKey {
     }
 }
 
-private struct WallpaperDescriptionImageView: View {
+struct WallpaperDescriptionImageView: View {
     let source: WallpaperDescriptionDocument.ImageSource
     let link: URL?
     let maximumHeight: CGFloat
-    @State private var content: WallpaperDescriptionLoadedImage?
-    @State private var didFinishLoading = false
+    private let loader: WallpaperDescriptionImageLoader
+    private enum Phase {
+        case loading
+        case loaded(WallpaperDescriptionLoadedImage)
+        case failed
+    }
+    @State private var phase: Phase
+
+    init(
+        source: WallpaperDescriptionDocument.ImageSource,
+        link: URL?,
+        maximumHeight: CGFloat,
+        loader: WallpaperDescriptionImageLoader = .shared
+    ) {
+        self.source = source
+        self.link = link
+        self.maximumHeight = maximumHeight
+        self.loader = loader
+        // Show Less removes trailing blocks. On re-expansion, lay out cached
+        // badges and GIFs at their real size before SwiftUI starts any tasks.
+        _phase = State(initialValue: loader.cachedContent(for: source.url).map(Phase.loaded) ?? .loading)
+    }
 
     var body: some View {
         Group {
-            if let content {
+            switch phase {
+            case let .loaded(content):
                 WallpaperDescriptionMedia(
                     content: content, destination: destinationURL, maximumHeight: maximumHeight
                 )
-            } else if didFinishLoading {
+            case .failed:
                 failureView
-            } else {
-                HStack(spacing: 8) {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text("Loading image…")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+            case .loading:
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.mini)
+                    Text("Loading image…").font(.caption).foregroundStyle(.secondary)
                 }
-                .frame(maxWidth: .infinity, minHeight: 72)
-                .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
+                .fixedSize(horizontal: false, vertical: true)
             }
         }
         .task(id: source) {
-            content = nil
-            didFinishLoading = false
-            let loadedContent = await WallpaperDescriptionImageLoader.shared.content(for: source)
+            guard case .loading = phase else { return }
+            let content = await loader.content(for: source)
             guard !Task.isCancelled else { return }
-            content = loadedContent
-            didFinishLoading = true
+            phase = content.map(Phase.loaded) ?? .failed
         }
     }
 
@@ -330,14 +345,12 @@ private struct WallpaperDescriptionImageView: View {
                     systemImage: "photo.badge.exclamationmark"
                 )
                     .font(.caption)
-                    .frame(maxWidth: .infinity, minHeight: 72)
             }
             .pointingHandCursor()
         } else {
             Label("Image unavailable", systemImage: "photo.badge.exclamationmark")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, minHeight: 72)
         }
     }
 }
