@@ -58,7 +58,7 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/Licenses"
 cp "$binary" "$app/Contents/MacOS/KeiraSceneRenderer"
 cp KeiraRenderer/Info.plist "$app/Contents/"
 cp KeiraRenderer/KeiraRenderer.json "$app/Contents/Resources/KeiraSceneRenderer.json"
-cp script/KeiraSceneProviderProtocolVersion "$app/Contents/Resources/KEIRASceneProviderProtocolVersion"
+cp script/KeiraSceneProviderProtocolVersion "$app/Contents/Resources/KeiraSceneProviderProtocolVersion"
 cp LICENSE "$app/Contents/Resources/Licenses/Keira-MIT.txt"
 if [[ -n "$font_root" ]]; then
   cp "$font_root/FreeType-LICENSE.txt" "$app/Contents/Resources/Licenses/"

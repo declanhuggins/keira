@@ -3,12 +3,14 @@ import XCTest
 @testable import Keira
 
 final class ScreenSaverInstallerTests: XCTestCase {
-    func testFreshInstallationUsesKeiraAndExistingModuleKeepsItsPath() throws {
+    func testUsesCanonicalSpellingUnlessLegacyInstallationRequiresItsOwnPath() throws {
         try withTemporaryDirectory { home in
             let paths = KeiraFileSystemPaths(homeDirectory: home)
-            XCTAssertEqual(paths.installedScreenSaverURL.lastPathComponent, "Keira.saver")
+            let destination = paths.installedScreenSaverURL
+            XCTAssertEqual(destination.lastPathComponent, "Keira.saver")
             try createDirectory(home.appendingPathComponent("Library/Screen Savers/KEIRA.saver"))
-            XCTAssertEqual(paths.installedScreenSaverURL.lastPathComponent, "KEIRA.saver")
+            let sameDirectory = FileManager.default.fileExists(atPath: destination.path)
+            XCTAssertEqual(paths.installedScreenSaverURL.lastPathComponent, sameDirectory ? "Keira.saver" : "KEIRA.saver")
         }
     }
 

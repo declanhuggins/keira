@@ -53,7 +53,7 @@ hosted extension and applied to every hosted desktop, Space, preview, and Lock
 Screen surface without restarting the agent or rewriting system records.
 Framing changes update the active entry in place. During a drag the host
 coalesces pending slider samples and sends the latest position without a catalog
-rescan. Extensions declaring `KEIRAAbsoluteSceneFraming` reset the previous
+rescan. Extensions declaring `KeiraAbsoluteSceneFraming` reset the previous
 layer transform before laying out the next frame. This keeps repeated positions
 stable. When WallpaperAgent retains an older extension across a host update,
 the host sets `KEIRA_NATIVE_WALLPAPER_FRAME_PIXELS=1` for native Scene sessions.

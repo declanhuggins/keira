@@ -158,19 +158,18 @@ enum WallpaperShortcutConfiguration {
     static let createURL = URL(string: "shortcuts://create-shortcut")!
 
     static func configuredRunURL(defaults: UserDefaults = .standard) -> URL? {
-        if defaults.bool(forKey: configuredDefaultsKey) { return runURL() }
-        // Existing installations may still use the original shortcut name.
-        guard defaults.bool(forKey: "wallpaperShortcutConfigured") else { return nil }
-        return runURL(named: "Set KEIRA Wallpaper")
+        // A pre-release shortcut contains the old App Intent identifier.
+        // Offer setup again until the user confirms the new action.
+        defaults.bool(forKey: configuredDefaultsKey) ? runURL : nil
     }
 
-    static func runURL(named name: String = name) -> URL {
+    static let runURL: URL = {
         var components = URLComponents()
         components.scheme = "shortcuts"
         components.host = "run-shortcut"
         components.queryItems = [URLQueryItem(name: "name", value: name)]
         return components.url!
-    }
+    }()
 }
 
 struct WallpaperShortcutSetupView: View {
@@ -196,7 +195,7 @@ struct WallpaperShortcutSetupView: View {
 
                     VStack(alignment: .leading, spacing: 16) {
                         setupStep(1, "Create a shortcut", "Tap Create Shortcut and name it “\(WallpaperShortcutConfiguration.name)”.")
-                        setupStep(2, "Add two actions", "Add Get Latest Keira Export. Pass its image to Set Wallpaper Photo and choose which screen to update.")
+                        setupStep(2, "Add two actions", "Add Get Latest Keira Export. Pass its image to Set Wallpaper Photo and choose which screen to update. If you’re updating an older shortcut, replace the Keira action.")
                         setupStep(3, "Return to Keira", "Save the shortcut, then come back here to confirm. Future exports can run it directly.")
                     }
                     .padding(18)
@@ -210,7 +209,7 @@ struct WallpaperShortcutSetupView: View {
 
                     Button {
                         isConfigured = true
-                        if hasPreparedExport { openURL(WallpaperShortcutConfiguration.runURL()) }
+                        if hasPreparedExport { openURL(WallpaperShortcutConfiguration.runURL) }
                         dismiss()
                     } label: {
                         Label(hasPreparedExport ? "Confirm and Run Shortcut" : "Confirm Setup",

@@ -242,8 +242,9 @@ actor NativeWallpaperExtensionPublisher {
     // Resolve this once for the lifetime of the host and its Scene helpers.
     nonisolated static let requiresFramedScenePixels: Bool = {
         guard isBundledAndSupported else { return false }
-        return Bundle(url: bundledExtensionURL)?
-            .object(forInfoDictionaryKey: "KEIRAAbsoluteSceneFraming") as? Bool != true
+        let info = Bundle(url: bundledExtensionURL)?.infoDictionary
+        let absolute = info?["KeiraAbsoluteSceneFraming"] ?? info?["KEIRAAbsoluteSceneFraming"]
+        return absolute as? Bool != true
     }()
 
     nonisolated static func compositorPresentation(

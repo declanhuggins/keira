@@ -13,11 +13,7 @@ final class AppIntentRouter {
     private init() {}
 }
 
-// Shortcuts stores the original type identifiers in saved automations.
-// Keep those identifiers stable across Swift type and module renames.
 enum KeiraWallpaperFraming: String, AppEnum {
-    static let persistentIdentifier = "KEIRAWallpaperFraming"
-
     case fill
     case fit
 
@@ -33,8 +29,6 @@ enum KeiraWallpaperFraming: String, AppEnum {
 }
 
 struct KeiraWallpaperEntity: AppEntity, Identifiable, Hashable, Sendable {
-    static let persistentIdentifier = "KEIRAWallpaperEntity"
-
     let id: String
     let title: String
 
@@ -47,8 +41,6 @@ struct KeiraWallpaperEntity: AppEntity, Identifiable, Hashable, Sendable {
 }
 
 struct KeiraWallpaperQuery: EntityQuery {
-    static let persistentIdentifier = "KEIRAWallpaperQuery"
-
     func entities(for identifiers: [KeiraWallpaperEntity.ID]) async throws -> [KeiraWallpaperEntity] {
         let wanted = Set(identifiers)
         return await availableEntities().filter { wanted.contains($0.id) }
@@ -77,8 +69,6 @@ struct KeiraWallpaperQuery: EntityQuery {
 }
 
 struct GetKeiraWallpaperIntent: AppIntent {
-    static let persistentIdentifier = "GetKEIRAWallpaperIntent"
-
     static let title: LocalizedStringResource = "Get Keira Wallpaper"
     static let description = IntentDescription(
         "Returns a Keira still image for Apple’s Set Wallpaper Photo action or another Shortcut."
@@ -131,8 +121,6 @@ struct GetKeiraWallpaperIntent: AppIntent {
 }
 
 struct GetLatestKeiraExportIntent: AppIntent {
-    static let persistentIdentifier = "GetLatestKEIRAExportIntent"
-
     static let title: LocalizedStringResource = "Get Latest Keira Export"
     static let description = IntentDescription(
         "Returns the exact crop most recently prepared with Set with Shortcuts in Keira."
@@ -151,8 +139,6 @@ struct GetLatestKeiraExportIntent: AppIntent {
 }
 
 struct OpenKeiraWallpaperStudioIntent: AppIntent {
-    static let persistentIdentifier = "OpenKEIRAWallpaperStudioIntent"
-
     static let title: LocalizedStringResource = "Open Keira Wallpaper Studio"
     static let description = IntentDescription(
         "Opens Keira’s crop, format, Photos, and wallpaper setup workflow for a library item."
@@ -175,8 +161,6 @@ struct OpenKeiraWallpaperStudioIntent: AppIntent {
 }
 
 struct AddKeiraWorkshopWallpaperIntent: AppIntent {
-    static let persistentIdentifier = "AddKEIRAWorkshopWallpaperIntent"
-
     static let title: LocalizedStringResource = "Add Workshop Wallpaper"
     static let description = IntentDescription(
         "Opens Keira with a Wallpaper Engine Workshop ID ready to acquire."

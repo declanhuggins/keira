@@ -391,7 +391,9 @@ if [[ -n "$running_processes" ]]; then
 fi
 
 normalize_keira_directory "$HOME/Library/Caches"
+normalize_keira_directory "$HOME/Library/Caches" ShaderTranslations
 normalize_keira_directory "$HOME/Library/Logs"
+normalize_keira_directory "$HOME/Library/Screen Savers" .saver
 printf '%s\n' '==> Installing the staged Keira host without touching the provider container'
 verify_keira_stage "$staged_bundle" Keira || fail "the host changed before installation"
 /bin/rm -rf "$previous_bundle" "$failed_bundle"

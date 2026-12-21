@@ -31,7 +31,7 @@ fail() {
 [[ -x "$renderer_executable" ]] || fail "nested renderer executable is missing"
 [[ "$(find "$renderer_bundle/Contents/MacOS" -mindepth 1 -maxdepth 1 | wc -l | tr -d '[:space:]')" == "1" ]] ||
   fail "renderer Contents/MacOS contains build sidecars"
-[[ "$(tr -d '[:space:]' < "$renderer_resources/KEIRASceneProviderProtocolVersion")" == "1" ]] ||
+[[ "$(tr -d '[:space:]' < "$renderer_resources/KeiraSceneProviderProtocolVersion")" == "1" ]] ||
   fail "renderer protocol marker is missing or unsupported"
 /usr/bin/python3 -c 'import json,sys; json.load(open(sys.argv[1], encoding="utf-8"))' \
   "$renderer_resources/KeiraSceneRenderer.json" ||

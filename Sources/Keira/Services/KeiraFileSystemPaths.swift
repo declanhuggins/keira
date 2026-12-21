@@ -1,5 +1,6 @@
 import Foundation
 import CoreFoundation
+import Darwin
 
 /// Canonical Keira-owned filesystem locations.
 struct KeiraFileSystemPaths: Sendable {
@@ -12,10 +13,10 @@ struct KeiraFileSystemPaths: Sendable {
     }
 
     // Preserve existing stores on case-sensitive volumes without splitting data.
-    private func directory(in parent: String) -> URL {
+    private func directory(in parent: String, suffix: String = "") -> URL {
         let root = homeDirectory.appendingPathComponent(parent, isDirectory: true)
-        let preferred = root.appendingPathComponent("Keira", isDirectory: true)
-        let legacy = root.appendingPathComponent("KEIRA", isDirectory: true)
+        let preferred = root.appendingPathComponent("Keira" + suffix, isDirectory: true)
+        let legacy = root.appendingPathComponent("KEIRA" + suffix, isDirectory: true)
         let manager = FileManager.default
         if !manager.fileExists(atPath: preferred.path), manager.fileExists(atPath: legacy.path) {
             return legacy
@@ -36,12 +37,7 @@ struct KeiraFileSystemPaths: Sendable {
     }
 
     var installedScreenSaverURL: URL {
-        let directory = homeDirectory.appendingPathComponent("Library/Screen Savers", isDirectory: true)
-        // macOS stores the selected module's absolute path, including its casing.
-        let installed = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
-        let name = installed.contains("KEIRA.saver") && !installed.contains("Keira.saver")
-            ? "KEIRA.saver" : "Keira.saver"
-        return directory.appendingPathComponent(name, isDirectory: true)
+        directory(in: "Library/Screen Savers", suffix: ".saver")
     }
 
     var importedWallpapersRoot: URL {
@@ -140,12 +136,25 @@ enum KeiraScreenSaverSelection {
         wallpaperStoreValue: Any?,
         legacyPath: String?
     ) -> Bool {
-        let expectedPath = url.standardizedFileURL.path
+        let installed = url.standardizedFileURL
+        func matches(_ path: String) -> Bool {
+            if path == installed.path { return true }
+            // macOS can retain the previous absolute path after a case-only rename.
+            // Check only that spelling, and never follow links or conflate two bundles.
+            guard installed.lastPathComponent == "Keira.saver",
+                  path == installed.deletingLastPathComponent()
+                    .appendingPathComponent("KEIRA.saver", isDirectory: true).path else { return false }
+            var current = stat()
+            var previous = stat()
+            return lstat(installed.path, &current) == 0 && current.st_mode & S_IFMT == S_IFDIR
+                && lstat(path, &previous) == 0
+                && current.st_dev == previous.st_dev && current.st_ino == previous.st_ino
+        }
         if let wallpaperStoreValue, !currentOrRootIdleChoices(wallpaperStoreValue).isEmpty {
-            return selectedPaths(inWallpaperStore: wallpaperStoreValue).contains(expectedPath)
+            return selectedPaths(inWallpaperStore: wallpaperStoreValue).contains(where: matches)
         }
         guard let legacyPath else { return false }
-        return normalizedFilePath(legacyPath) == expectedPath
+        return matches(normalizedFilePath(legacyPath))
     }
 
     private static func legacyCurrentPath() -> String? {

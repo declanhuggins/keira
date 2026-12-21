@@ -48,8 +48,10 @@ node .\src\cli.js serve --steam-root "D:\Apps\Steam" --host 0.0.0.0
 The Windows service prints its port (43196 by default) and a generated pairing
 token.
 The token is persisted under `%LOCALAPPDATA%\Keira Companion\pairing-token`
-so pairing survives restarts. On case-sensitive volumes, the bridge reuses an
-existing directory with the old capitalization. A different location can be
+so pairing survives restarts. On an upgrade, the bridge renames the original
+directory in place. If the move fails, it keeps using the existing files. If
+both directories exist separately, it uses the new one and leaves the original
+untouched. A different location can be
 selected with `--token-file`. Workshop requests are stored beside it in
 `requests.json` by default; use `--request-file` to select another location.
 The installed command is `keira-companion`.

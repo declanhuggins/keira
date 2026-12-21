@@ -97,6 +97,6 @@ final class KeiraIdentityTests: XCTestCase {
     }
 
     func testSceneProviderUsesOnlyTheKeiraProtocolMarker() {
-        XCTAssertEqual(SceneRuntimeLocator.protocolMarkerName, "KEIRASceneProviderProtocolVersion")
+        XCTAssertEqual(SceneRuntimeLocator.protocolMarkerName, "KeiraSceneProviderProtocolVersion")
     }
 }

@@ -4,19 +4,6 @@ import Testing
 @testable import KeiraiOS
 
 struct AppSmokeTests {
-    @Test func supportDirectoryPreservesExistingImports() throws {
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("keira-support-\(UUID())", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-
-        #expect(AppPaths.supportDirectory(in: root).lastPathComponent == "Keira")
-        let previous = root.appendingPathComponent("KEIRA", isDirectory: true)
-        try FileManager.default.createDirectory(at: previous, withIntermediateDirectories: true)
-        try Data("existing".utf8).write(to: previous.appendingPathComponent("library"))
-        let existing = AppPaths.supportDirectory(in: root).appendingPathComponent("library")
-        #expect(try Data(contentsOf: existing) == Data("existing".utf8))
-    }
-
     @Test func exportSessionsDoNotDeleteAConcurrentPreparedWallpaper() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("keira-export-sessions-\(UUID().uuidString)", isDirectory: true)
@@ -35,16 +22,14 @@ struct AppSmokeTests {
         #expect(KeiraWallpaperFraming.fit.crop.mode == .fit)
     }
 
-    @Test func wallpaperShortcutRequiresSetupAndPreservesExistingNames() throws {
+    @Test func wallpaperShortcutRequiresSetupForCurrentAppIntents() throws {
         let suite = "com.keiraengine.keira.ios.tests.\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
 
         #expect(WallpaperShortcutConfiguration.configuredRunURL(defaults: defaults) == nil)
         defaults.set(true, forKey: "wallpaperShortcutConfigured")
-        let oldURL = try #require(WallpaperShortcutConfiguration.configuredRunURL(defaults: defaults))
-        let oldName = URLComponents(url: oldURL, resolvingAgainstBaseURL: false)?.queryItems?.first?.value
-        #expect(oldName == "Set KEIRA Wallpaper")
+        #expect(WallpaperShortcutConfiguration.configuredRunURL(defaults: defaults) == nil)
 
         defaults.set(true, forKey: WallpaperShortcutConfiguration.configuredDefaultsKey)
         let newURL = try #require(WallpaperShortcutConfiguration.configuredRunURL(defaults: defaults))

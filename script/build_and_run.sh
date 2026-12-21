@@ -184,6 +184,7 @@ if [[ "$RENDERER_MODE" == compatibility ]]; then
   # Only normalize the staged copy. Keep the original notices and protocol marker.
   mv "$renderer_contents/MacOS/$renderer_name" "$renderer_contents/MacOS/KeiraSceneRenderer"
   mv "$renderer_contents/Resources/$renderer_name.json" "$renderer_contents/Resources/KeiraSceneRenderer.json"
+  mv "$renderer_contents/Resources/KEIRASceneProviderProtocolVersion" "$renderer_contents/Resources/KeiraSceneProviderProtocolVersion"
   plutil -replace CFBundleExecutable -string KeiraSceneRenderer "$renderer_plist"
 fi
 for name_key in CFBundleName CFBundleDisplayName; do

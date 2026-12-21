@@ -41,7 +41,7 @@ of the website.
 - Screen saver: `com.keiraengine.keira.screensaver`
 - Scene renderer: `com.keiraengine.keira.scene-renderer`
 - Windows companion Keychain service: `com.keiraengine.keira.companion`
-- Scene provider marker: `KEIRASceneProviderProtocolVersion`
+- Scene provider marker: `KeiraSceneProviderProtocolVersion`
 - Scene provider environment namespace: `KEIRA_SCENE_*`
 - Companion package and command: `keira-windows-companion` and
   `keira-companion`
@@ -55,12 +55,13 @@ Keira owns these user-visible locations:
 - `%LOCALAPPDATA%\Keira Companion` on Windows
 - `Application Support/Keira` inside the iOS application container
 
-Older installs can use uppercase directory or screen saver names. Preserve
-those paths when updating so pairing credentials, local projects and the
-selected saver remain available. Existing iOS Shortcuts keep their original
-persistent identifiers. The provider marker, environment variables, build
-flags and extension capability keys are machine-readable contracts. Keep
-their exact spelling when changing a display name or source symbol.
+The live updater normalizes the case of existing Library directories,
+the shader cache and the installed screen saver on case-insensitive volumes.
+It preserves distinct paths on case-sensitive volumes. New bundles use
+`KeiraAbsoluteSceneFraming` and the title-case provider marker. The host
+can read the earlier spellings from existing providers. Keep the lowercase
+reverse-DNS identifiers, environment variables and compiler flags stable.
+Recreate any Shortcuts made with prerelease iOS action identifiers.
 
 The application does not ship aliases for another product identity. Changing
 any identifier above is a coordinated signing and data-boundary change and must

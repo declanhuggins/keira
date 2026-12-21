@@ -181,7 +181,7 @@ changes. Other initializers can use different color math.
 The texture cache uses CommonCrypto streaming SHA-256 on macOS to preserve
 content identity across packages without running scalar hash rounds per byte.
 The bundled desktop helper reuses translated Metal source and reflection across
-processes. Its private cache in `~/Library/Caches/KEIRAShaderTranslations` has
+processes. Its private cache in `~/Library/Caches/KeiraShaderTranslations` has
 1,024 slots of at most 512 KiB each. A changed source, compiler build, target,
 format, or define set invalidates reuse. A bad digest or failed library compile
 falls back to normal translation. Live Metal pipelines remain process-local.

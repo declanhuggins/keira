@@ -42,17 +42,26 @@ verify_keira_stage() {
 # A case-only rename must never merge or relocate a store. On case-sensitive
 # volumes keep the original directory, including absolute paths saved in it.
 normalize_keira_directory() {
-  /usr/bin/python3 - "$1" <<'PY'
-import os, sys
-parent = sys.argv[1]
-old = os.path.join(parent, "KEIRA")
-new = os.path.join(parent, "Keira")
+  /usr/bin/python3 - "$1" "${2:-}" <<'PY'
+import os, plistlib, sys
+parent, suffix = sys.argv[1:]
+if suffix not in ("", ".saver", "ShaderTranslations"):
+    sys.exit("Unknown Keira directory")
+old = os.path.join(parent, "KEIRA" + suffix)
+new = os.path.join(parent, "Keira" + suffix)
 if os.path.islink(old) or os.path.islink(new):
     sys.exit("Refusing a linked Keira directory")
 if os.path.isdir(old) and os.path.exists(new):
     if not os.path.samefile(old, new):
         sys.exit("Found two separate Keira directories")
-    if "KEIRA" in os.listdir(parent):
+    if os.path.basename(old) in os.listdir(parent):
+        if suffix == ".saver":
+            info = os.path.join(old, "Contents", "Info.plist")
+            if os.path.islink(os.path.dirname(info)) or os.path.islink(info) or not os.path.isfile(info):
+                sys.exit("Invalid screen saver bundle")
+            with open(info, "rb") as source:
+                if plistlib.load(source).get("CFBundleIdentifier") != "com.keiraengine.keira.screensaver":
+                    sys.exit("Unexpected screen saver identity")
         os.rename(old, new)
 PY
 }

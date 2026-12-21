@@ -61,9 +61,11 @@ The module reads the canonical handoff written by the app:
 The app moves the former handoff into this location and rewrites an imported
 wallpaper source path when necessary. If a storage conflict prevents the move,
 the former handoff path remains a read-only fallback; it cannot shadow the
-Keira file. New installations use `~/Library/Screen Savers/Keira.saver`. When
-the module is already installed, the installer preserves its filename so
-macOS can still resolve the absolute path stored in the screen saver settings.
+Keira file. New installations and updates on case-insensitive volumes use
+`~/Library/Screen Savers/Keira.saver`. If macOS remembers the uppercase
+filename, Keira checks that both paths identify the same screen saver.
+On a case-sensitive volume, an existing uppercase installation keeps its
+original path so the saved selection still works.
 
 Example:
 

@@ -73,7 +73,7 @@ struct SceneNativeRouteRetryPolicy: Equatable, Sendable {
 /// upgrade fallback, but production playback prefers the source-built helper.
 struct SceneRuntimeLocator {
     static let supportedProtocolVersion = 1
-    static let protocolMarkerName = "KEIRASceneProviderProtocolVersion"
+    static let protocolMarkerName = "KeiraSceneProviderProtocolVersion"
     private let fileManager: FileManager
     private let homeDirectory: URL
     private let applicationBundleURL: URL?
@@ -252,10 +252,10 @@ struct SceneRuntimeLocator {
         }
         let resourcesURL = applicationURL
             .appendingPathComponent("Contents/Resources", isDirectory: true)
-        let markerURL = resourcesURL.appendingPathComponent(
-            Self.protocolMarkerName,
-            isDirectory: false
-        )
+        let currentMarker = resourcesURL.appendingPathComponent(Self.protocolMarkerName)
+        // The external provider still ships the original protocol-v1 filename.
+        let markerURL = fileManager.fileExists(atPath: currentMarker.path)
+            ? currentMarker : resourcesURL.appendingPathComponent("KEIRASceneProviderProtocolVersion")
         guard let marker = try? String(contentsOf: markerURL, encoding: .utf8),
               Int(marker.trimmingCharacters(in: .whitespacesAndNewlines))
                 == Self.supportedProtocolVersion else {

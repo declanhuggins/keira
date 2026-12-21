@@ -11,6 +11,9 @@ directly to the iPhone.
 The application is designed with the iOS 27 navigation and prominent-tab APIs,
 public Liquid Glass materials, and a compatibility path back to iOS 26. It uses
 bundle identifier `com.keiraengine.keira.ios` and URL scheme `keira`.
+On upgrade, Keira renames the previous Application Support directory in place
+to keep the library and pending exports together. If two folders already
+exist, it uses the current one and leaves both intact.
 
 ## Mobile compatibility
 
@@ -192,6 +195,10 @@ Later exports [run the shortcut by name](https://support.apple.com/guide/shortcu
 The Get Latest Keira Export action returns only its `IntentFile`. Apple's
 wallpaper action may still ask for confirmation. If you remove the shortcut,
 use the same setup steps in Settings to recreate it.
+
+The App Intent identifiers changed during pre-release development. In existing
+shortcuts and automations, replace the old Keira actions with their current
+versions. For the shortcut above, check its name and confirm setup again.
 
 Apple references:
 

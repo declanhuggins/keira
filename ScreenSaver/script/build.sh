@@ -88,17 +88,33 @@ echo "Architectures: $(/usr/bin/lipo -archs "$EXECUTABLE")"
 
 if [[ "$MODE" == "--install" ]]; then
   INSTALL_DIR="$HOME/Library/Screen Savers"
-  NEW_BUNDLE="$INSTALL_DIR/Keira.saver"
-  if [[ -d "$INSTALL_DIR/KEIRA.saver" ]] &&
-      [[ ! -d "$NEW_BUNDLE" || "$INSTALL_DIR/KEIRA.saver" -ef "$NEW_BUNDLE" ]] &&
-      /bin/ls -1 "$INSTALL_DIR" | /usr/bin/grep -Fxq KEIRA.saver; then
-    NEW_BUNDLE="$INSTALL_DIR/KEIRA.saver"
+  NEW_BUNDLE="$INSTALL_DIR/$BUNDLE_NAME"
+  LEGACY_BUNDLE="$INSTALL_DIR/KEIRA.saver"
+  if [[ -L "$INSTALL_DIR" || -L "$NEW_BUNDLE" || -L "$LEGACY_BUNDLE" ]]; then
+    echo "Refusing a linked screen saver destination." >&2
+    exit 1
+  fi
+  # Keep a distinct path that macOS may have selected on a case-sensitive volume.
+  if [[ -d "$LEGACY_BUNDLE" && ! -e "$NEW_BUNDLE" ]]; then
+    NEW_BUNDLE="$LEGACY_BUNDLE"
+  elif [[ -e "$LEGACY_BUNDLE" && ! "$LEGACY_BUNDLE" -ef "$NEW_BUNDLE" ]]; then
+    echo "Found two separate Keira screen savers. Leaving both intact." >&2
+    exit 1
+  fi
+  if [[ -e "$NEW_BUNDLE" ]] &&
+      [[ "$(/usr/bin/plutil -extract CFBundleIdentifier raw "$NEW_BUNDLE/Contents/Info.plist")" != com.keiraengine.keira.screensaver ]]; then
+    echo "Refusing to replace an unrecognized screen saver." >&2
+    exit 1
   fi
   mkdir -p "$INSTALL_DIR"
-  STAGING_BUNDLE="$INSTALL_DIR/.Keira-$RANDOM.saver"
-  rm -rf "$STAGING_BUNDLE"
-  cp -R "$BUNDLE" "$STAGING_BUNDLE"
-  rm -rf "$NEW_BUNDLE"
-  mv "$STAGING_BUNDLE" "$NEW_BUNDLE"
+  STAGE="$(mktemp -d "$INSTALL_DIR/.Keira.XXXXXXXX")"
+  trap 'if [[ ! -e "$STAGE/previous" ]]; then rm -rf "$STAGE"; fi' EXIT
+  cp -R "$BUNDLE" "$STAGE/new"
+  if [[ -e "$NEW_BUNDLE" ]]; then mv "$NEW_BUNDLE" "$STAGE/previous"; fi
+  if ! mv "$STAGE/new" "$NEW_BUNDLE"; then
+    if [[ -e "$STAGE/previous" ]]; then mv "$STAGE/previous" "$NEW_BUNDLE"; fi
+    exit 1
+  fi
+  rm -rf "$STAGE/previous"
   echo "Installed $NEW_BUNDLE"
 fi

@@ -3,6 +3,44 @@ import XCTest
 @testable import Keira
 
 final class ScreenSaverSelectionTests: XCTestCase {
+    func testOldSelectionSurvivesCaseChangeOnlyForTheSameInstalledSaver() throws {
+        try withTemporaryDirectory { home in
+            let current = KeiraFileSystemPaths(homeDirectory: home).installedScreenSaverURL
+            let previous = current.deletingLastPathComponent().appendingPathComponent("KEIRA.saver", isDirectory: true)
+            let store = wallpaperStore(currentIdleChoice: try screenSaverChoice(path: previous.path))
+            func verify(_ expected: Bool) {
+                XCTAssertEqual(KeiraScreenSaverSelection.isSelected(
+                    current, wallpaperStoreValue: store, legacyPath: nil
+                ), expected)
+                XCTAssertEqual(KeiraScreenSaverSelection.isSelected(
+                    current, wallpaperStoreValue: nil, legacyPath: previous.path
+                ), expected)
+            }
+
+            verify(false)
+            try createDirectory(current)
+            let sameDirectory = FileManager.default.fileExists(atPath: previous.path)
+            verify(sameDirectory)
+            if !sameDirectory {
+                try createDirectory(previous)
+                verify(false)
+            }
+        }
+    }
+
+    func testLinkedBundleDoesNotQualifyAsAnAlternateSpelling() throws {
+        try withTemporaryDirectory { directory in
+            let current = directory.appendingPathComponent("Keira.saver", isDirectory: true)
+            let previous = directory.appendingPathComponent("KEIRA.saver", isDirectory: true)
+            let target = directory.appendingPathComponent("Other.saver", isDirectory: true)
+            try createDirectory(target)
+            try FileManager.default.createSymbolicLink(at: current, withDestinationURL: target)
+            XCTAssertFalse(KeiraScreenSaverSelection.isSelected(
+                current, wallpaperStoreValue: nil, legacyPath: previous.path
+            ))
+        }
+    }
+
     func testMacOSWallpaperStoreSelectionOverridesStaleLegacyPreference() throws {
         let selectedURL = URL(fileURLWithPath: "/Users/test/Library/Screen Savers/Keira.saver")
         let store = wallpaperStore(
