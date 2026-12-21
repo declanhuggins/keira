@@ -19,6 +19,7 @@ public final class SceneComposition {
     private var cameraHistory: (seconds: Double, displacement: CGPoint)?
     private var staticFrame: CIImage?
     private var staticStretch = false
+    private var workLimit: (display: CGSize, stretch: Bool, size: CGSize)?
 
     /// Logical scene dimensions before display fitting or camera movement.
     public var canvasSize: CGSize { graph.projection }
@@ -69,6 +70,7 @@ public final class SceneComposition {
         pointerHistory = nil
         cameraHistory = nil
         staticFrame = nil
+        workLimit = nil
     }
 
     /// Available only for an unmodified frame on the ordered consumer
@@ -81,9 +83,12 @@ public final class SceneComposition {
     /// Pointer coordinates are normalized, relative to the upper left.
     /// With consumingQueue, encode all reads on that queue before requesting
     /// another frame. Omit it for snapshots, CPU reads or retained images.
-    public func frame(at time: Double, size: CGSize, pointer: CGPoint?, spectrum: [Float] = [],
-                      screenSize: CGSize? = nil, stretch: Bool = false,
+    /// A presenting caller may opt into a smaller working surface on
+    /// pixel-budget failure. Always present the actual returned extent.
+    public func frame(at time: Double, size requested: CGSize, pointer: CGPoint?, spectrum: [Float] = [],
+                      screenSize: CGSize? = nil, stretch: Bool = false, fitWorkingSet: Bool = false,
                       consumingQueue: MTLCommandQueue? = nil) throws -> CIImage {
+        var size = requested
         guard time.isFinite, time >= 0, time < 1e12,
               (1...16_384).contains(size.width), (1...16_384).contains(size.height),
               size.width * size.height <= 33_554_432 else {
@@ -91,6 +96,14 @@ public final class SceneComposition {
         }
         let target = pointer ?? CGPoint(x: 0.5, y: 0.5)
         guard target.x.isFinite, target.y.isFinite else { throw SceneDrawingError.invalid("pointer") }
+        let display = screenSize ?? requested
+        if fitWorkingSet {
+            if let limit = workLimit, limit.display == display, limit.stretch == stretch,
+               abs(requested.width * limit.size.height - requested.height * limit.size.width)
+                <= requested.width + requested.height {
+                if limit.size.width < size.width { size = limit.size }
+            } else { workLimit = nil }
+        }
         if let staticFrame, staticFrame.extent.size == size, staticStretch == stretch { return staticFrame }
         try graph.bindings.beginFrame(time: time, canvas: graph.projection, size: screenSize ?? size,
                                       pointer: pointer, spectrum: spectrum)
@@ -100,9 +113,6 @@ public final class SceneComposition {
             offset.x += fade * (previous.offset.x - offset.x)
             offset.y += fade * (previous.offset.y - offset.y)
         }
-        let cursor = pointer.map {
-            CGPoint(x: Double($0.x).clamped(to: 0...1) * size.width, y: (1 - Double($0.y).clamped(to: 0...1)) * size.height)
-        }
         let displacement = graph.cameraShake(at: time)
         var parallaxOrigin = displacement
         if let previous = cameraHistory, previous.seconds <= time, graph.delay > 0 {
@@ -110,29 +120,60 @@ public final class SceneComposition {
             parallaxOrigin.x = previous.displacement.x + fraction * (displacement.x - previous.displacement.x)
             parallaxOrigin.y = previous.displacement.y + fraction * (displacement.y - previous.displacement.y)
         }
+        var retry = false
         func draw() throws -> CIImage {
+            let cursor = pointer.map {
+                CGPoint(x: Double($0.x).clamped(to: 0...1) * size.width, y: (1 - Double($0.y).clamped(to: 0...1)) * size.height)
+            }
+
             let result = try graph.frame(time: time, size: size, offset: offset, stretch: stretch,
-                            spectrum: spectrum, cursor: cursor, pointerInput: pointer, screenSize: screenSize ?? size,
-                            displacement: displacement,
-                            parallaxOrigin: parallaxOrigin, reduced: screenSize.map {
-                                size.width * 1.25 <= $0.width && size.height * 1.25 <= $0.height
-                            } ?? false)
+                            spectrum: spectrum, cursor: cursor, pointerInput: pointer, screenSize: display,
+                            displacement: displacement, parallaxOrigin: parallaxOrigin, retry: retry,
+                            reduced: size.width * 1.25 <= display.width && size.height * 1.25 <= display.height)
             graph.stream?.finishCanvas(result)
             return result
         }
+        // Each attempt owns a full command scope. A failed scope discards
+        // unfinished encoders and synchronizes submitted work. Scripts, the
+        // clock and camera history must still advance just once per tick.
         let output: CIImage
-        if let surface = graph.surfaceRenderer {
-            output = try surface.renderFrame(consumingQueue: graph.isStatic ? nil : consumingQueue, draw)
-        } else if let stream = graph.stream {
-            output = try stream.frame(consumingQueue: graph.isStatic ? nil : consumingQueue, draw)
-        } else {
-            output = try draw()
+        while true {
+            do {
+                if let surface = graph.surfaceRenderer {
+                    output = try surface.renderFrame(consumingQueue: graph.isStatic ? nil : consumingQueue, draw)
+                } else if let stream = graph.stream {
+                    output = try stream.frame(consumingQueue: graph.isStatic ? nil : consumingQueue, draw)
+                } else {
+                    output = try draw()
+                }
+                break
+            } catch {
+                guard fitWorkingSet, let next = Self.smallerSurface(size, after: error) else { throw error }
+                size = next
+                retry = true
+            }
         }
+        if retry { workLimit = (display, stretch, size) }
         staticStretch = stretch
         if graph.isStatic { staticFrame = output }
         pointerHistory = (time, offset)
         cameraHistory = (time, parallaxOrigin)
         return output
+    }
+
+    static func smallerSurface(_ size: CGSize, after error: Error) -> CGSize? {
+        switch error {
+        case SceneDrawingError.budget("framebuffer memory"), SceneDrawingError.budget("effect textures"):
+            break
+        default: return nil
+        }
+        // Stop at the standard preview area. Even a maximum-size frame
+        // needs at most seven smaller attempts. Never relax a resource cap.
+        let area = size.width * size.height
+        let floorArea = 960.0 * 540
+        guard area > floorArea else { return nil }
+        let factor = max(sqrt(floorArea / area), area > 1920 * 1080 ? 0.625 : 0.8)
+        return CGSize(width: max(1, floor(size.width * factor)), height: max(1, floor(size.height * factor)))
     }
 }
 
@@ -509,7 +550,7 @@ private struct Graph {
 
     func frame(time: Double, size: CGSize, offset: CGPoint, stretch: Bool, spectrum: [Float], cursor: CGPoint?,
                pointerInput: CGPoint?, screenSize: CGSize,
-               displacement: CGPoint, parallaxOrigin: CGPoint, reduced: Bool) throws -> CIImage {
+               displacement: CGPoint, parallaxOrigin: CGPoint, retry: Bool, reduced: Bool) throws -> CIImage {
         let output = CGRect(origin: .zero, size: size)
         // An individually valid render target can still exhaust the GPU when
         // repeated across layers. Count whole-frame and interpreted passes together.
@@ -626,7 +667,7 @@ private struct Graph {
             }
             return point
         }
-        if !bindings.cursorLayers.isEmpty {
+        if !retry && !bindings.cursorLayers.isEmpty {
             // Hit-test the last committed script state with this tick's camera
             // and timelines. A handler may then move its own layer, so do not
             // reuse these cached poses when painting the new state.

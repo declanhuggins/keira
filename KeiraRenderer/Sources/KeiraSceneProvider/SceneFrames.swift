@@ -73,8 +73,9 @@ final class SceneFrames {
         let extent = CGSize(width: max(1, (target.width * scale).rounded()),
                             height: max(1, (target.height * scale).rounded()))
         let image = try composition.frame(at: seconds, size: extent, pointer: pointer, spectrum: spectrum,
-                                         screenSize: bounds.size, stretch: stretch, consumingQueue: consumingQueue)
-        return Frame(source: image, inputSize: extent, outputSize: config.scaling == 1 ? target : bounds.size)
+                                         screenSize: bounds.size, stretch: stretch, fitWorkingSet: true,
+                                         consumingQueue: consumingQueue)
+        return Frame(source: image, inputSize: image.extent.size, outputSize: config.scaling == 1 ? target : bounds.size)
     }
 
     /// Only the final full-viewport SDR copy and upscale can skip the CI graph.

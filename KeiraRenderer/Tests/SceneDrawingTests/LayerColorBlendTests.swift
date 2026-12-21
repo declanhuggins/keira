@@ -10,7 +10,8 @@ final class LayerColorBlendTests: XCTestCase {
     private let context = CIContext(options: [.cacheIntermediates: false])
     private let size = CGSize(width: 64, height: 32)
 
-    private func scene(mode: Any, amount: Double = 1, copiesBackground: Bool = true) throws -> SceneComposition {
+    private func scene(mode: Any, amount: Double = 1, copiesBackground: Bool = true,
+                       count: Int = 1) throws -> SceneComposition {
         guard MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("Requires Metal") }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -23,7 +24,8 @@ final class LayerColorBlendTests: XCTestCase {
         let overlay: Object = ["image": "white.png", "size": "16 12", "origin": "8 8",
                                "alignment": "bottomleft", "color": "1 0 0", "alpha": amount,
                                "copybackground": copiesBackground, "colorBlendMode": mode]
-        let data: Object = ["objects": [base, overlay], "general": ["orthogonalprojection": ["width": 64, "height": 32]]]
+        let data: Object = ["objects": [base] + Array(repeating: overlay, count: count),
+                            "general": ["orthogonalprojection": ["width": 64, "height": 32]]]
         let url = root.appendingPathComponent("scene.json")
         try JSONSerialization.data(withJSONObject: data).write(to: url)
         return try SceneComposition(archive: SceneArchive(manifestURL: url))
@@ -61,5 +63,45 @@ final class LayerColorBlendTests: XCTestCase {
             XCTAssertThrowsError(try bound.update(properties: ["mode": invalid]))
             XCTAssertEqual(try sample(bound), [0, 0, 255, 255])
         }
+    }
+}
+
+extension LayerColorBlendTests {
+    func testWorkLimitOnlyRetriesScalablePixelBudgets() throws {
+        let hd = CGSize(width: 1920, height: 1080)
+        let next = CGSize(width: 1536, height: 864)
+        for key in ["framebuffer memory", "effect textures"] {
+            let error = SceneDrawingError.budget(key)
+            XCTAssertEqual(SceneComposition.smallerSurface(hd, after: error), next)
+            XCTAssertNil(SceneComposition.smallerSurface(CGSize(width: 960, height: 540), after: error))
+            var size = CGSize(width: 8192, height: 4096)
+            for _ in 0..<7 {
+                guard let reduced = SceneComposition.smallerSurface(size, after: error) else { break }
+                XCTAssertLessThan(reduced.width, size.width)
+                size = reduced
+            }
+            XCTAssertNil(SceneComposition.smallerSurface(size, after: error))
+        }
+        for key in ["objects", "layer effects", "SceneScript execution", "text memory", "surface"] {
+            XCTAssertNil(SceneComposition.smallerSurface(hd, after: SceneDrawingError.budget(key)))
+        }
+        XCTAssertNil(SceneComposition.smallerSurface(hd, after: SceneDrawingError.invalid("effect textures")))
+    }
+
+    func testPresentationCanFitManyBlendLayersWithoutChangingExactFrameContract() throws {
+        let graph = try scene(mode: ["user": "mode", "value": 7], count: 26)
+        let size = CGSize(width: 1920, height: 1080)
+        XCTAssertThrowsError(try graph.frame(at: 0, size: size, pointer: nil)) { error in
+            guard case SceneDrawingError.budget("framebuffer memory") = error else {
+                return XCTFail("Unexpected failure \(error)")
+            }
+        }
+        let image = try graph.frame(at: 0, size: size, pointer: nil, fitWorkingSet: true)
+        XCTAssertEqual(image.extent.size, CGSize(width: 1536, height: 864))
+        XCTAssertTrue(try graph.frame(at: 1, size: size, pointer: nil, fitWorkingSet: true) === image)
+        XCTAssertThrowsError(try graph.frame(at: 2, size: size, pointer: nil))
+        try graph.update(properties: ["mode": "0"])
+        let resized = try graph.frame(at: 3, size: size, pointer: nil, fitWorkingSet: true)
+        XCTAssertEqual(resized.extent.size, size)
     }
 }
