@@ -189,7 +189,9 @@ and animation phase require [comparisons with matched desktop frames](SCENE_AB_T
 ### Compositing
 
 Two-pass precise blur uses a fixed, separable Gaussian on Metal. Each pass
-sets the sample spacing along its own axis. The second pass combines the
+sets the sample spacing along its own axis in original artwork pixels.
+A reduced intermediate scales the spacing on each axis before sampling.
+The second pass combines the
 result with the original using the painted mask. Nonintegral or oversized
 inputs use an approximate Core Image blur. The five- and seven-pass Workshop
 bokeh layouts use different effective radii, both approximations.

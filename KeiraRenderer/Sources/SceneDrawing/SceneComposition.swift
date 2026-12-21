@@ -714,6 +714,7 @@ private struct Graph {
             let original = !material.readsCanvas && !layer.isText && material.programs.isEmpty &&
                 !material.texture.isAnimated && material.texture.first === input &&
                 layer.tint.isConstant && layer.brightness.isConstant ? input : nil
+            let artworkSize = material.readsCanvas ? nil : input.extent.size
             var filtered = false
             let passCount = layer.effects.reduce(material.programs.count) { $0 + $1.fragmentCount }
             var target: CGRect?
@@ -799,7 +800,7 @@ private struct Graph {
                                         magnification: material.readsCanvas && layer.usesLayerResolution
                                             ? CGSize(width: hypot(matrix.a, matrix.b), height: hypot(matrix.c, matrix.d))
                                             : CGSize(width: 1, height: 1),
-                                        renderer: surfaceRenderer)
+                                        artworkSize: artworkSize, renderer: surfaceRenderer)
             }
         }
         for index in inputOrder {

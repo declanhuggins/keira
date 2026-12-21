@@ -65,7 +65,10 @@ struct LayerEffect {
         visible.isConstant && visible.at(0).x != 0 && surface?.samplesSource(at: scale) == true && referenceID == nil
     }
 
-    var fragmentCount: Int { programs.count + (surface == nil && fluid == nil && coarseBlur == nil ? 0 : 1) }
+    var fragmentCount: Int {
+        let native = surface != nil || fluid != nil || coarseBlur != nil || verticalBlurScale != nil
+        return programs.count + (native ? 1 : 0)
+    }
 
     /// Two consecutive unconditional Metal passes keep just the second
     /// texture in the lazy canvas. The first texture is only a temporary
@@ -335,7 +338,7 @@ struct LayerEffect {
                previousLayers: [Int: CIImage] = [:], target: CGRect? = nil, pointScroll: Bool = false,
                artwork: CIImage? = nil, filtered: Bool = false, sourceTint: Vector = .white,
                normalized: Bool = false, canvasScale: Double = 1, magnification: CGSize = CGSize(width: 1, height: 1),
-               renderer: SurfaceRenderer? = nil) throws -> CIImage {
+               artworkSize: CGSize? = nil, renderer: SurfaceRenderer? = nil) throws -> CIImage {
         guard visible.at(time).x != 0 else { return input }
         if let filter {
             return try filter.apply(to: input, time: time, pointer: pointer, spectrum: spectrum, canvas: canvas,
@@ -423,7 +426,16 @@ struct LayerEffect {
         case .blur:
             // Multi-pass composition filters specify the radius on the
             // authored canvas. A reduced framebuffer covers the same area.
-            let factor = blurScale == nil ? 1 : canvasScale
+            // Local filters can follow a warp or an upload that reduced
+            // the source to its display size. Convert from original texels
+            // exactly once, allowing for independent rounding of each axis.
+            let step: CGSize
+            if verticalBlurScale != nil, let artworkSize, artworkSize.width > 0, artworkSize.height > 0 {
+                step = CGSize(width: bounds.width / artworkSize.width, height: bounds.height / artworkSize.height)
+            } else {
+                let factor = blurScale == nil ? 1 : canvasScale
+                step = CGSize(width: factor, height: factor)
+            }
             // Precise blur spaces a fixed Gaussian kernel farther apart.
             // Changing sigma instead also changes the peak and loses the
             // characteristic separated samples at large scale settings.
@@ -433,13 +445,13 @@ struct LayerEffect {
             if let horizontal = blurScale, let vertical = verticalBlurScale, let renderer,
                bounds == bounds.integral, bounds.origin == .zero, bounds.width <= 16_384, bounds.height <= 16_384,
                3 * pixels + 4096 * 4096 <= 50_331_648 {
-                let dx = (abs(horizontal.at(time).x) * factor).clamped(to: 0...64)
-                let dy = (abs(vertical.at(time).y) * factor).clamped(to: 0...64)
+                let dx = (abs(horizontal.at(time).x) * step.width).clamped(to: 0...64)
+                let dy = (abs(vertical.at(time).y) * step.height).clamped(to: 0...64)
                 if dx == 0 && dy == 0 { return input }
                 return try renderer.blur(input, sigma: 2, mask: mask, time: time,
                                          spacing: CGSize(width: dx, height: dy))
             }
-            let sigma = (value * width * factor * (verticalBlurScale == nil ? 1 : 2)).clamped(to: 0...64)
+            let sigma = (value * width * max(step.width, step.height) * (verticalBlurScale == nil ? 1 : 2)).clamped(to: 0...64)
             // Below this threshold a Gaussian's nearest off-center
             // contribution is below half-precision's smallest subnormal.
             if sigma < 0.1 { return input }

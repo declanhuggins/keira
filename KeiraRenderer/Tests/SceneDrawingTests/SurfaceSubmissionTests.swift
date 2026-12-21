@@ -72,6 +72,15 @@ final class SurfaceSubmissionTests: XCTestCase {
         for (x, expected) in [(6, 24), (10, 27), (11, 44), (12, 102), (15, 102), (16, 153), (19, 153)] {
             XCTAssertEqual(Int(sample(image, x: x)[0]), expected, accuracy: 2, "Column \(x)")
         }
+        // At a third of the native width the three-texel step
+        // becomes one pixel, even when vertical resolution is unchanged.
+        XCTAssertEqual(effect.fragmentCount, 1)
+        let reduced = try renderer.renderFrame {
+            try effect.apply(to: edge, time: 0, canvas: black,
+                             artworkSize: CGSize(width: 96, height: 16), renderer: renderer)
+        }
+        XCTAssertEqual(Int(sample(reduced, x: 14)[0]), 58, accuracy: 2)
+        XCTAssertEqual(Int(sample(reduced, x: 12)[0]), 10, accuracy: 2)
         let stripe = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 8, width: 32, height: 1))
             .composited(over: black)
         let sharp = try renderer.renderFrame {
