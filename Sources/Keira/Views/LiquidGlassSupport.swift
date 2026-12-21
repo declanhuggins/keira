@@ -75,8 +75,7 @@ struct KeiraSidebarMaterial: NSViewRepresentable {
   }
 }
 
-/// Diffuse color from the grid and inspector without making tile edges or
-/// text visible behind the toolbar. The controls supply their own glass.
+/// Native material for compact mode and the accessible split-view fallback.
 struct KeiraToolbarMaterial: NSViewRepresentable {
   func makeNSView(context: Context) -> NSVisualEffectView {
     Self.makeEffectView()

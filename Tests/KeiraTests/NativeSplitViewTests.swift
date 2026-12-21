@@ -1,3 +1,4 @@
+import CoreImage
 import SwiftUI
 import XCTest
 @testable import Keira
@@ -333,10 +334,20 @@ final class NativeSplitViewTests: XCTestCase {
         XCTAssertEqual(splitView.dividerThickness, 0)
     }
 
-    func testToolbarDiffusesPaneContentWithinTheWindow() {
-        let effect = KeiraToolbarMaterial.makeEffectView()
-        XCTAssertEqual(effect.material, .popover)
-        XCTAssertEqual(effect.blendingMode, .withinWindow)
+    func testToolbarDiffusionSpreadsColorHorizontallyAndClipsAtPaneEdges() throws {
+        let fallback = KeiraNativeSplitView.PassthroughHostingView.make(style: .material)
+        XCTAssertNil(fallback.layer?.backgroundFilters)
+        let effect = KeiraNativeSplitView.PassthroughHostingView.make(style: .diffuse)
+        let layer = try XCTUnwrap(effect.layer)
+        let filters = try XCTUnwrap(layer.backgroundFilters as? [CIFilter])
+        let blur = try XCTUnwrap(filters.first { $0.name == "CIGaussianBlur" })
+        let spread = try XCTUnwrap(filters.first { $0.name == "CIMotionBlur" })
+        let color = try XCTUnwrap(filters.first { $0.name == "CIColorControls" })
+        XCTAssertEqual(spread.value(forKey: kCIInputAngleKey) as? Double, 0)
+        let radius = try XCTUnwrap(blur.value(forKey: kCIInputRadiusKey) as? Double)
+        XCTAssertGreaterThan(try XCTUnwrap(spread.value(forKey: kCIInputRadiusKey) as? Double), radius)
+        XCTAssertGreaterThan(try XCTUnwrap(color.value(forKey: kCIInputSaturationKey) as? Double), 1)
+        XCTAssertTrue(layer.masksToBounds)
         XCTAssertFalse(effect.isAccessibilityElement())
     }
 
@@ -359,7 +370,7 @@ final class NativeSplitViewTests: XCTestCase {
             minimumInspectorWidth: 280,
             maximumInspectorWidth: 440,
             sidebarTopSafeAreaInset: 52,
-            toolbarBackdrop: AnyView(KeiraToolbarMaterial())
+            toolbarBackdrop: .diffuse
         )
         controller.view.frame = CGRect(x: 0, y: 0, width: 900, height: 600)
         controller.view.layoutSubtreeIfNeeded()

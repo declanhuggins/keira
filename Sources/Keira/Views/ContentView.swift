@@ -502,13 +502,12 @@ struct ContentView: View {
       .ignoresSafeArea()
   }
 
-  private var nativeToolbarBackdrop: AnyView? {
+  @Environment(\.accessibilityReduceTransparency) private var reduceToolbarTransparency
+  @Environment(\.colorSchemeContrast) private var toolbarContrast
+
+  private var nativeToolbarBackdrop: KeiraNativeSplitView.ToolbarBackdrop? {
     if #available(macOS 26.0, *) {
-      return AnyView(
-        modernToolbarBackdrop
-          .allowsHitTesting(false)
-          .accessibilityHidden(true)
-      )
+      return reduceToolbarTransparency || toolbarContrast == .increased ? .material : .diffuse
     }
     return nil
   }
@@ -1405,6 +1404,7 @@ private struct FadingToolbarTitle: View {
   var body: some View {
     let opacity = layout.titleOpacity(searchWidth: search.width)
     LibraryToolbarTitle(title: title, subtitle: subtitle)
+      .shadow(color: Color(nsColor: .textBackgroundColor).opacity(0.85), radius: 2)
       .padding(.leading, leading)
       .opacity(opacity)
       // Release the native toolbar slot only after the last visible frame.
