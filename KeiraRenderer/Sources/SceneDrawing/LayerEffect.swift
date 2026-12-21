@@ -91,16 +91,25 @@ struct LayerEffect {
     /// texture in the lazy canvas. The first texture is only a temporary
     /// input. Charge both to the frame's pixel budget in all cases.
     static func retainedPasses(_ effects: [LayerEffect]) -> Int {
-        var total = 0, previousSurface = false
+        var total = 0, previousSurface = false, throughTrail = false
         for effect in effects {
-            let materializes = effect.surface != nil && effect.visible.isConstant
-                && effect.visible.at(0).x != 0 && effect.referenceID == nil
-            if previousSurface && materializes {
+            let unconditional = effect.visible.isConstant && effect.visible.at(0).x != 0 && effect.referenceID == nil
+            let materializes = effect.surface != nil && unconditional
+            // An intervening temporal pass retains its own history. The
+            // next unconditional shader consumes the lazy mix, releasing
+            // the first surface. Never cross a second trail or a bypass.
+            if previousSurface && !throughTrail && effect.trail != nil && unconditional {
+                total += effect.passCount
+                throughTrail = true
+                continue
+            }
+            if previousSurface && materializes && (!throughTrail || effect.surface?.startsChain == true) {
                 previousSurface = false
             } else {
                 total += effect.passCount
                 previousSurface = materializes
             }
+            throughTrail = false
         }
         return total
     }
@@ -154,7 +163,14 @@ struct LayerEffect {
 
     init?(_ original: Object, bindings: Bindings, resources: SceneResources, layerID: Int? = nil) throws {
         visible = try bindings.track(original, "visible", .white)
-        if visible.isConstant && visible.at(0).x == 0 { return nil }
+        if visible.isConstant && visible.at(0).x == 0 {
+            for pass in original["passes"] as? [Object] ?? [] {
+                if let parameters = pass["constantshadervalues"] as? Object {
+                    try bindings.inactiveParameters(parameters)
+                }
+            }
+            return nil
+        }
         let originalPath = try original.text("file")
         let stock = try StockEffectParameters.resolve(original, path: originalPath)
         let effect = try WorkshopEffect.resolve(path: originalPath, effect: stock, resources: resources, layerID: layerID) ?? stock

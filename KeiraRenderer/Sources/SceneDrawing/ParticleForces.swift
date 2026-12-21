@@ -95,7 +95,7 @@ struct ParticleAttraction {
         guard let id = try Int(exactly: bindings.scalar(item, "controlpoint")) else {
             throw SceneDrawingError.invalid("particle control point")
         }
-        anchor = try ParticleAnchor(id: id, points: system.objects("controlpoint", limit: 32), bindings: bindings)
+        anchor = try ParticleAnchor(id: id, points: system.particleControlPoints(), bindings: bindings)
         offset = try bindings.vector(item, "origin")
         strength = try bindings.scalar(item, "scale")
         radius = try bindings.scalar(item, "threshold", 128)
@@ -135,7 +135,7 @@ struct ParticleVortex {
         guard let id = try Int(exactly: bindings.scalar(item, "controlpoint")) else {
             throw SceneDrawingError.invalid("particle control point")
         }
-        anchor = try ParticleAnchor(id: id, points: system.objects("controlpoint", limit: 32), bindings: bindings)
+        anchor = try ParticleAnchor(id: id, points: system.particleControlPoints(), bindings: bindings)
         offset = try bindings.vector(item, "offset")
         inner = try bindings.scalar(item, "distanceinner")
         outer = try bindings.scalar(item, "distanceouter", 128)

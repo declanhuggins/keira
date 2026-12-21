@@ -6,6 +6,19 @@ import XCTest
 @testable import SceneDrawing
 
 final class ParticleRopeTests: XCTestCase {
+    func testSparseControlPointSlotsKeepIDsAndChargeHoles() throws {
+        let point: Object = ["id": 3, "offset": "1 2 3"]
+        let system: Object = ["controlpoint": [NSNull(), point, NSNull()] as [Any]]
+        let points = try system.particleControlPoints()
+        let bindings = try Bindings([:])
+        XCTAssertEqual(try ParticleAnchor(id: 3, points: points, bindings: bindings).offset.x, 1)
+        XCTAssertThrowsError(try ParticleAnchor(id: 1, points: points, bindings: bindings))
+        let invalid: Object = ["controlpoint": [false]]
+        XCTAssertThrowsError(try invalid.particleControlPoints())
+        let over: Object = ["controlpoint": Array(repeating: NSNull(), count: 33)]
+        XCTAssertThrowsError(try over.particleControlPoints())
+    }
+
     private func fixture(_ renderer: Object, extraRenderer: Object? = nil, instance: Object = [:],
                          emitter: Object, initializer: Object,
                          points: [Object] = [["id": 0], ["id": 1, "offset": "40 0 0"]],

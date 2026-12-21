@@ -5,11 +5,11 @@ import CoreImage
 /// Work in the graph's extended linear range until the final SDR output step.
 /// Generate a pyramid of small highlight buffers for broad, inexpensive halos.
 struct SceneBloom {
-    private let enabled: Bool
+    let enabled: Bool
     let hdr: Bool
-    private let intensity: Track
-    private let threshold: Track
-    private let tint: Track
+    let intensity: Track
+    let threshold: Track
+    let tint: Track
     private let scatter: Double
     private let levels: Int
     private let glow = MetalBloom()
@@ -17,6 +17,8 @@ struct SceneBloom {
     init(_ general: Object, bindings: Bindings) throws {
         hdr = try bindings.scalar(general, "bloomhdr") != 0
         enabled = try bindings.scalar(general, "bloom", hdr ? 1 : 0) != 0
+        let unused = hdr ? ["bloomstrength", "bloomthreshold"] : ["bloomhdrstrength", "bloomhdrthreshold"]
+        try bindings.inactiveParameters(general.filter { unused.contains($0.key) })
         intensity = try bindings.track(general, hdr ? "bloomhdrstrength" : "bloomstrength",
                                        Vector(repeating: hdr ? 1 : 2))
         threshold = try bindings.track(general, hdr ? "bloomhdrthreshold" : "bloomthreshold",

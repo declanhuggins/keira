@@ -109,12 +109,54 @@ final class SceneScriptCursorTests: XCTestCase {
         let disabled = try scene(move, enabled: false, saved: true)
         XCTAssertEqual(disabled.disabledScriptCount, 1)
         XCTAssertEqual(try sample(disabled, 0, x: 44), [0, 0, 0])
-        let mixed = try scene(move + " export function cursorDown() {}", saved: true)
+        let mixed = try scene(move + " export function cursorWheel() {}", saved: true)
         XCTAssertEqual(mixed.disabledScriptCount, 1)
         XCTAssertEqual(try sample(mixed, 0, x: 44), [0, 0, 0])
-        let drag = try scene("export function cursorMove(e) { if (input.cursorLeftDown) { shared.drag = 1; } }",
-                             saved: true)
-        XCTAssertEqual(drag.disabledScriptCount, 1)
+    }
+
+    func testButtonPollingDoesNotRequireAHitTestOrAHandler() throws {
+        let graph = try scene("export function update() { return new Vec3(input.cursorLeftDown, 0, 0); }")
+        XCTAssertEqual(try sample(graph, 0, x: 5), [0, 0, 0])
+        XCTAssertEqual(try sample(graph, 0, x: 5, down: true), [255, 0, 0])
+        XCTAssertEqual(try sample(graph, 0, x: nil, down: true), [0, 0, 0])
+    }
+
+    func testInactiveTimerComparisonWaitsForFirstMove() throws {
+        let graph = try scene("""
+            let start;
+            export function cursorMove() { start = engine.runtime; }
+            export function update() {
+                let idle = engine.runtime - start;
+                if (idle >= 2) return new Vec3(1, 0, 0);
+                return new Vec3(0, idle !== idle, 0);
+            }
+            """, saved: true)
+        XCTAssertEqual(graph.disabledScriptCount, 0)
+        XCTAssertEqual(try sample(graph, 3, x: 2), [0, 255, 0])
+        XCTAssertEqual(try sample(graph, 4, x: 44), [0, 0, 0])
+        XCTAssertEqual(try sample(graph, 6, x: 44), [255, 0, 0])
+        XCTAssertEqual(try sample(graph, 0, x: 2), [0, 255, 0])
+        let invalid = try scene("let start; export function update() { return engine.runtime - start; }")
+        XCTAssertThrowsError(try sample(invalid, 1, x: 2))
+    }
+
+    func testDragOutsideCapturesMovesAndReleasesWithoutClick() throws {
+        let graph = try scene("""
+            let dragging = false, pos = 0, releases = 0, clicks = 0;
+            export function cursorDown(e) { dragging = true; pos = e.worldPosition.x; }
+            export function cursorMove(e) { if (dragging && input.cursorLeftDown) pos = e.worldPosition.x; }
+            export function cursorUp(e) { dragging = false; releases++; }
+            export function cursorClick(e) { clicks = releases; }
+            export function update() { return new Vec3(pos / 88, releases / 5, clicks / 5); }
+            """, saved: true)
+        XCTAssertEqual(graph.disabledScriptCount, 0)
+        XCTAssertEqual(try sample(graph, 0, x: 44, down: true), [128, 0, 0])
+        XCTAssertEqual(try sample(graph, 1, x: 88, down: true), [255, 0, 0])
+        XCTAssertEqual(try sample(graph, 2, x: 88), [255, 51, 0])
+        XCTAssertEqual(try sample(graph, 3, x: 88, down: true), [255, 51, 0])
+        XCTAssertEqual(try sample(graph, 4, x: 44), [255, 102, 0])
+        XCTAssertEqual(try sample(graph, 5, x: 44, down: true), [128, 102, 0])
+        XCTAssertEqual(try sample(graph, 5, x: 44), [128, 153, 153])
     }
 
     func testFailedCursorFrameCannotConsumeAnEnterEvent() throws {

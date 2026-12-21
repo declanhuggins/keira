@@ -10,8 +10,8 @@ It validates document complexity, script types, sizes and counts, then keeps
 only each scripted property's serialized value. Missing values use the
 property default. No script source is parsed or evaluated in this mode.
 Without the fallback handler, a nonempty inline `script` fails loading.
-The same fallback applies to cached files under `materials/` when scripts
-are disabled. Each material contributes once to the count, even if several
+When the provider requests saved values, cached files under `materials/`
+use that fallback even when scene scripts are enabled. Each material contributes once to the count, even if several
 layers use it. There is a separate scene-wide allowance of 64 disabled
 material bindings. The material loader never executes scripts. Other asset
 documents still reject them. An executable document allows at most 64 scripts, 16 KiB
@@ -92,11 +92,21 @@ The provider can retain a serialized value for an unsupported cursor or
 media callback, layer lookup, texture animation lookup or string replacement
 on selected layer and effect properties. This requires an explicit saved value.
 A tint that starts by reading an unavailable vector component or directly
-forwards a missing media color can retain its saved value. A text queue
+forwards a missing media color can retain its saved value. This includes
+an absent palette producer when the script does nothing except forward
+the same shared key in both `applyUserProperties` and `update`. A text queue
 that depends entirely on missing media labels can also retain saved text.
 A live writer or a script-defined alternate value keeps the binding active.
+Saved controls on disabled effect passes and the inactive SDR or HDR bloom
+branch count as skipped bindings. A property edit that activates a pass
+rebuilds its bindings. A direct `thisScene.createLayer()` call requires a
+mutable scene graph. When a saved binding is available at a supported site,
+Keira retains it and counts the skipped script. Dynamically created copies
+are absent.
+
 Supported spectrum-driven particle rates integrate elapsed time with the
-authored starting rate for warmup. A separately animated count, an animated
+authored starting rate for warmup. A scripted count changes the frequency
+of future births while preserving the ages of earlier particles. A separately animated count, an animated
 rate or an unsupported rate script retains the saved value. These substitutions preserve user overrides and count toward the
 reported skipped bindings.
 
@@ -131,13 +141,29 @@ fail the frame before publishing any of that frame’s script values.
   and discards them on a failed frame or rewind.
 - [Scene lookups](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/IScene.html)
   support `thisScene.getLayer` by zero-based index or editor name, with a
-  string ID as fallback. `getLayerByID` and `getLayerCount` use the selected
-  graph. [Layer references](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/ILayer.html)
-  support `getParent()` chains, name, local origin, scale, angles in degrees,
-  authored size, visibility, alpha and color. Missing references use the
-  interpreter's undefined value. References read the last published script
-  values and sample timelines at the current time. They cannot mutate other
-  layers or escape through `shared`. A binding can assign its own
+  string ID as fallback. `getLayerByID`, `getLayerCount` and `enumerateLayers()`
+  use the selected graph. [Layer references](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/ILayer.html)
+  support `getParent()` chains, `getChildren()`, name and authored size.
+  Missing references use the interpreter's undefined value. Layer references
+  cannot escape through `shared`.
+- A controller can reveal another layer, move it or change its appearance.
+  Writable fields include `visible`, `alpha`, `brightness`, `color`, `origin`,
+  `scale`, `angles` in degrees, `parallaxDepth` and static label text.
+  The interpreter checks for assignments before hidden layers are culled.
+  An assignment to an animated track lasts one tick. A static value lasts
+  until another assignment, a changed base value, graph reselection or
+  rewind. Writes to a different property's own active script are unsupported.
+  Reads see earlier staged writes, the latest committed script values
+  and the current timeline samples. A failed tick discards all staged
+  results. See the [controller tests](Tests/SceneDrawingTests/SceneScriptControllerTests.swift).
+- [Light layers](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/ILightLayer.html)
+  expose the light type and `ILightLayer.TYPE_*` constants. Controllers
+  can change intensity, radius, exponent, tube control point, spot cone
+  angles, shadow and volumetric switches, density, scattering and volumetric
+  exponent. Host quality limits still apply. `thisScene` supports clear,
+  ambient and skylight colors, orthographic zoom, active camera shake
+  parameters and reads of selected camera and bloom settings.
+- A binding can assign its own
   [text alignment](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/ITextLayer.html)
   via `thisLayer.horizontalalign` or `thisLayer.verticalalign`.
   When `limitwidth` is enabled, a `maxwidth` track can reflow a label.
@@ -145,12 +171,24 @@ fail the frame before publishing any of that frame’s script values.
   lines share the 64-line limit and existing raster size limits.
 - [Texture animation](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/ITextureAnimation.html)
   supports `thisLayer.getTextureAnimation()` on decoded atlas frames.
-  Scripts can inspect `frameCount`, `rate`, `getFrame()` and `isPlaying()`,
+  Scripts can inspect `frameCount`, `duration` in seconds, `rate`, `getFrame()` and `isPlaying()`,
   select a zero-based frame with `setFrame()`, change speed, and call
   `play()`, `pause()`, `stop()` or `join()`. A local playback clock follows
   authored frame durations until it rejoins the shared clock. Rewinding
   resets private clocks. Frame indices must be valid integers and the
   absolute speed factor cannot exceed 1,000.
+- [Sound layers](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/ISoundLayer.html)
+  accept volume tracks, `play()`, `pause()`, `stop()` and `isPlaying()`.
+  Each tick sends the last command for each of up to 16 validated layers.
+  Playback still requires the host's desktop audio policy. `isPlaying()`
+  reflects script intent and single-clip completion, independently of
+  host mute or pause. Previews do not grant audio output.
+- [Particle systems](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/IParticleSystem.html)
+  accept the same transport calls. Pausing suppresses new births while
+  existing particles age. The renderer keeps up to 128 pause intervals
+  per layer and suppresses births older than discarded history. Stopping
+  clears the system and the next play starts at zero. Scripted rate changes,
+  child systems and automatic completion can differ from the original.
 - [User property changes](https://docs.wallpaperengine.io/en/scene/scenescript/reference/event/applyUserProperties.html)
   deliver all properties on startup and changed keys during live edits.
   The launch protocol supplies strings, so the renderer infers booleans,
@@ -176,8 +214,11 @@ fail the frame before publishing any of that frame’s script values.
   due update and coalesce missed intervals into one callback per tick.
   A rewind discards all timers. A failed frame rolls back timer changes.
   Each binding can retain up to 16 timers with at most 32 captured
-  variables each. Top-level scheduling and nested callback declarations
-  are unsupported.
+  variables each. A callback may schedule one further level of timeouts
+  with positive literal delays. A parameterless `init` consisting only of
+  a positive literal timeout may rearm itself from that timer chain.
+  No callback runs in the tick that schedules it. Top-level scheduling,
+  nested intervals and synchronous recursion are unsupported.
 - Numeric timelines accept both a common keyframe list and independent
   exported `c0` through `c3` channels with `options`. The latter support
   length, frame rate, start paused, single, loop, mirror and loop wrapping.
@@ -194,13 +235,20 @@ fail the frame before publishing any of that frame’s script values.
   use a top-left screen origin and a bottom-left world origin with centered
   aspect fill. Missing input uses the center for position queries without
   synthesizing hover events. The [cursor handlers](https://docs.wallpaperengine.io/en/scene/scenescript/reference/event/cursor.html)
-  `cursorEnter`, `cursorMove`, `cursorLeave` and `cursorClick` use rectangular 2D image and
-  text bounds, including transparent pixels. Turning off `solid` suppresses
-  hits. A left press and release over the same layer triggers `cursorClick`
-  at the release position. The provider reverses its fit rectangle, zoom,
+  `cursorEnter`, `cursorMove`, `cursorLeave`, `cursorDown`, `cursorUp` and
+  `cursorClick` use rectangular 2D image and text bounds, including
+  transparent pixels. Turning off `solid` suppresses hits. A pressed layer
+  captures moves outside its bounds until release. Both the pressed layer
+  and the layer under the pointer at release receive `cursorUp`. A press and
+  release over the same layer also triggers `cursorClick` after `cursorUp`.
+  Scripts can poll `input.cursorLeftDown` without registering a handler.
+  It returns false without pointer input. Arithmetic involving an unset
+  timer produces a nonnumeric result. Ordering comparisons with that
+  result are false and it cannot be published as a property.
+  The provider reverses its fit rectangle, zoom,
   pan and horizontal flip before hit testing. Frames positioned by the
-  native extension skip the provider's free framing. Separate down and up handlers, drag capture
-  and model or bone hits remain unsupported.
+  native extension skip the provider's free framing. Model and bone hits
+  remain unsupported.
 - A top-level `engine.registerAudioBuffers` declaration requests
   [audio bands](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/AudioBuffers.html).
   The interpreter only receives host-provided values. Without separate audio
@@ -235,13 +283,19 @@ fail the frame before publishing any of that frame’s script values.
   anywhere in the same script. The [resize event guide](https://docs.wallpaperengine.io/en/scene/scenescript/reference/event/resizeScreen.html)
   shows this pattern. Helpers see their parameters, their own locals and the
   script globals. Arguments are passed by value. Helpers may declare literal defaults and a bounded rest parameter.
-  Required arguments must be present. The loader rejects cycles, missing targets and calls
-  to exported event handlers.
+  Required arguments must be present. The loader rejects synchronous cycles,
+  missing targets and direct calls to exported handlers outside the timer
+  restart described above. `console.log` evaluates its arguments without
+  writing wallpaper or user data to the host log.
 - Counted `for` loops accept one integer `let` or `var` counter, a comparison
   of that counter with a bound, and a unit step toward the bound. For example,
   `for (let i = 0; i < bands.length; i++)` can accumulate audio levels. The
-  interpreter owns the counter. Reassigning it fails the frame. A loop may
-  return early. Unrestricted loops, `break` and `continue` are unsupported.
+  interpreter owns the counter. Reassigning it fails the frame. String
+  padding loops using `while (text.length < bound)` or `<=` have the same
+  iteration and frame limits. Both forms support `break`, `continue`
+  and early return. Unrestricted loops are unsupported.
+- A `switch` accepts up to 64 clauses with literal scalar labels and one
+  optional default. It uses strict equality and permits fallthrough.
 - [Vec2](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/Vec2.html),
   [Vec3](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/Vec3.html)
   and [Vec4](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/Vec4.html)
@@ -250,16 +304,27 @@ fail the frame before publishing any of that frame’s script values.
   reflection. Vec2 includes rotation and perpendicular vectors. Vec3 includes
   spherical coordinates, cross products and refraction. Vector angles are in
   degrees. Normalizing a zero vector returns zero to preserve finite output.
+  Ordered `{x, y}`, `{x, y, z}` or `{x, y, z, w}` field lists with explicit
+  values can supply vectors, including HSV input to `WEColor`.
 - A single-item string array can supply a date separator during concatenation.
-- An otherwise empty script that contains only the editor's string
+- A comment-only script or one containing only the editor's string
   `__workshopId` declaration leaves the authored property unchanged.
+  Another controller can still write the property.
 - [Clock scripts](https://docs.wallpaperengine.io/en/scene/scenescript/tutorial/basics.html)
   can use `Date.now()` and `new Date()` with `getTime()`, `getHours()`,
   `getMinutes()`, `getSeconds()`, `getMilliseconds()`, `getDay()`, `getDate()`,
-  `getMonth()` and `getFullYear()`. Text bindings accept a string or scalar
+  `getMonth()` and `getFullYear()`. Their UTC variants, `getTimezoneOffset()`
+  and the single-year `date.setUTCFullYear(year)` statement support
+  countdowns. A constructor accepts epoch milliseconds, numeric local
+  calendar components starting with year and zero-based month, or
+  `YYYY-MM-DD` and `YYYY-MM-DDTHH:mm:ss` strings. Date-only values and
+  timestamps ending in `Z` use UTC. Comparisons and subtraction use
+  elapsed milliseconds. Text bindings accept a string or scalar
   return value. Clock formatting supports concatenation, `toString()`,
   `slice()`, `substring()`, a first literal match with `replace()` and fixed
-  literal arrays of up to 64 labels.
+  literal arrays of up to 64 labels. The parser also recognizes
+  `new Array(length)` immediately followed by a literal string assignment
+  to each slot exactly once.
   Regular expressions and locale formatting are unsupported.
   `Math.random()` uses a deterministic sequence for each binding and restarts
   on rewind.
@@ -277,10 +342,13 @@ fail the frame before publishing any of that frame’s script values.
   and palette changes. `hasThumbnail` indicates an available palette from
   embedded artwork. Scripts can read `primaryColor`, `secondaryColor`,
   `tertiaryColor`, `textColor` and `highContrastColor` as normalized RGB
-  vectors. A missing palette supplies zero vectors. No album image or
+  vectors. A script may select a palette field with an indexed name
+  such as `event[key]`. A missing palette supplies zero vectors. No album image or
   playback controls cross the pipe.
-- `thisObject.getAnimation()` controls the current property's authored
-  timeline. `play()` starts it from the beginning or resumes a pause.
+- `thisObject.getAnimation()` and `thisLayer.getAnimation()` control the
+  current property's authored timeline. The layer method also accepts
+  the current property's name or its animation name.
+  `play()` starts it from the beginning or resumes a pause.
   `pause()` holds the sample and `stop()` returns to the first key.
   Track clocks use scene time, including for `startpaused` timelines.
   A media callback may trigger its own timeline and reset the opacity

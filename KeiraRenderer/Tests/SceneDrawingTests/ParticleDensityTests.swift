@@ -241,6 +241,43 @@ final class ParticleDensityTests: XCTestCase {
         }
     }
 
+    func testScriptedCountIntegratesOnPlaybackClockAndKeepsEarlierBirths() throws {
+        let count = """
+            const bins = engine.registerAudioBuffers(16);
+            export function update() { return bins.average[0] * 2; }
+            """
+        let rate = "export function update() { return 0.5; }"
+        let overrides: Object = ["count": ["script": count, "value": 0], "rate": ["script": rate, "value": 1]]
+        let bindings = try Bindings([:], sceneScriptEnabled: true)
+        let project = try system(["name": "boxrandom", "rate": 2], maxCount: 16,
+                                 lifetime: ["name": "lifetimerandom", "min": 1.5],
+                                 layer: ["instanceoverride": overrides], bindings: bindings)
+        XCTAssertTrue(bindings.usesSpectrum)
+        func births(_ time: Double, _ level: Float) throws -> Int {
+            try bindings.beginFrame(time: time, canvas: output.size, size: output.size, pointer: nil,
+                                    spectrum: Array(repeating: level, count: 128))
+            return try samples(project, time).count
+        }
+        XCTAssertEqual(try births(0, 1), 0)
+        XCTAssertEqual(try births(1, 1), 2)
+        XCTAssertEqual(try births(2, 0), 2)
+        XCTAssertEqual(try births(2, 1), 2)
+        XCTAssertEqual(try births(3, 0.5), 3)
+        XCTAssertEqual(try births(4, 0), 1)
+        XCTAssertEqual(try births(1, 1), 2)
+    }
+
+    func testLiveCountCompactionPreservesBirthTotalAndRecentTimes() throws {
+        let history = ParticleCountHistory(Track(.white))
+        for frame in 0...2048 {
+            let time = Double(frame) / 16
+            XCTAssertEqual(try history.advance(to: time, sceneTime: time), time)
+        }
+        XCTAssertEqual(history.time(at: 127.625), 127.625)
+        XCTAssertEqual(try history.advance(to: 2, sceneTime: 1), 2)
+        XCTAssertEqual(history.time(at: 1), 1)
+    }
+
     func testAnimatedSizeGatesVisibilityAndRetainsLiveRangeCheck() throws {
         let emitter: Object = ["name": "boxrandom", "rate": 0, "instantaneous": 1]
         let keys: [Object] = [

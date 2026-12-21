@@ -299,6 +299,7 @@ final class Playback {
                                      consumingQueue: consumingQueue)
         let commands = frames.composition.consumeSoundCommands()
         if !commands.isEmpty { frames.composition.soundtrack.apply(commands) }
+        if canPlay { frames.composition.applyScriptSounds() }
         return frame
     }
 

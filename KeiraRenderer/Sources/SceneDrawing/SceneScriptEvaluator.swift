@@ -161,27 +161,41 @@ final class ScriptEvaluator {
                 try event(.mediaTimelineChanged, argument: .namespace(.media))
             }
         }
-        if let layer = slot.cursorLayer {
-            let hit = frame.cursorHits[layer]
-            if let hit, hit.inside {
-                if state.hover == nil { try event(.cursorEnter, argument: .cursor(hit)) }
-                if state.hover?.world != hit.world { try event(.cursorMove, argument: .cursor(hit)) }
-                state.hover = hit
-            } else if let previous = state.hover {
-                try event(.cursorLeave, argument: .cursor(hit ?? previous))
-                state.hover = nil
-            }
-            if frame.pointerDown && !frame.wasPointerDown {
-                state.pressedInside = hit?.inside == true
-            } else if !frame.pointerDown && frame.wasPointerDown {
-                if state.pressedInside, let hit, hit.inside {
-                    try event(.cursorClick, argument: .cursor(hit))
-                }
-                state.pressedInside = false
-            }
-        }
+        if let layer = slot.cursorLayer { try cursorEvents(frame.cursorHits[layer]) }
         try event(.update, argument: current, writesProperty: true)
         return state
+    }
+
+    private func cursorEvents(_ hit: ScriptCursor?) throws {
+        // During a drag the pressed layer keeps receiving moves beyond its
+        // bounds. Reconcile all hover states only when capture ends.
+        if frame.cursorCaptured {
+            if state.pressedInside, let hit, state.hover?.world != hit.world {
+                try event(.cursorMove, argument: .cursor(hit))
+                state.hover = hit
+            }
+            return
+        }
+        if let hit, hit.inside {
+            if state.hover == nil { try event(.cursorEnter, argument: .cursor(hit)) }
+            if state.hover?.world != hit.world { try event(.cursorMove, argument: .cursor(hit)) }
+            state.hover = hit
+            if frame.pointerDown && !frame.wasPointerDown {
+                state.pressedInside = true
+                try event(.cursorDown, argument: .cursor(hit))
+            }
+        }
+        if !frame.pointerDown && frame.wasPointerDown {
+            if hit?.inside == true || state.pressedInside, let release = hit ?? state.hover {
+                try event(.cursorUp, argument: .cursor(release))
+                if state.pressedInside, hit?.inside == true { try event(.cursorClick, argument: .cursor(release)) }
+            }
+            state.pressedInside = false
+        }
+        if hit?.inside != true, let previous = state.hover {
+            try event(.cursorLeave, argument: .cursor(hit ?? previous))
+            state.hover = nil
+        }
     }
 
     private func event(_ event: Program.Event, argument: Value, writesProperty: Bool = false) throws {
@@ -245,12 +259,23 @@ final class ScriptEvaluator {
             case .assign(let name, let field, let operation, let expr):
                 let rhs = try evaluate(expr)
                 try assign(name, field: field, operation: operation, rhs: rhs)
+            case .assignLayer(let expression, let field, let operation, let rhs):
+                guard case .layer(let layer) = try evaluate(expression) else { throw Value.invalid }
+                try assignLayer(layer, field: field, operation: operation, rhs: evaluate(rhs))
             case .appendNumber(let name, let expression):
                 let value = try evaluate(expression).scalar()
                 try editNumbers(name) { values in
                     guard values.count < 64 else { throw SceneDrawingError.budget("SceneScript numeric array") }
                     values.append(value)
                 }
+            case .setUTCYear(let name, let expression):
+                let year = try evaluate(expression).scalar()
+                let index = local(name)
+                guard var variable = index.flatMap({ scopes[$0][name] }) ?? state.globals[name] else {
+                    throw Value.invalid
+                }
+                variable.value = try variable.value.replacingUTCYear(year, zone: frame.clock.zone)
+                if let index { scopes[index][name] = variable } else { state.globals[name] = variable }
             case .writeNumber(let name, let counter, let operation, let expression):
                 let index = try Int(exactly: evaluate(.variable(counter)).scalar())
                 let value = try evaluate(expression)
@@ -265,11 +290,25 @@ final class ScriptEvaluator {
                 _ = try frame.textures.update(index, method: nil, args: [evaluate(expression)], frame: frame)
             case .invoke(let expression):
                 _ = try evaluate(expression)
+            case .restartInitializer:
+                // The parser has proved this setup consists of one delayed
+                // task. Do not retain or chain the previous timer's locals.
+                let caller = scopes
+                scopes = []
+                defer { scopes = caller }
+                try event(.initialize, argument: current)
             case .forEach(let name, let item, let index, let body):
-                guard case .labels(let labels) = try evaluate(.variable(name)) else { throw Value.invalid }
-                for (offset, text) in labels.enumerated() {
+                let values: [Value]
+                switch try evaluate(.variable(name)) {
+                case .labels(let labels): values = labels.map(Value.text)
+                case .samples(let numbers): values = numbers.map(Value.number)
+                case .arguments(let arguments): values = arguments
+                default: throw Value.invalid
+                }
+                guard values.count <= 128 else { throw SceneDrawingError.budget("SceneScript loop iterations") }
+                for (offset, value) in values.enumerated() {
                     try frame.budget.step()
-                    var scope = [item: ScriptVariable(value: .text(text), constant: false)]
+                    var scope = [item: ScriptVariable(value: value, constant: false)]
                     if let index { scope[index] = ScriptVariable(value: .number(Double(offset)), constant: false) }
                     _ = try executeFunction(body, parameters: scope)
                 }
@@ -285,6 +324,20 @@ final class ScriptEvaluator {
             case .branch(let condition, let yes, let no):
                 let body = try evaluate(condition).truthy ? yes : no
                 if let result = try executeBlock(body) { return result }
+            case .selection(let key, let clauses):
+                if let result = try selection(evaluate(key), clauses) { return result }
+            case .control(let control):
+                throw control
+            case .lengthLoop(let condition, let body):
+                for i in 0...128 {
+                    try frame.budget.step()
+                    guard try evaluate(condition).truthy else { break }
+                    guard i < 128 else { throw SceneDrawingError.budget("SceneScript loop iterations") }
+                    do {
+                        if let result = try executeBlock(body) { return result }
+                    } catch Program.Control.exit { break }
+                    catch Program.Control.next { continue }
+                }
             case .result(let expression):
                 return try expression.map { try evaluate($0) } ?? .undefined
             }
@@ -296,6 +349,30 @@ final class ScriptEvaluator {
         scopes.append([:])
         defer { scopes.removeLast() }
         return try execute(statements)
+    }
+
+    private func selection(_ key: Value, _ clauses: [Program.Clause]) throws -> Value? {
+        var start: Int?
+        for (i, clause) in clauses.enumerated() {
+            try frame.budget.step()
+            if clause.label == nil { start = i }
+            if clause.label == key {
+                start = i
+                break
+            }
+        }
+        guard let start else { return nil }
+        scopes.append([:])
+        defer { scopes.removeLast() }
+        // Cases fall through in the same lexical scope. A continue still
+        // belongs to the enclosing loop and a return to the current function.
+        for clause in clauses[start...] {
+            try frame.budget.step()
+            do {
+                if let result = try execute(clause.body) { return result }
+            } catch Program.Control.exit { break }
+        }
+        return nil
     }
 
     private func local(_ name: String) -> Int? {
@@ -316,6 +393,17 @@ final class ScriptEvaluator {
         try edit(&values)
         variable.value = .samples(values)
         if let index { scopes[index][name] = variable } else { state.globals[name] = variable }
+    }
+
+    private func assignLayer(_ index: Int, field: String, operation: String, rhs: Value) throws {
+        guard let layer = frame.layers[index] else { throw Value.invalid }
+        let value = try operation == "=" ? rhs :
+            member(.layer(index), field).operation(String(operation.prefix(1)), rhs).checked()
+        if index == slot.layer, field == slot.field {
+            try publish(value)
+        } else {
+            try layer.assign(field, value: value, frame: frame)
+        }
     }
 
     private func assign(_ name: String, field: String?, operation: String, rhs: Value) throws {
@@ -340,11 +428,19 @@ final class ScriptEvaluator {
                 frame.mediaWrites.alpha[layer] = opacity
                 return
             }
+            if name == "thisLayer", let layer = slot.layer, let field, field != slot.field {
+                return try assignLayer(layer, field: field, operation: operation, rhs: rhs)
+            }
             guard field == slot.field else { throw SceneDrawingError.unsupported("cross-property SceneScript assignment") }
             try publish(combine(current))
             return
         }
         let index = local(name)
+        if name == "thisScene", let field, index == nil, state.globals[name] == nil {
+            if slot.layer == nil, slot.field == field { return try publish(combine(current)) }
+            guard let channel = frame.layers.sceneTracks[field]?.layerChannel else { throw Value.invalid }
+            return try frame.layerWrites.set(channel, value: combine(member(.namespace(.scene), field)), unitScale: 1)
+        }
         if name == "shared", let field, index == nil, state.globals[name] == nil {
             try frame.shared.set(field, combine(frame.shared[field]))
             return
@@ -353,6 +449,9 @@ final class ScriptEvaluator {
             throw Value.invalid
         }
         if let field {
+            if case .layer(let layer) = variable.value {
+                return try assignLayer(layer, field: field, operation: operation, rhs: rhs)
+            }
             if case .textureAnimation(let layer) = variable.value, field == "rate" {
                 let value = try combine(.number(frame.textures.rate(layer)))
                 _ = try frame.textures.update(layer, method: nil, args: [value], frame: frame)
@@ -403,7 +502,10 @@ final class ScriptEvaluator {
             return rhs
         case .index(let base, let key):
             let value = try evaluate(base), index = try evaluate(key)
-            if case .text(let name) = index { return try member(value, name) }
+            if case .text(let name) = index {
+                if value == .namespace(.media), !SceneMediaState.thumbnailFields.contains(name) { throw Value.invalid }
+                return try member(value, name)
+            }
             if case .text(let text) = value {
                 guard let offset = try Int(exactly: index.scalar()), offset >= 0,
                       offset < text.utf16.count else { return .undefined }
@@ -472,7 +574,7 @@ final class ScriptEvaluator {
             if op == "typeof" {
                 switch value {
                 case .text: return .text("string")
-                case .number: return .text("number")
+                case .number, .missingNumber: return .text("number")
                 case .boolean: return .text("boolean")
                 case .undefined: return .text("undefined")
                 default: return .text("object")
@@ -504,6 +606,7 @@ final class ScriptEvaluator {
             if field == "deg2rad" { return .number(.pi / 180) }
             if field == "rad2deg" { return .number(180 / .pi) }
         case .namespace(.input):
+            if field == "cursorLeftDown" { return .boolean(frame.pointerDown) }
             if field == "cursorWorldPosition" { return .vector(frame.worldPosition, 3) }
             if field == "cursorScreenPosition" { return .vector(frame.screenPosition, 2) }
         case .namespace(.engine):
@@ -520,6 +623,9 @@ final class ScriptEvaluator {
             default: break
             }
         case .namespace(.shared): return frame.shared[field]
+        case .namespace(.scene):
+            if slot.layer == nil, field == slot.field { return current }
+            return try frame.layers.sceneValue(field, frame: frame).checked()
         case .namespace(.controls): return slot.controls[field] ?? .undefined
         case .namespace(.user): return frame.properties[field] ?? .undefined
         case .namespace(.changes): return changes[field] ?? .undefined
@@ -545,6 +651,7 @@ final class ScriptEvaluator {
             return try layer.value(field, frame: frame).checked()
         case .textureAnimation(let index):
             if field == "rate" { return .number(frame.textures.rate(index)) }
+            if field == "duration", let duration = frame.layers[index]?.frameEnds.last { return .number(duration) }
             if field == "frameCount", let layer = frame.layers[index] { return .number(Double(layer.frameEnds.count)) }
         case .audio(let resolution):
             if let channel = Value.Channel(rawValue: field) { return .bands(resolution, channel) }
@@ -568,7 +675,7 @@ final class ScriptEvaluator {
     private func call(_ receiver: Value?, _ method: Program.Method, _ args: [Value]) throws -> Value {
         guard let receiver else {
             if method == .Date {
-                guard args.isEmpty else { throw Value.invalid }
+                if !args.isEmpty { return try Value.date(args, zone: frame.clock.zone) }
                 let epoch = frame.clock.date.timeIntervalSince1970
                 let millis = floor(epoch * 1000)
                 // Infer the integral offset from the same local clock sample as
@@ -615,8 +722,20 @@ final class ScriptEvaluator {
             return .undefined
         case .layer(let index) where method == .getParent && args.isEmpty:
             return frame.layers.reference(frame.layers[index]?.parent)
+        case .layer(let index) where method == .getChildren && args.isEmpty:
+            return frame.layers.children(of: index)
+        case .layer(let index) where method == .getAnimation && index == slot.layer:
+            guard let timeline = slot.timeline else { return .undefined }
+            if args.isEmpty || args == [.text(slot.field)] { return .namespace(.propertyAnimation) }
+            if let name = timeline.timelineName, args == [.text(name)] { return .namespace(.propertyAnimation) }
+            return .undefined
         case .layer(let index) where method == .getTextureAnimation && args.isEmpty && index == slot.layer:
             return frame.layers[index]?.frameEnds.isEmpty == false ? .textureAnimation(index) : .undefined
+        case .layer(let index) where args.isEmpty:
+            guard let layer = frame.layers[index] else { throw Value.invalid }
+            if layer.isParticle { return try frame.playback.particle(index, method: method, at: frame.time) }
+            guard layer.soundVolume != nil else { throw Value.invalid }
+            return try frame.playback.sound(index, silent: layer.startsSilent, method: method)
         case .textureAnimation(let index):
             return try frame.textures.update(index, method: method, args: args, frame: frame)
         case .namespace(.math) where method == .random && args.isEmpty: return .number(state.random())
@@ -651,6 +770,27 @@ final class ScriptEvaluator {
             return try .text(receiver.string())
         case .timestamp(let epoch, let local, let calendar) where args.isEmpty:
             switch method {
+            case .getTimezoneOffset:
+                let date = Date(timeIntervalSince1970: epoch / 1000)
+                return .number(Double(-frame.clock.zone.secondsFromGMT(for: date)) / 60)
+            case .getUTCHours, .getUTCMinutes, .getUTCSeconds, .getUTCMilliseconds:
+                let ms = epoch - floor(epoch / 86_400_000) * 86_400_000
+                switch method {
+                case .getUTCHours: return .number(floor(ms / 3_600_000))
+                case .getUTCMinutes: return .number(floor(ms / 60_000).truncatingRemainder(dividingBy: 60))
+                case .getUTCSeconds: return .number(floor(ms / 1000).truncatingRemainder(dividingBy: 60))
+                default: return .number(ms.truncatingRemainder(dividingBy: 1000))
+                }
+            case .getUTCDay, .getUTCDate, .getUTCMonth, .getUTCFullYear:
+                var utc = Calendar(identifier: .gregorian)
+                utc.timeZone = .gmt
+                let date = Date(timeIntervalSince1970: epoch / 1000)
+                switch method {
+                case .getUTCDay: return .number(Double(utc.component(.weekday, from: date) - 1))
+                case .getUTCDate: return .number(Double(utc.component(.day, from: date)))
+                case .getUTCMonth: return .number(Double(utc.component(.month, from: date) - 1))
+                default: return .number(Double(utc.component(.year, from: date)))
+                }
             case .getDay: return .number(Double((calendar.weekday ?? 1) - 1))
             case .getDate: return .number(Double(calendar.day ?? 1))
             case .getMonth: return .number(Double((calendar.month ?? 1) - 1))
@@ -739,7 +879,10 @@ private extension ScriptEvaluator {
             defer { scopes.removeLast() }
             guard try evaluate(condition).truthy else { return nil }
             guard i < 128 else { throw SceneDrawingError.budget("SceneScript loop iterations") }
-            if let result = try execute(body) { return result }
+            do {
+                if let result = try execute(body) { return result }
+            } catch Program.Control.exit { break }
+            catch Program.Control.next { continue }
         }
         return nil
     }

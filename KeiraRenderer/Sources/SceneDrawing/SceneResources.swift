@@ -146,6 +146,22 @@ final class SceneResources {
         return (font, bytes)
     }
 
+    /// Only the pinned label reader can extend a private subset. Requests
+    /// share the original read, glyph, face-count and decoded-byte limits.
+    func labelExpansion(for name: String, pointSize: Double, initial: String) throws -> SceneCaption.ExpandFont? {
+        guard labelFonts[name] != nil else { return nil }
+        var coverage = Set(try SceneLabelFont.characters(in: initial))
+        return { [self] value in
+            let characters = try SceneLabelFont.characters(in: value)
+            guard !coverage.isSuperset(of: characters) else { return nil }
+            let combined = coverage.union(characters)
+            let text = String(decoding: combined.sorted(), as: UTF16.self)
+            let next = try font(name, pointSize: pointSize, text: text)
+            coverage = combined
+            return next
+        }
+    }
+
     func json(_ path: String) throws -> Object {
         if let cached = documents[path] { return cached }
         let data = try archive.data(at: path)
@@ -661,7 +677,9 @@ struct Material {
         let pointSize = try bindings.scalar(object, "pointsize", 32)
         guard pointSize >= 1, pointSize <= 512 else { throw SceneDrawingError.invalid("point size") }
         let name = try object.text("font", default: "Helvetica")
-        let font = try resources.font(name, pointSize: pointSize, text: content.isConstant ? content.initial : nil)
+        let font = try resources.font(name, pointSize: pointSize, text: content.initial)
+        let expand = try content.isConstant ? nil
+            : resources.labelExpansion(for: name, pointSize: pointSize, initial: content.initial)
         let horizontal = try object.text("horizontalalign", default: "center").lowercased()
         let vertical = try object.text("verticalalign", default: "center").lowercased()
         let limited = try bindings.scalar(object, "limitwidth") != 0
@@ -683,7 +701,7 @@ struct Material {
         let caption = try SceneCaption(content, font: font.face, labelAlignment: freeLabel ? horizontal : nil,
                                        fontData: font.data, deferred: hidden,
                                        maxWidth: limited ? width : nil, maxRows: rows,
-                                       ellipsis: ellipsis, alignment: horizontal, padding: padding)
+                                       ellipsis: ellipsis, alignment: horizontal, padding: padding, expandFont: expand)
         if hidden {
             // Large editor notes do not need a backing bitmap. A layer
             // reference still samples the real caption through image(),
@@ -706,8 +724,10 @@ struct Material {
 /// Reuse glyph bitmaps between ticks and refresh only the changed labels.
 /// Each live caption owns one mutable bitmap in addition to its initial value.
 final class SceneCaption {
+    typealias ExpandFont = (String) throws -> (face: CTFont, data: Data?)?
     private let content: SceneTextTrack
-    private let font: CTFont
+    private var font: CTFont
+    private let expandFont: ExpandFont?
     private var last: (text: String, width: CGFloat?, rows: Int?, alignment: String, image: CIImage)?
     var currentImage: CIImage? { last?.image }
     private let maxWidth: Track?
@@ -718,12 +738,14 @@ final class SceneCaption {
     private let labelAlignment: String?
     private let padding: CGSize
 
-    private let fontData: Data?
+    private var fontData: Data?
     private let cellSpacing: CGFloat?
 
     init(_ content: SceneTextTrack, font: CTFont, labelAlignment: String? = nil, fontData: Data? = nil,
          deferred: Bool = false, maxWidth: Track? = nil, maxRows: Track? = nil,
-         ellipsis: Bool = false, alignment: String = "center", padding: CGSize = .zero) throws {
+         ellipsis: Bool = false, alignment: String = "center", padding: CGSize = .zero,
+         expandFont: ExpandFont? = nil) throws {
+        self.expandFont = expandFont
         self.padding = padding
         self.maxWidth = maxWidth
         self.maxRows = maxRows
@@ -748,6 +770,10 @@ final class SceneCaption {
         let alignment = horizontal ?? self.alignment
         if let last, last.text == value, last.width == width, last.rows == rows,
            last.alignment == alignment { return last.image }
+        if let next = try expandFont?(value) {
+            font = next.face
+            fontData = next.data
+        }
         let image = try render(value, widthLimit: width, rowLimit: rows, alignment: alignment)
         last = (value, width, rows, alignment, image)
         return image

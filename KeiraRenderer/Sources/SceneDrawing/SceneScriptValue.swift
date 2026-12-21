@@ -9,6 +9,9 @@ enum ScriptValue: Equatable {
     enum Channel: String { case left, right, average }
 
     case undefined
+    // Arithmetic on an uninitialized value compares like JavaScript NaN.
+    // This sentinel has no scalar conversion and cannot reach a render track.
+    case missingNumber
     case number(Double)
     case boolean(Bool)
     case text(String)
@@ -52,7 +55,7 @@ enum ScriptValue: Equatable {
 
     var truthy: Bool {
         switch self {
-        case .undefined: false
+        case .undefined, .missingNumber: false
         case .number(let value): value != 0
         case .boolean(let value): value
         case .text(let value): !value.isEmpty
@@ -97,6 +100,19 @@ enum ScriptValue: Equatable {
     }
 
     func operation(_ op: String, _ rhs: Self) throws -> Self {
+        switch op {
+        case "-", "<", "<=", ">", ">=":
+            if case .timestamp(let epoch, _, _) = self { return try Self.number(epoch).operation(op, rhs) }
+            if case .timestamp(let epoch, _, _) = rhs { return try operation(op, .number(epoch)) }
+        default: break
+        }
+        if self == .missingNumber || rhs == .missingNumber {
+            switch op {
+            case "!=", "!==": return .boolean(true)
+            case "==", "===", "<", "<=", ">", ">=": return .boolean(false)
+            default: return .missingNumber
+            }
+        }
         if op == "+", concatenationText != nil || rhs.concatenationText != nil {
             let a = try concatenationText ?? string()
             let b = try rhs.concatenationText ?? rhs.string()
@@ -112,8 +128,12 @@ enum ScriptValue: Equatable {
         }
         if op == "===" { return .boolean(self == rhs) }
         if op == "!==" { return .boolean(self != rhs) }
-        if ["<", "<=", ">", ">="].contains(op), self == .undefined || rhs == .undefined {
-            return .boolean(false)
+        if self == .undefined || rhs == .undefined {
+            switch op {
+            case "<", "<=", ">", ">=": return .boolean(false)
+            case "+", "-", "*", "/", "%": return .missingNumber
+            default: throw Self.invalid
+            }
         }
         let a = try scalar(), b = try rhs.scalar()
         switch op {
@@ -190,6 +210,85 @@ enum ScriptValue: Equatable {
         case (.max, _): return .number(values.max() ?? x)
         default: throw Self.invalid
         }
+    }
+}
+
+extension ScriptValue {
+    /// Calendar constructors use the scene clock's zone. Resolve offsets at
+    /// the target date so events on the other side of DST still match.
+    static func date(_ args: [Self], zone: TimeZone) throws -> Self {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone
+        if args.count == 1 {
+            if case .text(let text) = args[0] {
+                let bytes = Array(text.utf8)
+                guard [10, 19, 20].contains(bytes.count), bytes[4] == 45, bytes[7] == 45 else { throw invalid }
+                func digits(_ index: Int, _ length: Int = 2) throws -> Int {
+                    var result = 0
+                    for byte in bytes[index..<(index + length)] {
+                        guard (48...57).contains(byte) else { throw invalid }
+                        result = result * 10 + Int(byte - 48)
+                    }
+                    return result
+                }
+                let year = try digits(0, 4), month = try digits(5), day = try digits(8)
+                guard year > 0, (1...12).contains(month), (1...31).contains(day) else { throw invalid }
+                var fields = DateComponents(year: year, month: month, day: day)
+                if bytes.count != 19 { calendar.timeZone = .gmt }
+                if bytes.count >= 19 {
+                    guard bytes[10] == 84, bytes[13] == 58, bytes[16] == 58,
+                          bytes.count == 19 || bytes[19] == 90 else { throw invalid }
+                    let hour = try digits(11), minute = try digits(14), second = try digits(17)
+                    guard hour < 24, minute < 60, second < 60 else { throw invalid }
+                    fields.hour = hour
+                    fields.minute = minute
+                    fields.second = second
+                }
+                guard let instant = calendar.date(from: fields) else { throw invalid }
+                return try timestamp(instant.timeIntervalSince1970 * 1000, zone: zone)
+            }
+            return try timestamp(args[0].scalar().rounded(.towardZero), zone: zone)
+        }
+        guard (2...7).contains(args.count) else { throw invalid }
+        var fields = [0, 0, 1, 0, 0, 0, 0]
+        for (index, value) in args.enumerated() {
+            guard let n = try Int(exactly: value.scalar().rounded(.towardZero)), (-100_000...100_000).contains(n)
+            else { throw invalid }
+            fields[index] = n
+        }
+        if (0...99).contains(fields[0]) { fields[0] += 1900 }
+        guard (1...9999).contains(fields[0]) else { throw invalid }
+        let components = DateComponents(year: fields[0], month: fields[1] + 1, day: fields[2],
+                                        hour: fields[3], minute: fields[4], second: fields[5])
+        guard let date = calendar.date(from: components) else { throw invalid }
+        return try timestamp(date.timeIntervalSince1970 * 1000 + Double(fields[6]), zone: zone)
+    }
+
+    private static func timestamp(_ epoch: Double, zone: TimeZone) throws -> Self {
+        // Restrict calendar input to representable whole milliseconds in
+        // years 0001...9999. Normalize negative remainders before midnight.
+        guard (-62_135_596_800_000..<253_402_300_800_000).contains(epoch),
+              let ms = Int(exactly: epoch) else { throw invalid }
+        let instant = Date(timeIntervalSince1970: epoch / 1000)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone
+        let parts = calendar.dateComponents([.year, .month, .day, .weekday], from: instant)
+        let local = ms + zone.secondsFromGMT(for: instant) * 1000
+        return .timestamp(epochMilliseconds: epoch, localMilliseconds: (local % 86_400_000 + 86_400_000) % 86_400_000,
+                          calendar: parts)
+    }
+
+    func replacingUTCYear(_ year: Double, zone: TimeZone) throws -> Self {
+        guard case .timestamp(let epoch, _, _) = self, let value = Int(exactly: year), (1...9999).contains(value)
+        else { throw Self.invalid }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        let instant = Date(timeIntervalSince1970: epoch / 1000)
+        var day = calendar.dateComponents([.month, .day], from: instant)
+        day.year = value
+        guard let midnight = calendar.date(from: day) else { throw Self.invalid }
+        let time = epoch - floor(epoch / 86_400_000) * 86_400_000
+        return try Self.timestamp(midnight.timeIntervalSince1970 * 1000 + time, zone: zone)
     }
 }
 

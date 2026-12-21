@@ -324,6 +324,28 @@ final class SceneDrawingTests: XCTestCase {
         XCTAssertEqual(scene.disabledScriptCount, 1)
         try scene.update(properties: [:])
         XCTAssertEqual(scene.disabledScriptCount, 1)
+        let live = try SceneComposition(archive: archive, sceneScriptEnabled: true, useSavedScriptValues: true)
+        XCTAssertEqual(live.disabledScriptCount, 1)
+        _ = try live.frame(at: 0, size: size, pointer: nil)
+    }
+
+    func testInactiveEffectAndBloomBindingsReevaluateOnOptionChanges() throws {
+        let zero: Object = ["script": "export function update() { return 0; }", "value": 1]
+        let filter: Object = ["file": "effects/opacity/effect.json", "visible": ["value": false, "user": "fade"],
+                              "passes": [["constantshadervalues": ["alpha": zero]]]]
+        let layer: Object = ["image": "red.png", "size": "100 80", "effects": [filter]]
+        let general: Object = ["bloomhdr": false, "bloomstrength": zero, "bloomhdrstrength": zero]
+        let url = try write("scene.json", ["objects": [base, layer], "general": general])
+        let archive = try SceneArchive(manifestURL: url)
+        let scene = try SceneComposition(archive: archive, sceneScriptEnabled: true, useSavedScriptValues: true)
+        XCTAssertEqual(scene.disabledScriptCount, 2)
+        XCTAssertEqual(pixel(try scene.frame(at: 0, size: size, pointer: nil), 50, 40), [255, 0, 0, 255])
+        try scene.update(properties: ["fade": "true"])
+        XCTAssertEqual(scene.disabledScriptCount, 1)
+        XCTAssertEqual(pixel(try scene.frame(at: 1, size: size, pointer: nil), 50, 40), [0, 0, 255, 255])
+        try scene.update(properties: ["fade": "false"])
+        XCTAssertEqual(scene.disabledScriptCount, 2)
+        XCTAssertEqual(pixel(try scene.frame(at: 2, size: size, pointer: nil), 50, 40), [255, 0, 0, 255])
     }
 
     func testStockRefractionRecognizesOnlyTheCanvasInItsFirstPass() throws {
@@ -1203,6 +1225,45 @@ extension SceneDrawingTests {
         XCTAssertThrowsError(try composition([layer, cycle]))
         XCTAssertThrowsError(try composition([base, overlay("_rt_ImageLayerComposite_2_a")]))
         XCTAssertThrowsError(try composition([base, overlay("_rt_unknown")]))
+    }
+
+    func testTrailAndFinalSurfaceRetainHistoryAndOutputSeparately() throws {
+        try requireMetal()
+        let path = try write("scene.json", ["objects": [base]])
+        let resources = SceneResources(try SceneArchive(manifestURL: path))
+        let tint: Object = ["file": "effects/tint/effect.json", "passes": [Object()]]
+        let trail: Object = ["file": "effects/motionblur/effect.json", "passes": [Object(), ["id": 2]]]
+        let scroll: Object = ["file": "effects/scroll/effect.json", "passes": [Object()]]
+        func retained(_ specs: [Object]) throws -> Int {
+            let bindings = try Bindings([:], sceneScriptEnabled: true)
+            let effects = try specs.map { try XCTUnwrap(LayerEffect($0, bindings: bindings, resources: resources)) }
+            return LayerEffect.retainedPasses(LayerEffect.coalesce(effects))
+        }
+        XCTAssertEqual(try retained([tint, trail, scroll]), 2)
+        XCTAssertEqual(try retained([trail, scroll]), 2)
+        XCTAssertEqual(try retained([tint, trail, trail, scroll]), 4)
+        var conditional = scroll
+        conditional["visible"] = ["script": "export function update(){ return engine.runtime > 1; }", "value": true]
+        XCTAssertEqual(try retained([tint, trail, conditional]), 3)
+    }
+
+    func testOnlyAvailableEffectCheckpointRespectsAnimatedDepthSeparator() throws {
+        try requireMetal()
+        let tint: Object = ["file": "effects/tint/effect.json", "passes": [Object()]]
+        let flat: Object = ["image": "white.png", "size": "100 80", "effects": [tint]]
+        var lit = flat, separator = flat
+        lit["lighting"] = true
+        separator["alpha"] = ["value": 1, "animation": ["frames": 20, "fps": 10, "mode": "mirror",
+            "keyframes": [["frame": 0, "value": 1], ["frame": 10, "value": 0]]]]
+        // Exactly 64 passes. The sole legal split is before the flat
+        // separator. When it vanishes the two meshes must share depth.
+        let objects = Array(repeating: flat, count: 31) + [lit, separator, lit] + Array(repeating: flat, count: 30)
+        let scene = try composition(objects)
+        XCTAssertEqual(pixel(try scene.frame(at: 0, size: size, pointer: nil), 50, 40)[3], 255)
+        XCTAssertThrowsError(try scene.frame(at: 1, size: size, pointer: nil)) { error in
+            guard case SceneDrawingError.budget("layer effects") = error else { return XCTFail("\(error)") }
+        }
+        XCTAssertThrowsError(try composition(objects + [flat]))
     }
 
     func testTemporalBlurMixesPreviousSampleAndResetsOnSeek() throws {

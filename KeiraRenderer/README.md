@@ -19,11 +19,13 @@ hinted rasterizer and its fallback.
 Scene option links compare literal values during initial loading and live
 edits. File-based text layers use private Core Text fonts from `fonts/`
 in the archive, project or shared asset root. Only local TTF and OTF files
-are accepted. The direct font reader allows 8 MiB per file. Static horizontal
-labels with up to 256 distinct printable ASCII or basic CJK characters can
+are accepted. The direct font reader allows 8 MiB per file. Horizontal labels
+with up to 256 distinct printable ASCII or basic CJK characters can
 also use a larger local TrueType file. For eligible fonts the renderer reads
 only the necessary tables and glyphs and builds a private subset. Reads share
-the 8 MiB allowance across label changes. Layout-dependent scripts, missing
+the 8 MiB allowance across label changes. A scripted label starts with its
+saved text and grows the subset when new characters appear. The character
+limit applies to the union of characters used by that label. Layout-dependent scripts, missing
 glyphs, unsupported outlines and restricted fonts reject this route. The
 font cache is limited to 16 MiB per scene. The renderer never registers
 these fonts system-wide. Text edits recompute
@@ -55,6 +57,24 @@ before the camera moves. Lit generic images use authored RGB values for
 diffuse and specular lighting, then return to the linear mesh target.
 An RGB image embedded in a TEX keeps its channel values even if it carries
 an ICC profile. Standalone images retain their normal color conversion.
+
+Point, spot and tube lights keep their scene-space reach when a flat
+camera zooms or stretches. Orthographic image lighting uses parallel
+view rays for exports with a separate perspective FOV override. Older
+exports retain a finite viewing distance. Spotlights inherit in-plane
+rotation and accept reversed or equal cone limits. Tube endpoints use
+local control points, with a centered span for size-only tubes.
+
+With volumetrics enabled, flat scenes add point and spot scattering once
+over the completed artwork, before bloom. A light-only scene requires a
+visible volume and explicit canvas dimensions. The Metal pass samples
+eight positions per ray, limits its longest side to 2,048 pixels and
+shares a 16,777,216 light-pixel budget across up to 16 lights. The
+[light properties](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/ILightLayer.html)
+include `castvolumetrics`, `density`, `volumetricsscattering` and
+`volumetricsexponent`. The `castshadow` switch controls the existing
+projected mesh shadows. Scattering is approximate. Projected texture
+cookies, shadow maps and directional light volumes remain unsupported.
 
 Depth parallax uses a scalar focus plane and a smoothed pointer. Its higher
 quality modes trace at most 24 or 64 depth samples per pixel. Shine uses
@@ -93,12 +113,21 @@ Direct text links accept text input and string choices. A slider or checkbox
 linked to the text itself keeps the authored fallback. The same slider can
 still control a numeric field such as point size.
 
+Adjustable compositions draw contiguous flat image and text children into
+the parent rectangle before filtering, tinting and fading the group. With
+`copybackground` off the group starts transparent. An image with zero
+opacity can still anchor visible children. A hidden parent hides the group.
+A scene with animated coverage may begin with a blank frame.
+
 A particle instance rate scales simulation time, including warmup. A zero
 clock suppresses the initial burst as well as subsequent births. Emitter
 frequency defaults to 10 Hz. Count scales the frequency independently of
 the instantaneous burst. The first periodic birth follows one interval.
 For a fixed lifetime with continuous emission and no burst, a full pool
 suspends that interval until a slot becomes available.
+Scripted counts use up to 512 samples per emitter to preserve birth times
+across changes. Older samples combine in pairs, which can shift the ages
+of long-lived particles. Empty control point slots retain their indices.
 Each random particle color uses one interpolation factor across all three
 channels. Grayscale endpoints therefore yield grayscale particles.
 

@@ -95,7 +95,7 @@ final class SceneOptionsTests: XCTestCase {
                 var layer: Object = ["id": id + offset, "parent": id,
                                      "text": ["script": source, "value": "saved"]]
                 if offset <= index + 1 {
-                    layer["visible"] = ["script": "export function cursorUp() {}", "value": true]
+                    layer["visible"] = ["script": "export function cursorWheel() {}", "value": true]
                 }
                 records.append(layer)
             }
@@ -113,7 +113,7 @@ final class SceneOptionsTests: XCTestCase {
     func testUnsupportedBindingFallbackPreservesControlsClockAndBudgets() throws {
         let bindings = try Bindings(["choice": "second"], sceneScriptEnabled: true)
         let source = "export function update() { return 5 + [':'] + 7; }"
-        let visible: Object = ["script": "export function cursorUp() {}", "value": true,
+        let visible: Object = ["script": "export function cursorWheel() {}", "value": true,
                                "user": ["name": "choice", "condition": "first"]]
         let layer: Object = ["visible": visible, "text": ["script": source, "value": "saved"]]
         let particles: Object = ["particle": "particles/test.json",
@@ -312,6 +312,32 @@ final class SceneOptionsTests: XCTestCase {
         XCTAssertThrowsError(try parse("let label = 'var a = [0];';" + suffix))
         XCTAssertThrowsError(try parse(array + String(repeating: " ", count: 16_384)))
         XCTAssertThrowsError(try SceneScriptProgram(array + suffix))
+    }
+
+    func testDynamicLayerGeneratorRequiresExplicitSavedBindingAndBoundedTokens() throws {
+        let placement = String(repeating: "1 + ", count: 80) + "1"
+        let call = "thisScene.createLayer('models/bar.json');"
+        func parse(_ source: String, saved: Bool = true) throws -> Int {
+            var binding: Object = ["script": source]
+            if saved { binding["value"] = true }
+            let data = try JSONSerialization.data(withJSONObject: ["objects": [["visible": binding]]])
+            var skipped = 0
+            let scene = try document(data, limit: 1_048_576, sceneScriptEnabled: true,
+                                     onDisabledScript: { skipped += 1 })
+            let object = try XCTUnwrap((scene["objects"] as? [Object])?.first)
+            let bindings = try Bindings([:], sceneScriptEnabled: true)
+            let visible = try bindings.track(object, "visible", .zero)
+            try bindings.validateScripts(in: scene)
+            try bindings.beginFrame(time: 0, canvas: .zero, size: .zero, pointer: nil)
+            XCTAssertEqual(visible.at(0).x, 1)
+            return skipped
+        }
+        let source = "export function init() { let x = \(placement); \(call) }"
+        XCTAssertEqual(try parse(source), 1)
+        XCTAssertThrowsError(try parse(source, saved: false))
+        XCTAssertThrowsError(try parse(source + String(repeating: ";", count: 2048)))
+        XCTAssertThrowsError(try parse("export function init() { let x = \(placement); /* \(call) */ }"))
+        XCTAssertEqual(try parse("let note = \"\(call)\"; export function update(v) { return v; }"), 0)
     }
 
     func testEditorMetadataOnlyScriptLeavesSavedValueUntouched() throws {

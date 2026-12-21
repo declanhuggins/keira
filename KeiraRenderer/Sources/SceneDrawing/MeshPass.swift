@@ -9,6 +9,8 @@ struct MeshLight {
     var colorAndRange: SIMD4<Float>
     var directionAndCone: SIMD4<Float>
     var effects: SIMD4<Float>
+    // Volume exponent, screen-to-scene XY factors and tube anchor fraction.
+    var falloffAndScale: SIMD4<Float> = SIMD4(2, 1, 1, 0)
 }
 
 struct SceneLight {
@@ -19,9 +21,27 @@ struct SceneLight {
     private let cone: Track
     private let innerCone: Track?
     private let planarAxis: Bool
-    private let shadow: Track
-    private let volume: Track
+    private let castsShadow, shadow: Track
+    private let castsVolume, density, scattering, volumeExponent: Track
     private let endpoint: Track
+    private let centeredTube: Bool
+
+    var scriptType: String { ["ldirectional", "lpoint", "lspot", "ltube"][Int(kind)] }
+    var scriptTracks: [String: Track] {
+        var tracks = ["intensity": intensity, "radius": radius, "exponent": exponent,
+                      "controlpoint": endpoint, "castshadow": castsShadow,
+                      "castvolumetrics": castsVolume, "density": density,
+                      "volumetricsscattering": scattering, "volumetricsexponent": volumeExponent]
+        if let innerCone {
+            tracks["outercone"] = cone
+            tracks["innercone"] = innerCone
+        }
+        return tracks
+    }
+
+    var canScatter: Bool {
+        (kind == 1 || kind == 2) && (!castsVolume.isConstant || castsVolume.at(0).x != 0)
+    }
 
     init(_ object: Object, bindings: Bindings, planar: Bool = false) throws {
         let source = object["light"] as? Object ?? object
@@ -33,28 +53,36 @@ struct SceneLight {
         case "tube", "ltube": kind = 3
         default: throw SceneDrawingError.unsupported("light type \(name)")
         }
-        intensity = try bindings.track(source, "intensity", .white)
-        endpoint = try bindings.track(source, "controlpoint", .zero, count: 3)
-        radius = try bindings.track(source, source["radius"] != nil ? "radius" : "range", Vector(repeating: 500))
-        exponent = try bindings.track(source, "exponent", Vector(repeating: 2))
+        func track(_ key: String, _ fallback: Double, alias: String? = nil) throws -> Track {
+            let field = source[key] == nil ? alias ?? key : key
+            return try bindings.layerTrack(source, field, Vector(repeating: fallback), property: key)
+        }
+        intensity = try track("intensity", 1)
+        centeredTube = kind == 3 && source["controlpoint"] == nil && source["size"] != nil
+        let span = try centeredTube ? bindings.vector(source, "size", .zero, count: 2).x : 0
+        endpoint = try bindings.layerTrack(source, "controlpoint", Vector(span, 0, 0, 0), count: 3)
+        radius = try track("radius", 500, alias: "range")
+        exponent = try track("exponent", 2)
         planarAxis = planar && ["lspot", "ldirectional"].contains(name.lowercased())
-        if planarAxis, kind == 2, source["outercone"] != nil {
-            cone = try bindings.track(source, "outercone", Vector(repeating: 22.5))
-            innerCone = try bindings.track(source, "innercone", .zero)
+        if kind == 2, source["outercone"] != nil || source["innercone"] != nil || source["angle"] == nil {
+            cone = try track("outercone", 22.5)
+            innerCone = try track("innercone", 0)
         } else {
             cone = try bindings.track(source, "angle", Vector(repeating: 45))
             innerCone = nil
         }
-        let casts = try bindings.scalar(source, "castshadows", 0) != 0
-        shadow = try bindings.track(source, "shadowstrength", Vector(repeating: casts ? 0.5 : 0))
-        let haze = try bindings.scalar(source, "volumetric", 0) != 0
-        volume = try bindings.track(source, "volumetricstrength", Vector(repeating: haze ? 0.5 : 0))
+        // Exported scenes can keep density and falloff even when the
+        // volume is switched off. Only the legacy strength implies enable.
+        castsShadow = try track("castshadow", source["shadowstrength"] == nil ? 0 : 1, alias: "castshadows")
+        shadow = try bindings.track(source, "shadowstrength", Vector(repeating: 0.5))
+        castsVolume = try track("castvolumetrics", source["volumetricstrength"] == nil ? 0 : 1, alias: "volumetric")
+        density = try track("density", 0.5, alias: "volumetricstrength")
+        scattering = try track("volumetricsscattering", 1)
+        volumeExponent = try track("volumetricsexponent", 2)
     }
 
     var isStatic: Bool {
-        intensity.isConstant && radius.isConstant && exponent.isConstant && cone.isConstant &&
-            innerCone?.isConstant != false && shadow.isConstant &&
-            volume.isConstant && endpoint.isConstant
+        scriptTracks.values.allSatisfy(\.isConstant) && cone.isConstant && shadow.isConstant
     }
 
     func sample(time: Double, position: SIMD3<Float>, angles: Vector, color: Vector, scale: Double,
@@ -71,16 +99,22 @@ struct SceneLight {
         let rgb = SIMD3<Float>(Float(color.x), Float(color.y), Float(color.z)) * Float(energy)
         // Exported cone limits are measured from the axis. The single
         // angle form instead describes the full opening.
-        let halfAngle = (cone.at(time).x * (innerCone == nil ? 0.5 : 1)).clamped(to: 0.05...89.95)
+        let first = cone.at(time).x * (innerCone == nil ? 0.5 : 1)
+        let second = innerCone?.at(time).x ?? 0
+        let halfAngle = max(first, second).clamped(to: 0.05...89.95)
         let cutoff = Float(cos(halfAngle * .pi / 180))
-        let inside = innerCone.map { Float(cos($0.at(time).x.clamped(to: 0...halfAngle) * .pi / 180)) }
-            ?? (cutoff + (1 - cutoff) * 0.25)
-        let opacity = quality.shadows ? shadow.at(time).x.clamped(to: 0...1) : 0
-        let density = quality.volumetrics ? volume.at(time).x.clamped(to: 0...8) : 0
+        let inside = innerCone == nil ? cutoff + (1 - cutoff) * 0.25
+            : Float(cos(min(first, second).clamped(to: 0.05...89.95) * .pi / 180))
+        let opacity = quality.shadows && castsShadow.at(time).x != 0 ? shadow.at(time).x.clamped(to: 0...1) : 0
+        let volume = quality.volumetrics && castsVolume.at(time).x != 0
+            ? density.at(time).x.clamped(to: 0...8) * scattering.at(time).x.clamped(to: 0...8) : 0
+        let vector = SIMD3(direction.x, direction.y, direction.z)
         return MeshLight(positionAndKind: SIMD4(position, kind),
                          colorAndRange: SIMD4(rgb, Float(max(0.001, radius.at(time).x * scale))),
-                         directionAndCone: SIMD4(direction.x, direction.y, direction.z, cutoff),
-                         effects: SIMD4(Float(opacity), Float(density), Float(exponent.at(time).x.clamped(to: 0...32)), inside))
+                         directionAndCone: SIMD4(vector, cutoff),
+                         effects: SIMD4(Float(opacity), Float(volume), Float(exponent.at(time).x.clamped(to: 0...32)), inside),
+                         falloffAndScale: SIMD4(Float(volumeExponent.at(time).x.clamped(to: 0...32)), 1, 1,
+                                                centeredTube ? 0.5 : 0))
     }
 }
 
@@ -329,7 +363,7 @@ final class MeshPass {
     func render(_ draws: [MeshDraw], size: CGSize, lights: [MeshLight], background: CIImage,
                 ambient: Vector, focalLength: Double, sampling: SceneLayerSampling = SceneLayerSampling(),
                 camera: SceneWorldCamera.View? = nil, time: Double = 0, spectrum: [Float] = [],
-                sky: Vector = .zero, displayBlending: Bool = false) throws -> CIImage {
+                sky: Vector = .zero, displayBlending: Bool = false, parallelImageView: Bool = false) throws -> CIImage {
         guard size.width.rounded() == size.width, size.height.rounded() == size.height,
               let buffer = stream.commandBuffer() else { throw SceneDrawingError.invalid("3D viewport") }
         if uploadGeneration != stream.generation {
@@ -581,7 +615,8 @@ final class MeshPass {
                 surface: SIMD4(Float(draw.roughness), Float(draw.metalness), Float(draw.emission), draw.lighting ? 1 : 0),
                 specular: tint(draw.specularTint, mask: draw.mask != nil), emission: tint(draw.emissiveColor),
                 maps: SIMD4(draw.lightMap == nil ? 0 : 1, draw.detailInAlpha ? 1 : 0, draw.secondUV ? 1 : 0, draw.tileColor ? 1 : 0),
-                projection: SIMD4(Float(draw.cameraShift.x), Float(draw.cameraShift.y), draw.imageLighting ? 1 : 0, draw.tileNormals ? 1 : 0),
+                projection: SIMD4(Float(draw.cameraShift.x), Float(draw.cameraShift.y),
+                                  draw.imageLighting ? (parallelImageView ? 2 : 1) : 0, draw.tileNormals ? 1 : 0),
                 flags: SIMD4(draw.normalEncoding, draw.emissive == nil ? 0 : 1, 0, Float(draw.reflection))
             )
             if reflected, let y = mirrorPlane {
@@ -740,7 +775,7 @@ final class MeshPass {
         float spectrum[16];
         float4 controls[12];
     };
-    struct Light { float4 positionKind, colorRange, directionCone, effects; };
+    \(SceneLightVolume.shader)
     struct Raster {
         float4 clip [[position]];
         float3 world;
@@ -847,7 +882,8 @@ final class MeshPass {
                 n = normalize(float3x3(tangent, bitangent, n) * local);
             }
         }
-        float3 view = normalize(p.eye.xyz - f.world);
+        // Orthographic image layers use parallel viewing rays.
+        float3 view = imageLight && p.projection.z == 2 ? float3(0,0,1) : normalize(p.eye.xyz - f.world);
         float roughness = clamp(p.surface.x, 0.04, 1.0);
         float metalness = saturate(p.surface.y);
         float3 indirect = p.maps.x > 0 ? lightMap.sample(linearSampler, p.maps.z > 0 ? f.lightUV : f.uv).rgb
@@ -864,42 +900,23 @@ final class MeshPass {
             float weight = 1;
             if (light.positionKind.w > 0) {
                 float3 delta = light.positionKind.xyz - f.world;
+                delta.xy *= light.falloffAndScale.yz;
                 if (light.positionKind.w == 3) {
-                    // A tube emits along its whole local control segment.
+                    // Apply the tube anchor after undoing camera magnification.
+                    // A size-only tube spans [-0.5, 0.5], a control point [0, 1].
                     float3 segment = light.directionCone.xyz;
-                    float along = saturate(-dot(delta, segment) / max(1e-6f, dot(segment, segment)));
-                    delta += segment * along;
+                    float anchor = light.falloffAndScale.w;
+                    float along = -dot(delta, segment) / max(1e-6f, dot(segment, segment));
+                    delta += segment * clamp(along, -anchor, 1.0f - anchor);
                 }
                 float dist = max(length(delta), 0.0001);
                 direction = delta / dist;
                 float range = saturate(1 - dist / light.colorRange.w);
                 weight = range > 0 ? pow(range, light.effects.z) : 0;
-                if (light.positionKind.w == 2) {
-                    float cutoff = light.directionCone.w;
-                    float alignment = dot(direction, light.directionCone.xyz);
-                    weight *= light.effects.w > cutoff ? smoothstep(cutoff, light.effects.w, alignment)
-                                                       : step(cutoff, alignment);
-                }
+                if (light.positionKind.w == 2) weight *= lightCone(light, direction);
                 if (light.effects.y > 0) {
-                    // Integrate the illuminated segment of the eye ray between
-                    // the visible surface and the camera. Stop at the light range.
                     float3 ray = p.viewport.w > 0 ? view : float3(0,0,1);
-                    float radius = light.colorRange.w;
-                    float projection = dot(delta, ray);
-                    float chord = sqrt(max(0.0f, radius * radius - dot(delta,delta) + projection * projection));
-                    float start = max(0.0f, projection - chord);
-                    float finish = min(projection + chord, length(p.eye.xyz - f.world));
-                    float stride = max(0.0f, finish - start) / 8;
-                    float scatter = 0;
-                    for (int s = 0; s < 8; ++s) {
-                        float3 sampleDir = delta - ray * (start + (s + 0.5) * stride);
-                        float d = max(0.001f, length(sampleDir));
-                        float attenuation = saturate(1 - d / radius);
-                        float cone = light.positionKind.w == 2
-                            ? smoothstep(light.directionCone.w, 1.0f, dot(sampleDir/d, light.directionCone.xyz)) : 1;
-                        scatter += cone * attenuation * attenuation;
-                    }
-                    result += light.colorRange.rgb * (scatter * stride * light.effects.y / radius);
+                    result += lightVolume(light, delta, ray, length(p.eye.xyz - f.world));
                 }
             }
             float cosine = saturate(dot(direction, n));

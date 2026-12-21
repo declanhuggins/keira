@@ -535,6 +535,52 @@ final class SceneImageMaterialTests: XCTestCase {
         XCTAssertEqual(try pixel(graph, at: 1, x: 22), [0, 0, 255, 255])
     }
 
+    func testTransparentCompositionClipsAndScrollsDescendantsThroughAnUnpaintedPivot() throws {
+        let folder = directory.appendingPathComponent("models/util")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let pass: Object = ["shader": "composelayer", "textures": ["_rt_FullFrameBuffer"]]
+        try JSONSerialization.data(withJSONObject: ["passes": [pass]])
+            .write(to: folder.appendingPathComponent("composelayer.json"))
+        let scroll: Object = ["file": "effects/scroll/effect.json",
+                              "passes": [["constantshadervalues": ["speedx": 0.5, "speedy": 0]]]]
+        let layers: [Object] = [
+            ["image": "split.png", "size": "24 24"],
+            ["id": 1, "empty": true, "alpha": 0.5],
+            ["id": 2, "parent": 1, "image": "models/util/composelayer.json",
+             "size": "16 12", "copybackground": false, "effects": [scroll]],
+            ["parent": 3, "image": "white.png", "size": "4 24"],
+            ["id": 3, "parent": 2, "image": "black.png", "origin": "-6 0", "alpha": 0],
+            ["image": "red.png", "size": "2 2", "origin": "17 12"]
+        ]
+        let url = directory.appendingPathComponent("scene.json")
+        try JSONSerialization.data(withJSONObject: ["objects": layers]).write(to: url)
+        let scene = try SceneComposition(archive: SceneArchive(manifestURL: url))
+        // The Metal canvas blends in display space. The test context
+        // reads that 50% green channel back as linear light.
+        let halfGreen = Int((pow((0.5 + 0.055) / 1.055, 2.4) * 255).rounded())
+        XCTAssertEqual(Int(try pixel(scene, x: 5)[1]), halfGreen, accuracy: 2)
+        XCTAssertEqual(try pixel(scene, x: 5, y: 3), [255, 0, 0, 255])
+        // The underlying split must stay put. Only the white stripe wraps.
+        XCTAssertEqual(try pixel(scene, at: 1, x: 5), [255, 0, 0, 255])
+        XCTAssertEqual(Int(try pixel(scene, at: 1, x: 18)[1]), halfGreen, accuracy: 2)
+        XCTAssertEqual(try pixel(scene, at: 1, x: 17), [255, 0, 0, 255])
+    }
+
+    func testScriptedParentCanRevealTheOnlyArtworkAfterWarmup() throws {
+        let layers: [Object] = [
+            ["id": 1, "empty": true, "visible": ["value": false,
+             "script": "export function update() { return engine.runtime >= 1; }"]],
+            ["parent": 1, "image": "red.png", "size": "24 24"]
+        ]
+        let url = directory.appendingPathComponent("scene.json")
+        try JSONSerialization.data(withJSONObject: ["objects": layers, "general": ["clearcolor": "0 0 1"]]).write(to: url)
+        let scene = try SceneComposition(archive: SceneArchive(manifestURL: url), sceneScriptEnabled: true)
+        XCTAssertFalse(scene.isStatic)
+        XCTAssertEqual(try pixel(scene), [0, 0, 255, 255])
+        XCTAssertEqual(try pixel(scene, at: 1), [255, 0, 0, 255])
+        XCTAssertEqual(try pixel(scene, at: 0), [0, 0, 255, 255])
+    }
+
     func testOffscreenCompositionRetainsItsFullScrollPeriod() throws {
         let folder = directory.appendingPathComponent("models/util")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

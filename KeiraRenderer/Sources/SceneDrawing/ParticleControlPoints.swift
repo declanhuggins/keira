@@ -1,6 +1,22 @@
 // SPDX-License-Identifier: MIT
 
 import CoreGraphics
+import Foundation
+
+extension Dictionary where Key == String, Value == Any {
+    /// Exports can leave null slots after deleting control points.
+    /// References use explicit IDs. Count every slot before skipping holes.
+    func particleControlPoints() throws -> [Object] {
+        guard let value = present("controlpoint") else { return [] }
+        guard let slots = value as? [Any] else { throw SceneDrawingError.invalid("controlpoint") }
+        guard slots.count <= 32 else { throw SceneDrawingError.budget("controlpoint") }
+        return try slots.compactMap { slot in
+            if slot is NSNull { return nil }
+            guard let point = slot as? Object else { throw SceneDrawingError.invalid("controlpoint") }
+            return point
+        }
+    }
+}
 
 /// Resolve instance positions once per draw. Shared particle definitions
 /// retain their defaults, including the emitter origin and pointer locks.
@@ -14,7 +30,7 @@ struct ParticleControlPoints {
 
     init(_ spec: Object, overrides: Object, bindings: Bindings) throws {
         guard overrides.keys.contains(where: { $0.hasPrefix("controlpoint") }) else { return }
-        for point in try spec.objects("controlpoint", limit: 32) {
+        for point in try spec.particleControlPoints() {
             guard let id = try Int(exactly: bindings.scalar(point, "id")), (1...7).contains(id) else { continue }
             let key = "controlpoint\(id)"
             guard overrides.present(key) != nil else { continue }

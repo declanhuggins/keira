@@ -18,7 +18,7 @@ final class ParticleCursorPath {
 
     init(_ system: Object, bindings: Bindings) throws {
         let emitters = try system.objects("emitter", limit: 16)
-        let points = try system.objects("controlpoint", limit: 32)
+        let points = try system.particleControlPoints()
         guard emitters.count == 1, let emitter = emitters.first,
               try bindings.scalar(emitter, "flags") == 2,
               let id = try Int(exactly: bindings.scalar(emitter, "controlpoint")), (0...31).contains(id),
@@ -261,7 +261,7 @@ struct ParticleSequence {
         }
         count = Int(samples.rounded())
         mirror = behavior == "mirror"
-        let points = try system.objects("controlpoint", limit: 32)
+        let points = try system.particleControlPoints()
         guard let first = try Int(exactly: bindings.scalar(item, circle ? "controlpoint" : "controlpointstart")),
               let last = try Int(exactly: bindings.scalar(item, "controlpointend", 1)),
               (0...31).contains(first), (0...31).contains(last) else {

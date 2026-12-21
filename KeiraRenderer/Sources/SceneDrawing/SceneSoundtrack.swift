@@ -15,8 +15,21 @@ public final class SceneSoundtrack {
     private var voices = [SoundLayer.Identity: SoundVoice]()
     private var requested = [SoundLayer.Identity: Bool]()
     private var mixes = [SoundLayer.Identity: SoundMix]()
+    private var levels = [Int: Double]()
+    private var policy: (paused: Bool, muted: Bool, volume: Double, rate: Double)?
+
+    nonisolated func startsSilent(_ index: Int) -> Bool {
+        layers.first(where: { $0.index == index })?.silent ?? true
+    }
+
+    func reportCompletedSounds(_ report: (Int) -> Void) {
+        for voice in voices.values where voice.layer.mode == .single && voice.finished {
+            report(voice.layer.index)
+        }
+    }
 
     nonisolated init(archive: SceneArchive, objects: [Object], bindings: Bindings,
+                     volumes: [Int: Track] = [:],
                      decode: @escaping SoundDecoder = { try AVAudioPlayer(data: $0) }) throws {
         self.decode = decode
         let overlay = bindings.overlay?.active == true
@@ -56,16 +69,16 @@ public final class SceneSoundtrack {
             // changes alone must never start it or allocate a voice.
             let silent = try bindings.scalar(object, "startsilent", 0) != 0
             let name = overlay ? try object.text("name") : ""
-            if silent && name.isEmpty { continue }
+            if silent && name.isEmpty && !bindings.controlsPlayback { continue }
             let minimum = try bindings.scalar(object, "mintime", 0)
             let maximum = try bindings.scalar(object, "maxtime", minimum)
             guard (0...86400).contains(minimum), (minimum...86400).contains(maximum) else {
                 throw SceneDrawingError.invalid("sound delay")
             }
-            let level = try bindings.scalar(object, "volume", 1).clamped(to: 0...1)
+            let level = try (volumes[index]?.at(0).x ?? bindings.scalar(object, "volume", 1)).clamped(to: 0...1)
             let visible = try bindings.scalar(object, "visible", 1) != 0
             var clips = [SoundClip]()
-            let selected = playback == .random || !name.isEmpty ? names : [names[0]]
+            let selected = playback == .random || !name.isEmpty || bindings.controlsPlayback ? names : [names[0]]
             for path in selected {
                 let data: Data
                 do {
@@ -85,7 +98,8 @@ public final class SceneSoundtrack {
                 clips.append(.memory(data))
             }
             guard !clips.isEmpty else { throw SceneDrawingError.invalid("empty sound playlist") }
-            result.append(SoundLayer(identity: identity, name: name, silent: silent, sources: selected, clips: clips,
+            result.append(SoundLayer(identity: identity, index: index, visible: visible,
+                                     name: name, silent: silent, sources: selected, clips: clips,
                                      volume: visible ? level : 0, mode: playback, delay: minimum...maximum))
         }
         layers = result
@@ -111,9 +125,44 @@ public final class SceneSoundtrack {
     /// Called by an active desktop session after its first frame, and whenever
     /// the host changes transport policy. Previews never need to call this.
     public func setPlayback(paused: Bool, muted: Bool, volume: Double, rate: Double) {
+        policy = (paused, muted, volume, rate)
         for layer in layers {
-            mixes[layer.identity] = SoundMix(paused: paused, muted: muted, volume: volume, rate: rate, level: layer.volume)
+            updateMix(layer)
             refresh(layer)
+        }
+    }
+
+    private func updateMix(_ layer: SoundLayer) {
+        guard let policy else { return }
+        mixes[layer.identity] = SoundMix(paused: policy.paused, muted: policy.muted, volume: policy.volume,
+                                         rate: policy.rate, level: layer.visible ? levels[layer.index] ?? layer.volume : 0)
+    }
+
+    /// Ordinary scripts refer to validated graph indices, so duplicate
+    /// layer names cannot trigger another clip.
+    func apply(_ actions: [Int: ScriptSoundAction], levels: [Int: Double]) {
+        guard !actions.isEmpty || self.levels != levels else { return }
+        self.levels = levels
+        for layer in layers {
+            updateMix(layer)
+            let id = layer.identity
+            switch actions[layer.index] {
+            case .pause:
+                requested[id] = false
+                voices[id]?.apply(SoundMix(paused: true, muted: true, volume: 0, rate: 1, level: 0))
+            case .stop:
+                requested[id] = false
+                voices.removeValue(forKey: id)?.stop()
+            case .play:
+                let resume = requested[id] == false
+                requested[id] = true
+                if !resume, let voice = voices[id], layer.mode != .random,
+                   mixes[id]?.enabled == true, !voice.restart() {
+                    voices.removeValue(forKey: id)?.stop()
+                }
+                refresh(layer)
+            case nil: refresh(layer)
+            }
         }
     }
 
@@ -148,6 +197,8 @@ public final class SceneSoundtrack {
         voices.removeAll()
         requested.removeAll()
         mixes.removeAll()
+        policy = nil
+        levels.removeAll()
     }
 }
 
@@ -173,6 +224,8 @@ private struct SoundLayer: Sendable {
     enum Mode: String, Sendable { case loop, single, random }
     enum Identity: Hashable, Sendable { case authored(Int), position(Int) }
     let identity: Identity
+    let index: Int
+    let visible: Bool
     let name: String
     let silent: Bool
     let sources: [String]
@@ -188,7 +241,7 @@ private final class SoundVoice: NSObject, AVAudioPlayerDelegate {
     private let decode: SoundDecoder
     private var player: AVAudioPlayer?
     private var stream: StreamedSound?
-    private var finished = false
+    private(set) var finished = false
     private var mix: SoundMix?
     private var wait: Task<Void, Never>?
     private var deadline: ContinuousClock.Instant?

@@ -257,6 +257,32 @@ final class SceneMediaTests: XCTestCase {
     }
 
     @MainActor
+    func testLayerSoundCommandsRespectTransportAndResumeWithoutRestart() throws {
+        let (archive, wave) = try soundFixture()
+        let layer: Object = ["name": "signal", "sound": "quiet.wav", "startsilent": true, "volume": 0.5]
+        let bindings = try Bindings([:], sceneScriptEnabled: true)
+        try bindings.prepareLayerWrites(in: ["script": "export function init() { thisScene.getLayer(0).pause(); }"])
+        let player = try RecordingPlayer(data: wave)
+        let audio = try SceneSoundtrack(archive: archive, objects: [layer], bindings: bindings) { _ in player }
+        audio.setPlayback(paused: false, muted: true, volume: 1, rate: 1)
+        audio.apply([0: .play], levels: [0: 0.25])
+        XCTAssertEqual(player.starts, 0)
+        audio.setPlayback(paused: false, muted: false, volume: 0.5, rate: 1)
+        XCTAssertEqual(player.starts, 1)
+        XCTAssertEqual(player.volume, 0.125, accuracy: 0.001)
+        audio.apply([0: .pause], levels: [0: 1])
+        XCTAssertEqual(player.pauses, 1)
+        audio.setPlayback(paused: false, muted: false, volume: 0.5, rate: 1)
+        XCTAssertEqual(player.starts, 1)
+        audio.apply([0: .play], levels: [0: 10])
+        XCTAssertEqual(player.starts, 2)
+        XCTAssertEqual(player.rewinds, 0)
+        XCTAssertEqual(player.volume, 0.5, accuracy: 0.001)
+        audio.apply([0: .stop], levels: [:])
+        XCTAssertEqual(player.stops, 1)
+    }
+
+    @MainActor
     func testSilentOverlayClipsRequireBothCommandAndHostPermission() throws {
         let (archive, wave) = try soundFixture()
         let layer: Object = ["name": "signal", "sound": "quiet.wav", "startsilent": true, "volume": 0.5]
