@@ -2,64 +2,6 @@
 
 import CoreImage
 
-/// Keep a short history of pointer motion. The renderer uses one serial
-/// queue per composition. A seek drops all waves from the previous frame.
-final class WorkshopRipple {
-    private var events = [(time: Double, point: CGPoint)]()
-    private var lastTime = -Double.infinity
-    private var lastPoint: CGPoint?
-
-    func apply(_ input: CIImage, frame f: WorkshopFrame, collision: CIImage?) -> CIImage {
-        let box = f.rect
-        if f.time < lastTime {
-            events.removeAll()
-            lastPoint = nil
-        }
-        lastTime = f.time
-        let duration = (2 / max(0.25, f.scalar("rippledecay", 1))).clamped(to: 0.25...4)
-        events.removeAll { f.time - $0.time > duration }
-        if let old = lastPoint {
-            if hypot(old.x - f.pointer.x, old.y - f.pointer.y) > 0.002 {
-                if events.count == 3 { events.removeFirst() }
-                events.append((f.time, f.pointer))
-                lastPoint = f.pointer
-            }
-        } else {
-            lastPoint = f.pointer
-        }
-        guard !events.isEmpty else { return input }
-        // White blocks the water simulation. A collision mask is binary,
-        // even when the author used a soft brush.
-        let obstacle = collision.map { f.fit($0).applyingFilter("CIColorThreshold", parameters: ["inputThreshold": 0.5]) }
-        var image = input
-        let unit = min(box.width, box.height)
-        let width = (f.scalar("ripplescale", 0.25) * unit * 0.2).clamped(to: 1...128)
-        // Overlapping rings compound their refraction. Keep small authored
-        // strengths gentle when the cursor crosses a high-contrast edge.
-        let refraction = 0.5 * pow(f.factor("ripplestrength", 0.25), 3)
-        for event in events {
-            let seconds = f.time - event.time
-            let radius = width + unit * seconds * f.scalar("ripplespeed", 0.3).clamped(to: 0...2)
-            let strength = refraction * (1 - seconds / duration)
-            let x = box.minX + event.point.x * box.width
-            let y = box.minY + event.point.y * box.height
-            let wave = image.clampedToExtent().applyingFilter("CITorusLensDistortion", parameters: [
-                kCIInputCenterKey: CIVector(x: x, y: y),
-                kCIInputRadiusKey: min(radius, 4096), kCIInputWidthKey: width, "inputRefraction": 1 + strength
-            ]).cropped(to: box)
-            if let obstacle {
-                // Reject impulses originating on land without a CPU readback.
-                let origin = CGRect(x: min(floor(x), box.maxX - 1), y: min(floor(y), box.maxY - 1), width: 1, height: 1)
-                image = f.mix(image, over: wave, mask: obstacle.clamped(to: origin))
-            } else {
-                image = wave
-            }
-        }
-        guard let obstacle else { return image }
-        return f.mix(input, over: image, mask: obstacle)
-    }
-}
-
 extension WorkshopFilter {
     func warp(_ input: CIImage, frame f: WorkshopFrame, canvas: CIImage, map: CIImage?) throws -> CIImage {
         let b = f.rect, v = f.values

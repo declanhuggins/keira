@@ -43,6 +43,7 @@ struct LayerEffect {
         !programs.isEmpty || trail != nil || fluid != nil
     }
     var generatesAudioBars: Bool { audioBars != nil }
+    var usesCursorRipple: Bool { filter?.ripple != nil }
     func emitsBars(at time: Double) -> Bool { generatesAudioBars && visible.at(time).x != 0 }
 
     // These operations only remap samples, so a silent bar generator
@@ -66,7 +67,7 @@ struct LayerEffect {
     }
 
     var fragmentCount: Int {
-        let native = surface != nil || fluid != nil || coarseBlur != nil || verticalBlurScale != nil
+        let native = surface != nil || fluid != nil || coarseBlur != nil || verticalBlurScale != nil || usesCursorRipple
         return programs.count + (native ? 1 : 0)
     }
 
@@ -334,18 +335,22 @@ struct LayerEffect {
     }
 
     func apply(to input: CIImage, time: Double, canvas: CIImage, spectrum: [Float] = [],
-               pointer: CGPoint = CGPoint(x: 0.5, y: 0.5), parallaxPointer: CGPoint? = nil,
+               implicitBarBackdrop: Bool = false,
+               pointer: CGPoint = CGPoint(x: 0.5, y: 0.5), pointerActive: Bool = true, parallaxPointer: CGPoint? = nil,
                previousLayers: [Int: CIImage] = [:], target: CGRect? = nil, pointScroll: Bool = false,
                artwork: CIImage? = nil, filtered: Bool = false, sourceTint: Vector = .white,
                normalized: Bool = false, canvasScale: Double = 1, magnification: CGSize = CGSize(width: 1, height: 1),
                artworkSize: CGSize? = nil, renderer: SurfaceRenderer? = nil) throws -> CIImage {
         guard visible.at(time).x != 0 else { return input }
         if let filter {
-            return try filter.apply(to: input, time: time, pointer: pointer, spectrum: spectrum, canvas: canvas,
+            return try filter.apply(to: input, time: time, pointer: pointer, pointerActive: pointerActive,
+                                    spectrum: spectrum, canvas: canvas,
                                     previousLayers: previousLayers, renderer: renderer)
         }
         if let coarseBlur { return try coarseBlur.apply(input, time: time, magnification: magnification) }
-        if let audioBars { return try audioBars.apply(to: input, time: time, spectrum: spectrum) }
+        if let audioBars {
+            return try audioBars.apply(to: input, time: time, spectrum: spectrum, implicitBackdrop: implicitBarBackdrop)
+        }
         if let colorGrade { return try colorGrade.apply(to: input, time: time) }
         if let gradient { return try gradient.apply(to: input, time: time) }
         if let lens { return try lens.apply(to: input, time: time, pointer: pointer, canvasScale: canvasScale) }

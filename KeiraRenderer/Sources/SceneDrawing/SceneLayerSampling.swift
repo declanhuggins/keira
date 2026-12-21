@@ -11,6 +11,27 @@ final class SceneLayerSampling {
     // graph's pass allowance, which may already be needed by later effects.
     private(set) var available = 12_582_912
 
+    private var detailPixels = 4_194_304
+
+    /// Several independent warp passes each interpolate their input. Reserve
+    /// a modest amount of the optional scratch budget for a finer working grid.
+    /// The graph already charges the display-sized surface for every pass.
+    func reserveWarpDetail(_ source: CGRect, scale: CGFloat, stages: Int) -> CGRect? {
+        guard source.origin == .zero, source == source.integral,
+              (2...16_384).contains(source.width), (2...16_384).contains(source.height),
+              (0.25...0.75).contains(scale), (3...32).contains(stages) else { return nil }
+        let fine = min(1, scale * 1.75)
+        let w = ceil(source.width * fine), h = ceil(source.height * fine)
+        let base = ceil(source.width * scale) * ceil(source.height * scale)
+        // Include the first upload. Large surfaces and additional layers
+        // automatically fall back to ordinary fitted sampling.
+        let extra = (w * h - base) * CGFloat(stages + 1)
+        guard w * h <= 1_048_576, extra > 0, extra <= CGFloat(min(available, detailPixels)) else { return nil }
+        detailPixels -= Int(extra)
+        available -= Int(extra)
+        return CGRect(x: 0, y: 0, width: w, height: h)
+    }
+
     /// A surface warp may read the original art instead of creating a mip
     /// pyramid. Charge the whole upload to the same per-frame allowance.
     func reserveSource(_ rect: CGRect) -> Bool {

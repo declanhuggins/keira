@@ -83,6 +83,39 @@ final class SceneLayerSamplingTests: XCTestCase {
         XCTAssertLessThan(sampling.available, before - 3840 * 2160)
     }
 
+    func testWarpDetailChargesOnlyExtraWorkAndPreservesTheNativeLimit() throws {
+        let sampling = SceneLayerSampling()
+        let source = CGRect(x: 0, y: 0, width: 800, height: 401)
+        let before = sampling.available
+        let fine = try XCTUnwrap(sampling.reserveWarpDetail(source, scale: 0.25, stages: 4))
+        XCTAssertEqual(fine.size, CGSize(width: 350, height: 176))
+        XCTAssertEqual(before - sampling.available, (350 * 176 - 200 * 101) * 5)
+        let native = try XCTUnwrap(sampling.reserveWarpDetail(source, scale: 0.75, stages: 3))
+        XCTAssertEqual(native, source)
+        let remaining = sampling.available
+        XCTAssertNil(sampling.reserveWarpDetail(source, scale: 0.5, stages: 2))
+        XCTAssertNil(sampling.reserveWarpDetail(source, scale: 0.1, stages: 4))
+        XCTAssertNil(sampling.reserveWarpDetail(source, scale: 1, stages: 4))
+        XCTAssertNil(sampling.reserveWarpDetail(.infinite, scale: 0.5, stages: 4))
+        XCTAssertNil(sampling.reserveWarpDetail(source, scale: .nan, stages: 4))
+        XCTAssertEqual(sampling.available, remaining)
+    }
+
+    func testWarpDetailFallsBackWithoutConsumingTheRestOfTheFrame() {
+        let sampling = SceneLayerSampling()
+        let source = CGRect(x: 0, y: 0, width: 2048, height: 1536)
+        XCTAssertNotNil(sampling.reserveWarpDetail(source, scale: 0.25, stages: 5))
+        let remaining = sampling.available
+        XCTAssertNil(sampling.reserveWarpDetail(source, scale: 0.25, stages: 5))
+        XCTAssertNil(sampling.reserveWarpDetail(source, scale: 0.5, stages: 3))
+        XCTAssertEqual(sampling.available, remaining)
+        XCTAssertTrue(sampling.reserveSource(source))
+        let exhausted = SceneLayerSampling()
+        XCTAssertTrue(exhausted.reserveSource(CGRect(x: 0, y: 0, width: 4096, height: 3072)))
+        XCTAssertNil(exhausted.reserveWarpDetail(source, scale: 0.25, stages: 3))
+        XCTAssertEqual(exhausted.available, 0)
+    }
+
     func testFittedSurfaceUsesTheCurrentTextureAcrossLayerChanges() throws {
         guard MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("Requires Metal") }
         let renderer = try SurfaceRenderer()

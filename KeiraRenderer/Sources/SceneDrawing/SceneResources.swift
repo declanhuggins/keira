@@ -12,6 +12,7 @@ final class SceneResources {
     let archive: SceneArchive
     private var documents: [String: Object] = [:]
     private var textures: [String: Texture] = [:]
+    var stockCaustics: (Texture, Texture)?
     private struct FontKey: Hashable {
         let name: String
         var characters: [UInt16]?
@@ -42,12 +43,12 @@ final class SceneResources {
     // The dictionaries are copy-on-write. A rejected property edit must
     // not consume metadata, texture or script capacity in the live graph.
     func withStagedCaches<T>(_ build: () throws -> T) rethrows -> T {
-        let assets = (documents, textures, fonts, meshes)
+        let assets = (documents, textures, fonts, meshes, stockCaustics)
         let quotas = (jsonBytes, decodedBytes, fontBytes, vertexCount, disabledMaterialScripts)
         do {
             return try build()
         } catch {
-            (documents, textures, fonts, meshes) = assets
+            (documents, textures, fonts, meshes, stockCaustics) = assets
             (jsonBytes, decodedBytes, fontBytes, vertexCount, disabledMaterialScripts) = quotas
             throw error
         }

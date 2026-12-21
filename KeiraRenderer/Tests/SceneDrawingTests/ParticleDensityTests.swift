@@ -10,7 +10,8 @@ final class ParticleDensityTests: XCTestCase {
 
     private func system(_ emitter: Object, count: Any = 1, size: Any = 1, maxCount: Int = 100_000,
                         lifetime: Object = ["name": "lifetimerandom", "min": 4],
-                        operators: [Object] = []) throws -> SpriteSystem {
+                        operators: [Object] = [], layer: Object? = nil, warmup: Double = 0,
+                        bindings: Bindings? = nil) throws -> SpriteSystem {
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -19,13 +20,13 @@ final class ParticleDensityTests: XCTestCase {
                                                colorSpace: XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)))
         let spec: Object = [
             "material": "point.png", "maxcount": maxCount, "emitter": [emitter], "initializer": [lifetime],
-            "operator": operators
+            "operator": operators, "starttime": warmup
         ]
         let url = folder.appending(path: "test.json")
         try JSONSerialization.data(withJSONObject: spec).write(to: url)
         let archive = try SceneArchive(manifestURL: url)
-        return try SpriteSystem("test.json", layer: ["instanceoverride": ["count": count, "size": size]],
-                                resources: SceneResources(archive), bindings: Bindings([:]))
+        return try SpriteSystem("test.json", layer: layer ?? ["instanceoverride": ["count": count, "size": size]],
+                                resources: SceneResources(archive), bindings: bindings ?? Bindings([:]))
     }
 
     private func samples(_ system: SpriteSystem, _ t: Double, budget: ParticleFrameBudget = ParticleFrameBudget(),
@@ -127,6 +128,41 @@ final class ParticleDensityTests: XCTestCase {
         XCTAssertThrowsError(try samples(project, 1e12))
     }
 
+    func testAdjacentLayersDoNotReplayEachOthersBirths() throws {
+        let emitter: Object = ["name": "boxrandom", "rate": 5, "distancemax": "20 20 0"]
+        let left = try system(emitter, layer: ["id": 40])
+        let right = try system(emitter, layer: ["id": 41])
+        let points = try samples(left, 3)
+        let neighbours = try samples(right, 3)
+        XCTAssertEqual(points.count, 15)
+        XCTAssertEqual(neighbours.count, 15)
+        XCTAssertFalse(points.contains { neighbours.contains($0) })
+        XCTAssertEqual(try samples(left, 3), points)
+    }
+
+    func testVariableLifetimesKeepOldSurvivorsWhenShorterOnesExpire() throws {
+        func setup(_ cap: Int) throws -> SpriteSystem {
+            try system(["name": "boxrandom", "rate": 4], maxCount: cap,
+                       lifetime: ["name": "lifetimerandom", "min": 2, "max": 5],
+                       operators: [["name": "movement", "gravity": "1 0 0"]])
+        }
+        let bounded = try setup(16)
+        let all = try setup(20)
+        var survivor = false
+        for tick in 20...52 {
+            let time = Double(tick) / 4
+            let possible = try samples(all, time)
+            let points = try samples(bounded, time)
+            XCTAssertEqual(points, Array(possible.prefix(16)))
+            // At acceleration 1 a particle older than 16 ticks travels >8.
+            if possible.count <= 16 && points.contains(where: { $0.x > 72 }) { survivor = true }
+        }
+        XCTAssertTrue(survivor)
+        let budget = ParticleFrameBudget()
+        try budget.simulate(65_536 - 19, work: 1)
+        XCTAssertThrowsError(try samples(bounded, 6, budget: budget))
+    }
+
     func testAnimatedCountIntegratesPausesAndMirroredCyclesAcrossSeeks() throws {
         let keys: [Object] = [["frame": 0, "value": 0], ["frame": 1, "value": 0, "back": ["x": -0.5, "y": -0.1]],
                               ["frame": 2, "value": 2]]
@@ -140,6 +176,39 @@ final class ParticleDensityTests: XCTestCase {
         XCTAssertEqual(try samples(project, 2).count, 4)
         let invalid: Object = ["value": 1, "animation": ["options": options, "c0": [["frame": 0, "value": -1]]]]
         XCTAssertThrowsError(try system(["name": "boxrandom"], count: invalid))
+    }
+
+    func testAudioRateIntegratesPlaybackAndPrerollOncePerFrame() throws {
+        let source = """
+            const bins = engine.registerAudioBuffers(16);
+            export function update() { return 0.5 + bins.average[0]; }
+            """
+        let layer: Object = ["particle": "test.json", "instanceoverride": ["rate": ["script": source, "value": 1]]]
+        let data = try JSONSerialization.data(withJSONObject: ["objects": [layer]])
+        for enabled in [true, false] {
+            var skipped = 0
+            let scene = try document(data, limit: 8192, sceneScriptEnabled: enabled,
+                                     onDisabledScript: { skipped += 1 })
+            let record = try XCTUnwrap((scene["objects"] as? [Object])?.first)
+            let bindings = try Bindings([:], sceneScriptEnabled: enabled)
+            let project = try system(["name": "boxrandom", "rate": 2],
+                                     lifetime: ["name": "lifetimerandom", "min": 20],
+                                     layer: record, warmup: 2, bindings: bindings)
+            try bindings.validateScripts(in: scene)
+            XCTAssertEqual(skipped, enabled ? 0 : 1)
+            XCTAssertEqual(bindings.usesSpectrum, enabled)
+            func count(_ t: Double, _ level: Float = 0) throws -> Int {
+                try bindings.beginFrame(time: t, canvas: output.size, size: output.size, pointer: nil,
+                                        spectrum: level == 0 ? [] : Array(repeating: level, count: 128))
+                return try samples(project, t).count
+            }
+            XCTAssertEqual(try count(0), enabled ? 2 : 4)
+            XCTAssertEqual(try count(1), enabled ? 3 : 6)
+            XCTAssertEqual(try count(2, 1), enabled ? 6 : 8)
+            XCTAssertEqual(try count(2), enabled ? 6 : 8)
+            XCTAssertEqual(try count(3), enabled ? 7 : 10)
+            XCTAssertEqual(try count(1), enabled ? 3 : 6)
+        }
     }
 
     func testAnimatedSizeGatesVisibilityAndRetainsLiveRangeCheck() throws {

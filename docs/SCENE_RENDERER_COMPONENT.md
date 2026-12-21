@@ -59,7 +59,12 @@ backing.
 
 Composition layers with background copying disabled start transparent.
 Audio bars draw in their own transformed rectangle so downstream scrolling
-and lens effects stay local. Precise blur reads the vertical pass's third
+and lens effects stay local. Fixed bar layouts support four edges, two
+radial directions, centered and stereo axes, and source-alpha intersection.
+Peak reduction precedes fractional frequency binning. The Workshop solar
+flare projects the light in texture-height units with independent sun and
+ghost flags. Noise and internal reflections remain approximations.
+Precise blur reads the vertical pass's third
 texture as coverage after both axes. Two-channel flow and shake maps use
 the two stored components, including the component stored as alpha.
 Puppet attachments inherit visibility independently of the rig's own paint
@@ -68,7 +73,8 @@ opacity. Procedural light quads without an explicit size use the projection.
 [Light shafts](https://docs.wallpaperengine.io/en/scene/effects/effect/lightshafts.html)
 follow the authored quadrilateral. Radial shafts leave a clear center and
 can cross zero turns. Corner and linear modes follow different paths through
-the noise field. The procedural field, exposure and falloff approximate
+the noise field. God rays use a luminance gate and a directional or
+radial caster. Shine retains source coverage. Exposure and falloff approximate
 the desktop appearance. The exact ray phases and gradient maps can differ.
 
 [Blur](https://docs.wallpaperengine.io/en/scene/effects/effect/blur.html)
@@ -197,9 +203,10 @@ inputs use an approximate Core Image blur. The five- and seven-pass Workshop
 bokeh layouts use different effective radii, both approximations.
 
 In exported 2D scenes the camera preserves signed mouse influence through
-±4. Long delays use an estimated settling time. Cursor ripple treats white
-collision regions as obstacles when placing and displaying waves. Reflection
-and click-only ripple inputs remain incomplete. Transparent solid layers
+±4. Long delays use an estimated settling time. Cursor ripple projects the
+pointer into the local image and propagates wakes on a 60 Hz Metal grid
+with at most eight steps per frame. Painted obstacles can reflect waves.
+Click-only input and exact desktop damping remain incomplete. Transparent solid layers
 can serve as pivots while ancestor fades and visibility still apply.
 Unkeyed bones on a sparse puppet track retain the underlying pose.
 
@@ -211,6 +218,16 @@ step and at most eight warmup or catch-up steps per draw. The fixed fluid
 layout accepts 18 validated records. Other effects keep their existing limits.
 The solver, noise remapping, lighting, particle timing and camera interpolation
 can differ from the authored preview.
+
+[Water caustics](https://docs.wallpaperengine.io/en/scene/effects/effect/watercaustics.html)
+read cell, random, displacement and diffuse fields from slots 2–5 or
+from the user's shared assets. Six channels pack into two textures.
+Projection, color variation, blur, glow, dispersion and blend modes use
+a fixed Metal pass. A local cellular approximation covers missing defaults.
+No Wallpaper Engine maps or shader programs ship with the renderer.
+For some reduced images with multiple distortion passes, Keira spends
+up to four million additional samples from the optional sampling budget
+to limit repeated interpolation.
 
 Water ripples accept either sampler order when the built-in normal map is
 identified. The legacy ripple scale setting also works. VHS uses a separate
@@ -258,6 +275,12 @@ receive additional samples at 3 and 10 seconds if needed. The optional
 It leaves the original `black` and `moving` measurements intact.
 `disabled` counts saved script
 bindings. These probes do not measure sustained playback or visual accuracy.
+
+2D particle systems can opt into depth projection and near-camera fading
+independently of a 3D camera. Emitters use separate deterministic streams
+so adjacent layer identifiers do not repeat each other's paths. Random
+lifetimes may need an extra pool of earlier births. These births spend
+the same frame allowance. Velocity alignment does not change atlas age.
 
 Particle draws submit up to 4,096 instances at a time. The shared per-frame
 limits are 65,536 simulated births, 2,097,152 simulation operations, 256

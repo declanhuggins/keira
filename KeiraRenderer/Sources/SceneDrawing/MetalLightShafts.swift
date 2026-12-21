@@ -48,15 +48,26 @@ enum MetalLightShafts {
         if (mode != 1) fade *= smoothstep(0.0f,feather.x,min(x,1-x));
         fade *= smoothstep(0.0f,feather.y,min(distance,1-distance));
         if (fade <= 0) return 0;
-        float count = max(1.0f,round(80*abs(u[10].x)));
         float along = distance*u[10].y;
-        float band = shaftField(x*count + 0.37f*t,along+1.9f*t,count,field,flags);
-        float fine = shaftField(x*count*3 - t,along*2.4f-t,count*3,field,flags);
-        float value = mix(fine,band,0.42f+0.45f*u[2].z);
+        bool linearImage = mode == 0 && u[11].w == 0;
+        float value = 1;
+        if (linearImage) {
+            // An image's parallel shafts sample a continuous strip. Do not
+            // wrap the field at the sides of the quad or quantize its scale.
+            // Smoothness widens the transition between shadow and light.
+            float strip = shaftField(x*16*u[10].x + 0.37f*t,along+1.9f*t,256,field,flags);
+            float width = max(0.001f,u[2].z);
+            value = smoothstep(0.5f-width,0.5f+width,strip);
+        } else {
+            float count = max(1.0f,round(80*abs(u[10].x)));
+            float band = shaftField(x*count + 0.37f*t,along+1.9f*t,count,field,flags);
+            float fine = shaftField(x*count*3 - t,along*2.4f-t,count*3,field,flags);
+            value = mix(fine,band,0.42f+0.45f*u[2].z);
+        }
         if (u[10].x == 0 && u[10].y == 0) value = 1;
         // A shaft that writes directly into the scene adds its light
         // over the full beam footprint. A masked image owns its coverage.
-        float falloff = mode == 1 ? 3.0f : u[11].w > 0 ? 2.4f : 1.4f;
+        float falloff = linearImage ? 1.0f : mode == 1 ? 3.0f : u[11].w > 0 ? 2.4f : 1.4f;
         float density = pow(saturate(value),u[11].z * falloff);
         if (mode != 1 && u[11].w > 0) density *= 0.12f;
         float alpha = saturate(u[2].x * u[0].z * fade * density * (1-distance));

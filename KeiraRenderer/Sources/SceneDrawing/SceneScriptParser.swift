@@ -144,12 +144,19 @@ private struct Parser {
     /// keywords and operators are ASCII. Never treat quoted text as source.
     init(_ source: String) throws {
         guard source.utf8.count <= 16_384 else { throw SceneDrawingError.budget("SceneScript source") }
-        let bytes = Array(source.utf8)
+        tokens = try Self.scan(source)
+    }
+
+    /// A declaration scan has no parser or evaluator. It may end at the
+    /// token budget, but only complete declarations can contribute data.
+    fileprivate static func scan(_ source: String, declarationsOnly: Bool = false) throws -> [String] {
+        let bytes = Array(source.utf8.prefix(16_384))
         var i = 0
         var result = [String]()
         func peek(_ offset: Int = 0) -> UInt8 { i + offset < bytes.count ? bytes[i + offset] : 0 }
         func digit(_ b: UInt8) -> Bool { (48...57).contains(b) }
         while i < bytes.count {
+            if declarationsOnly && result.count == 2048 { break }
             let start = i
             let b = peek()
             if b == 32 || (9...13).contains(b) {
@@ -212,14 +219,14 @@ private struct Parser {
             // before allocating or parsing the rest of an unsupported
             // audio history. Comments and string contents are opaque.
             let n = result.count
-            if n >= 4, result[n - 1] == "[", result[n - 2] == "=",
+            if !declarationsOnly, n >= 4, result[n - 1] == "[", result[n - 2] == "=",
                ["var", "let", "const"].contains(result[n - 4]),
                result[n - 3].utf8.first.map(Self.letter) == true, digit(b) || b == 91 {
                 throw SceneDrawingError.unsupported(Program.unsupportedArray)
             }
             result.append(String(decoding: bytes[start..<i], as: UTF8.self))
         }
-        tokens = result
+        return result
     }
 
     private static func letter(_ b: UInt8) -> Bool {
@@ -858,5 +865,101 @@ private extension Parser {
             if token != end { try require(",") }
         }
         return .literal(.labels(labels))
+    }
+}
+
+/// Conservative initialization hints for a saved overlay whose controller
+/// cannot run. Only a literal in the first parameterless helper called by
+/// init can supply the initial state of a direct text or alpha reader.
+/// Never dispatch a handler, create a runtime or inspect disabled scripts.
+enum OverlayDefaults {
+    static func apply(to layers: inout [Object]) {
+        let controllers = layers.compactMap { ($0["visible"] as? Object)?["script"] as? String }
+            .filter { $0.utf8.count > 16_384 }
+        guard controllers.count == 1, let tokens = try? Parser.scan(controllers[0], declarationsOnly: true),
+              let values = defaults(tokens) else { return }
+        for i in layers.indices {
+            for field in ["text", "alpha"] {
+                guard var binding = layers[i][field] as? Object, binding.keys.allSatisfy({ $0 == "script" || $0 == "value" }),
+                      let source = binding["script"] as? String, source.utf8.count <= 16_384,
+                      let reader = try? Parser.scan(source), let key = forwardedKey(reader),
+                      let literal = values[key] else { continue }
+                if field == "text", binding["value"] is String, literal == "''" || literal == "\"\"" {
+                    binding["value"] = ""
+                } else if field == "alpha", binding["value"] is NSNumber, let value = Double(literal),
+                          (0...1).contains(value) {
+                    binding["value"] = value
+                }
+                layers[i][field] = binding
+            }
+        }
+    }
+
+    private static func defaults(_ t: [String]) -> [String: String]? {
+        var depth = 0
+        var functions = [String: Int]()
+        var entry: Int?
+        for i in t.indices {
+            if depth == 0, t[i] == "function", i + 5 < t.count {
+                if i > 0, t[i - 1] == "export", t[i + 1] == "init", t[i + 2] == "(",
+                   t[i + 4] == ")", t[i + 5] == "{" {
+                    guard entry == nil else { return nil }
+                    entry = i + 6
+                } else if t[(i + 2)...].starts(with: ["(", ")", "{"]) {
+                    guard functions.updateValue(i + 5, forKey: t[i + 1]) == nil else { return nil }
+                }
+            }
+            if t[i] == "{" { depth += 1 }
+            if t[i] == "}" { depth -= 1 }
+            guard (0...48).contains(depth) else { return nil }
+        }
+        guard let entry, entry + 3 < t.count, t[(entry + 1)...].starts(with: ["(", ")", ";"]),
+              let start = functions[t[entry]] else { return nil }
+        var values = [String: String]()
+        var assigned = Set<String>()
+        depth = 1
+        for i in start..<t.count {
+            if t[i] == "{" { depth += 1 }
+            if t[i] == "}" { depth -= 1 }
+            if depth == 0 { return values }
+            guard i + 5 < t.count, t[i] == "shared", t[i + 1] == ".", t[i + 3] == "=" else { continue }
+            let key = t[i + 2]
+            if depth == 1, (i == start || t[i - 1] == ";"), t[i + 5] == ";",
+               assigned.insert(key).inserted {
+                let value = t[i + 4]
+                if value == "''" || value == "\"\"" || Double(value).map({ (0...1).contains($0) }) == true {
+                    guard values.count < 128 else { return nil }
+                    values[key] = value
+                }
+            } else {
+                assigned.insert(key)
+                values.removeValue(forKey: key)
+            }
+        }
+        return nil
+    }
+
+    private static func forwardedKey(_ tokens: [String]) -> String? {
+        var t = tokens[...]
+        if t.first == "'use strict'" || t.first == "\"use strict\"" {
+            t = t.dropFirst()
+            if t.first == ";" { t = t.dropFirst() }
+        }
+        guard t.starts(with: ["export", "function", "update", "("]), t.count >= 12 else { return nil }
+        t = t.dropFirst(4)
+        let parameter = t.removeFirst()
+        guard t.starts(with: [")", "{"]) else { return nil }
+        t = t.dropFirst(2)
+        let indirect = t.starts(with: [parameter, "="])
+        guard indirect || t.first == "return" else { return nil }
+        t = t.dropFirst(indirect ? 2 : 1)
+        guard t.starts(with: ["shared", "."]), t.count >= 4 else { return nil }
+        let key = t.dropFirst(2).first
+        t = t.dropFirst(3)
+        if indirect {
+            guard t.starts(with: [";", "return", parameter]) else { return nil }
+            t = t.dropFirst(3)
+        }
+        return t.elementsEqual([";", "}"]) || t.elementsEqual(["}"]) ? key : nil
     }
 }

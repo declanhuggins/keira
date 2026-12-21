@@ -48,6 +48,7 @@ final class SceneScriptBinding {
     var cursorLayer: Int?
     var state: ScriptState
     var value: Vector { state.value }
+    var particleClock: ParticlePlaybackClock?
 
     init(_ source: String, field: String, base: Vector, width: Int, previous: SceneScriptBinding?,
          overrides: Object, seed: UInt64, text: String?, timeline: Track?) throws {
@@ -60,6 +61,7 @@ final class SceneScriptBinding {
         if let previous, previous.source == source, previous.field == field, previous.width == width {
             program = previous.program
             state = previous.state
+            particleClock = previous.particleClock
             if previous.base != base { state.value = base }
             if previous.initialState.text != text { state.text = text }
         } else {
@@ -159,7 +161,10 @@ final class SceneScripts {
                                           previous: old, overrides: overrides, seed: UInt64(bindings.count + 1),
                                           text: text, timeline: timeline)
         slot.layer = currentLayer
-        if old?.layer != currentLayer { slot.state = slot.initialState }
+        if old?.layer != currentLayer {
+            slot.state = slot.initialState
+            slot.particleClock = nil
+        }
         if slot.program.usesCursorEvents {
             guard let layer = currentLayer else { throw SceneDrawingError.unsupported("cursor event without layer") }
             slot.cursorLayer = layer
@@ -228,7 +233,15 @@ final class SceneScripts {
             canHoldFrame = false
             return
         }
-        for (slot, state) in zip(bindings, states) { slot.state = state }
+        for (slot, state) in zip(bindings, states) {
+            // Publish the clock with the evaluated properties, never on
+            // a failed tick or from a second read by the same layer.
+            if slot.field == "rate" {
+                slot.particleClock = ParticlePlaybackClock(previous: rewind ? nil : slot.particleClock,
+                                                           time: time, delta: frame.delta, rate: state.value.x)
+            }
+            slot.state = state
+        }
         canHoldFrame = true
         shared = frame.shared
         textures = frame.textures

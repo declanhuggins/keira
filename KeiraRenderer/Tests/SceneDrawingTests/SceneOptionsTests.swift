@@ -324,3 +324,94 @@ final class SceneOptionsTests: XCTestCase {
         XCTAssertThrowsError(try SceneScriptProgram("export let __workshopId = engine.runtime;"))
     }
 }
+
+extension SceneOptionsTests {
+    func testDenseImageRunsOnlyUseSavedBindingsAfterTheLiveBudget() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let context = CIContext(options: [.workingColorSpace: NSNull()])
+        let rect = CGRect(x: 0, y: 0, width: 16, height: 16)
+        try context.writePNGRepresentation(of: CIImage(color: .red).cropped(to: rect),
+                                           to: directory.appendingPathComponent("button.png"), format: .RGBA8,
+                                           colorSpace: XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)))
+        let url = directory.appendingPathComponent("scene.json")
+        var records = (0..<199).map { index -> Object in
+            ["id": index, "image": "button.png", "size": "16 16", "origin": "8 8 0", "castshadow": false,
+             "alpha": ["value": 1, "script": "export function update() { return 1 / 0; }"]]
+        }
+        records[0]["visible"] = ["value": true, "script": String(repeating: "x", count: 56_540)]
+        func load(_ enabled: Bool, fallback: Bool = true) throws -> SceneComposition {
+            try JSONSerialization.data(withJSONObject: ["objects": records]).write(to: url)
+            return try SceneComposition(archive: SceneArchive(manifestURL: url), sceneScriptEnabled: enabled,
+                                        useSavedScriptValues: fallback)
+        }
+        XCTAssertThrowsError(try load(true, fallback: false))
+        for enabled in [false, true] {
+            let scene = try load(enabled)
+            XCTAssertEqual(scene.disabledScriptCount, 200)
+            try scene.update(properties: [:])
+            XCTAssertEqual(scene.disabledScriptCount, 200)
+            XCTAssertEqual(try scene.frame(at: 0, size: rect.size, pointer: nil).extent, rect)
+        }
+        let first = records[0]
+        records[0]["alpha"] = ["script": "no saved value"]
+        XCTAssertThrowsError(try load(true))
+        records[0] = first
+        records[0]["visible"] = ["script": String(repeating: "x", count: 65_537), "value": true]
+        XCTAssertThrowsError(try load(false))
+        records[0] = first
+        for i in 1...2 { records[i]["visible"] = first["visible"] }
+        XCTAssertThrowsError(try load(true))
+        records = (0...256).map { ["id": $0, "image": "button.png", "size": "16 16", "castshadow": false] }
+        XCTAssertThrowsError(try load(false))
+        records = (0...128).map { ["id": $0, "image": "button.png", "size": "16 16", "castshadow": false, "effects": []] }
+        XCTAssertThrowsError(try load(false))
+    }
+}
+
+extension SceneOptionsTests {
+    func testOverlayInitializationOnlySuppliesUnconditionalDirectReadsWithPermission() throws {
+        let declarations = """
+            export function init(value) { reset(); return value; }
+            function reset() {
+                shared.label = '';
+                // shared.keep = 0;
+                shared.hidden = 0;
+                if (false) { shared.alternate = 0; }
+                shared.repeat = 0;
+                shared.repeat = 1;
+            }
+            """
+        let padding = String(repeating: " ", count: 16_384)
+        func sample(_ enabled: Bool, controller: String = declarations) throws -> [Object] {
+            var layers: [Object] = [
+                ["visible": ["script": controller + padding, "value": true]],
+                ["text": ["script": "export function update(v) { return shared.label; }", "value": "saved"]],
+                ["alpha": ["script": "export function update(v) { v = shared.hidden; return v; }", "value": 1]]
+            ]
+            for read in ["shared.hidden + 1", "shared.keep", "shared.alternate", "shared.repeat"] {
+                layers.append(["alpha": ["script": "export function update(v) { return \(read); }", "value": 1]])
+            }
+            for i in layers.indices { layers[i]["id"] = i }
+            for id in layers.count..<140 {
+                layers.append(["id": id, "image": "icon.png", "size": "8 8", "castshadow": false])
+            }
+            let data = try JSONSerialization.data(withJSONObject: ["objects": layers])
+            var skipped = 0
+            let result = try document(data, limit: 1_048_576, sceneScriptEnabled: enabled,
+                                      selecting: Bindings([:]), onDisabledScript: { skipped += 1 })
+            XCTAssertEqual(skipped, 7)
+            return try XCTUnwrap(result["objects"] as? [Object])
+        }
+        let active = try sample(true)
+        XCTAssertEqual((active[1]["text"] as? Object)?["value"] as? String, "")
+        XCTAssertEqual((active[2]["alpha"] as? Object)?["value"] as? Double, 0)
+        for i in 3...6 { XCTAssertEqual((active[i]["alpha"] as? Object)?["value"] as? Int, 1) }
+        let other = declarations.replacingOccurrences(of: "reset();", with: "if (false) reset();")
+        for saved in [try sample(false), try sample(true, controller: other)] {
+            XCTAssertEqual((saved[1]["text"] as? Object)?["value"] as? String, "saved")
+            XCTAssertEqual((saved[2]["alpha"] as? Object)?["value"] as? Int, 1)
+        }
+    }
+}

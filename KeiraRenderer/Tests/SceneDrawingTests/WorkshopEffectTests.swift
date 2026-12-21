@@ -121,6 +121,62 @@ final class WorkshopEffectTests: XCTestCase {
         XCTAssertThrowsError(try bars.apply(to: CIImage(color: .black), time: 0, spectrum: []))
     }
 
+    private func barAlpha(_ image: CIImage, _ x: Int, _ y: Int) -> UInt8 {
+        var pixel = [UInt8](repeating: 0, count: 4)
+        let context = CIContext(options: [.cacheIntermediates: false, .workingColorSpace: NSNull()])
+        context.render(image, toBitmap: &pixel, rowBytes: 4, bounds: CGRect(x: x, y: y, width: 1, height: 1),
+                       format: .RGBA8, colorSpace: nil)
+        return pixel[3]
+    }
+
+    func testAudioBarsPreserveChannelPeaksAndFractionalFrequencyCoverage() throws {
+        let input = CIImage(color: .black).cropped(to: filterBox)
+        func probe(_ flags: Object, count: Int, bin: Int) throws -> CIImage {
+            let values: Object = ["Bar Count": count, "Bar Spacing": 0]
+            let pass: Object = ["constantshadervalues": values, "combos": flags]
+            let bars = try WorkshopAudioBars(passes: [pass], bindings: Bindings([:]))
+            var spectrum = [Float](repeating: 0, count: 128)
+            spectrum[bin] = 1
+            spectrum[64 + bin] = 1
+            return try bars.apply(to: input, time: 0, spectrum: spectrum)
+        }
+        // The default 32-band layout takes the stronger of each pair.
+        let upper = try probe([:], count: 32, bin: 63)
+        XCTAssertEqual(barAlpha(upper, 63, 61), 255)
+        XCTAssertEqual(barAlpha(upper, 60, 61), 0)
+        // At 16 bands a peak in the first four bins spans one and a half bars.
+        let low = try probe(["RESOLUTION": 16], count: 24, bin: 3)
+        XCTAssertEqual(barAlpha(low, 1, 59), 255)
+        XCTAssertEqual(barAlpha(low, 4, 20), 255)
+        XCTAssertEqual(barAlpha(low, 4, 44), 0)
+        XCTAssertEqual(barAlpha(low, 7, 12), 0)
+    }
+
+    func testAudioBarsRespectPositionStereoAndSourceAlpha() throws {
+        let input = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 32, height: 64))
+            .composited(over: CIImage(color: .clear).cropped(to: filterBox))
+        let left = [Float](repeating: 1, count: 64) + [Float](repeating: 0, count: 64)
+        func alpha(_ shape: Int, _ x: Int, _ y: Int, mask: Bool = false, backdrop: Bool = false) throws -> UInt8 {
+            let values: Object = ["Bar Count": 1, "Bar Spacing": 0]
+            let pass: Object = ["constantshadervalues": values, "combos": ["SHAPE": shape, "TRANSPARENCY": mask ? 4 : 1]]
+            let bars = try WorkshopAudioBars(passes: [pass], bindings: Bindings([:]))
+            return barAlpha(try bars.apply(to: input, time: 0, spectrum: left, implicitBackdrop: backdrop), x, y)
+        }
+        XCTAssertEqual(try alpha(1, 10, 52), 255)
+        XCTAssertEqual(try alpha(1, 10, 10), 0)
+        XCTAssertEqual(try alpha(6, 32, 52), 255)
+        XCTAssertEqual(try alpha(6, 5, 12), 0)
+        XCTAssertEqual(try alpha(7, 5, 32), 255)
+        XCTAssertEqual(try alpha(7, 32, 5), 0)
+        XCTAssertEqual(try alpha(8, 10, 52), 255)
+        XCTAssertEqual(try alpha(8, 52, 52), 0)
+        XCTAssertEqual(try alpha(9, 52, 10), 255)
+        XCTAssertEqual(try alpha(9, 52, 52), 0)
+        XCTAssertEqual(try alpha(9, 52, 10, mask: true), 0)
+        XCTAssertEqual(try alpha(9, 52, 10, mask: true, backdrop: true), 255)
+        XCTAssertEqual(try alpha(9, 10, 10, mask: true), 255)
+    }
+
     func testLayerRequestsSpectrumAndRadialBarsRemainBounded() throws {
         let values: Object = ["Bar Color": "0 1 1", "Bar Count": 1_000_000, "Bar Spacing": 0,
                               "Bar Bounds": "0 1", "Circle Start/End Angles": "0 360", "Radius": 1]
@@ -290,8 +346,9 @@ final class WorkshopEffectTests: XCTestCase {
     }
 
     func testSunCanFollowPointerWithoutTextureOrExternalProgram() throws {
-        let values: Object = ["Position offset": "0 0", "Color": "1 1 1", "Opacity": 1, "Scale": 0.05,
-                              "Sun Scale": 48, "pointerspeed": 1]
+        // A half turn makes the pointer move the disc as well as the ghosts.
+        let values: Object = ["Position offset": "2.5 2.5", "Color": "1 1 1", "Opacity": 1,
+                              "Scale": 1.5625, "angle": Double.pi, "Sun Scale": 48, "pointerspeed": 1]
         let spec: Object = ["file": path, "passes": [["constantshadervalues": values, "combos": ["LENS": 0]]]]
         let layer = try XCTUnwrap(LayerEffect(spec, bindings: Bindings([:]), resources: single("lens_flare_sun")))
         XCTAssertFalse(layer.isStatic)
@@ -309,8 +366,10 @@ final class WorkshopEffectTests: XCTestCase {
     }
 
     func testSunOffsetAndFalloffUseTheLayerHeight() throws {
-        let values: Object = ["Position offset": "1 0.5", "Color": "1 1 1", "Opacity": 1,
-                              "Scale": 0.04, "Sun Scale": 32, "pointerspeed": 0]
+        // At 64 pixels high this scale yields two optical units per
+        // normalized coordinate. The peak falls at (1/4, 1/4) from the top.
+        let values: Object = ["Position offset": "0.5 0.5", "Color": "1 1 1", "Opacity": 1,
+                              "Scale": 0.78125, "Sun Scale": 32, "pointerspeed": 0]
         let spec: Object = ["file": path, "passes": [["constantshadervalues": values, "combos": ["LENS": 0]]]]
         let layer = try XCTUnwrap(LayerEffect(spec, bindings: Bindings([:]), resources: single("lens_flare_sun")))
         let input = CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: 128, height: 64))
@@ -323,8 +382,13 @@ final class WorkshopEffectTests: XCTestCase {
             return bytes[0]
         }
         XCTAssertGreaterThan(red(32, 48), 160)
-        XCTAssertEqual(red(64, 32), 0)
-        XCTAssertEqual(red(96, 40), 0)
+        XCTAssertLessThan(red(64, 32), 24)
+        XCTAssertLessThan(red(96, 40), red(64, 32))
+        let off: Object = ["file": path, "passes": [["constantshadervalues": values,
+                                                     "combos": ["LENS": 1, "SUN": 1]]]]
+        let disabled = try XCTUnwrap(LayerEffect(off, bindings: Bindings([:]), resources: single("lens_flare_sun")))
+        let muted = try disabled.apply(to: input, time: 0, canvas: input)
+        XCTAssertLessThan(pixels(muted)[4 * (48 * 64 + 32)], 10)
     }
 
     func testSevenPassBokehKeepsAdditionalBlurAndScalesWithCanvas() throws {
@@ -636,6 +700,49 @@ extension WorkshopEffectTests {
         XCTAssertThrowsError(try broken.apply(to: splitImage, time: 0, pointer: .zero, spectrum: [], canvas: splitImage))
         XCTAssertThrowsError(try WorkshopFilter(name: "shifthue", passes: [["command": "copy"]],
                                                 bindings: Bindings([:]), resources: resources))
+    }
+
+    func testCursorRippleProjectsThroughLayerAndRejectsOutsideHits() throws {
+        let matrix = CGAffineTransform(translationX: 140, y: 60).scaledBy(x: -2, y: 1)
+        func projected(_ x: Double, _ y: Double) -> CGPoint? {
+            WorkshopRipple.project(CGPoint(x: x, y: y), output: CGSize(width: 200, height: 100), matrix: matrix,
+                                   size: CGSize(width: 40, height: 40), pivot: CGPoint(x: 0.25, y: 0.5))
+        }
+        let hit = try XCTUnwrap(projected(0.6, 0.3))
+        XCTAssertEqual(hit.x, 0.5, accuracy: 0.0001)
+        XCTAssertEqual(hit.y, 0.75, accuracy: 0.0001)
+        XCTAssertNil(projected(0.1, 0.3))
+        XCTAssertNil(projected(0.6, 0.9))
+    }
+
+    func testCursorRippleWakeIsStableAcrossRefreshRatesAndStopsAfterDecay() throws {
+        let resources = try fixture([:])
+        let passes: [Object] = [["constantshadervalues": ["ripplescale": 1]],
+                                ["constantshadervalues": ["ripplespeed": 0.6, "rippledecay": 1]],
+                                ["constantshadervalues": ["ripplestrength": 1]]]
+        let base = pixels(splitImage)
+        func stroke(_ rate: Int) throws -> [UInt8] {
+            let effect = try WorkshopFilter(name: "cursorripple", passes: passes,
+                                            bindings: Bindings([:]), resources: resources)
+            func render(_ t: Double, _ x: Double) throws -> CIImage {
+                try effect.apply(to: splitImage, time: t, pointer: CGPoint(x: x, y: 0.5),
+                                 spectrum: [], canvas: splitImage)
+            }
+            for i in 0...(rate / 5) {
+                let t = Double(i) / Double(rate)
+                _ = try render(t, 0.15 + t)
+            }
+            let wake = pixels(try render(0.3, 0.35))
+            XCTAssertFalse(wake == base)
+            XCTAssertTrue(pixels(try render(0.3, 0.35)) == wake)
+            XCTAssertTrue(pixels(try render(0.25, 0.35)) == base)
+            _ = try render(0.30, 0.4)
+            XCTAssertTrue(pixels(try render(4, 0.4)) == base)
+            return wake
+        }
+        let reference = try stroke(60)
+        XCTAssertTrue(try stroke(30) == reference)
+        XCTAssertTrue(try stroke(120) == reference)
     }
 
     func testCursorRipplesRequireMotionAndResetOnSeek() throws {
@@ -1201,5 +1308,28 @@ extension WorkshopEffectTests {
         XCTAssertEqual(halo[p], 0)
         XCTAssertEqual(halo[p + 2], 0)
         XCTAssertEqual(halo[p + 4 * 24 + 1], 0)
+    }
+}
+
+extension WorkshopEffectTests {
+    func testWaterCausticsReadTheCellAndDiffuseMapsIndependently() throws {
+        let black = CIImage(color: .black).cropped(to: filterBox)
+        let white = CIImage(color: .white).cropped(to: filterBox)
+        let resources = try fixture([:], images: ["on.png": white, "off.png": black])
+        let source = CIImage(color: CIColor(red: 0.25, green: 0.25, blue: 0.25)).cropped(to: filterBox)
+        func sample(_ blur: Double, mask: String = "on.png", blend: Int = 31) throws -> [UInt8] {
+            let values: Object = ["blur": blur, "colorstart": "1 1 1", "colorend": "1 1 1",
+                                  "glow": 0, "brightness": 1, "distortion": 0]
+            let pass: Object = ["constantshadervalues": values, "combos": ["BLENDMODE": blend],
+                                "textures": [NSNull(), mask, "on.png", "off.png", "off.png", "off.png"]]
+            let effect = try SurfaceEffect(kind: .watercaustics, passes: [pass],
+                                           bindings: Bindings([:]), resources: resources)
+            let image = try effect.apply(to: source, time: 0, spectrum: [], pointer: .zero, previousLayers: [:])
+            return Array(pixels(image).prefix(4))
+        }
+        XCTAssertEqual(try sample(0), [255, 255, 255, 255])
+        XCTAssertEqual(try sample(1), [64, 64, 64, 255])
+        XCTAssertEqual(try sample(0, mask: "off.png"), [64, 64, 64, 255])
+        XCTAssertEqual(try sample(0, blend: 32), [128, 128, 128, 255])
     }
 }

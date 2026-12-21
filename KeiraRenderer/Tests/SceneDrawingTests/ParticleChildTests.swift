@@ -73,7 +73,7 @@ final class ParticleChildTests: XCTestCase {
         }
         try file.write(to: folder.appending(path: "tiles.tex"))
         let root: Object = [
-            "material": "tiles.tex", "children": [["name": "child.json"]],
+            "material": "tiles.tex", "children": [["name": "child.json"], ["name": "trail.json"]],
             "emitter": [["name": "boxrandom", "rate": 0]]
         ]
         let child: Object = [
@@ -84,6 +84,9 @@ final class ParticleChildTests: XCTestCase {
         let url = folder.appending(path: "root.json")
         try JSONSerialization.data(withJSONObject: root).write(to: url)
         try JSONSerialization.data(withJSONObject: child).write(to: folder.appending(path: "child.json"))
+        var trail = child
+        trail["renderer"] = [["name": "spritetrail", "length": 0.01]]
+        try JSONSerialization.data(withJSONObject: trail).write(to: folder.appending(path: "trail.json"))
         let resources = try SceneResources(SceneArchive(manifestURL: url))
         let graph = try SpriteSystem("root.json", layer: ["instanceoverride": ["count": 0.5, "speed": 2.0]],
                                      resources: resources, bindings: Bindings([:]))
@@ -95,8 +98,10 @@ final class ParticleChildTests: XCTestCase {
                                          transform: .init(translationX: 10, y: 10),
                                          blend: .normal, canvas: &canvas, batch: batch))
             // Two births per second, ages 0.75 and 0.25 at 20 units/sec.
-            XCTAssertEqual(batch.instances.map { $0.placement.x + $0.axes.x * 0.5 }, [25, 15])
-            XCTAssertEqual(batch.instances.map { $0.tile.x }, [0.5, 0])
+            let centers = batch.instances.map { $0.placement.x + ($0.axes.x + $0.axes.z) * 0.5 }
+            XCTAssertEqual(centers, [25, 15, 25, 15])
+            XCTAssertEqual(batch.instances.map { $0.tile.x }, [0.5, 0, 0.5, 0])
+            XCTAssertEqual(batch.instances.map { $0.axes.z }, [0, 0, 8, 8])
             XCTAssertEqual(batch.runs.map(\.immutable), [true])
             XCTAssertNil(batch.immutableSource)
         }

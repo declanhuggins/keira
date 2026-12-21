@@ -3,6 +3,48 @@
 import CoreGraphics
 import simd
 
+/// A 2D layer can opt into perspective independently of the scene camera.
+/// Its in-plane axes already include the layer and viewport transforms.
+struct ParticlePerspective {
+    let focalLength: Double
+    let z: Double
+    let zScale: Double
+
+    func child(offset: Double, scale: Double) -> Self {
+        Self(focalLength: focalLength, z: z + offset * zScale, zScale: zScale * scale)
+    }
+
+    func billboard(at point: Vector, velocity: Vector?, transform: CGAffineTransform, output: CGRect)
+        -> (placement: CGAffineTransform, velocity: CGPoint, opacity: Double)? {
+        let depth = z + zScale * point.z
+        let distance = 1 - depth / focalLength
+        guard abs(depth) < 16_777_216, distance > 0.01, distance.isFinite else { return nil }
+        let gain = 1 / distance
+        let xy = CGPoint(x: point.x, y: point.y).applying(transform)
+        let x = (xy.x - output.midX) * gain
+        let y = (xy.y - output.midY) * gain
+        guard abs(x) < 16_777_216, abs(y) < 16_777_216 else { return nil }
+        let matrix = CGAffineTransform(a: transform.a * gain, b: transform.b * gain,
+                                       c: transform.c * gain, d: transform.d * gain,
+                                       tx: output.midX + x, ty: output.midY + y)
+        var tangent = CGPoint.zero
+        if let velocity {
+            tangent = CGPoint(x: velocity.x, y: velocity.y)
+            if velocity.z != 0 {
+                // Projected Z travel also moves a trail outward from center.
+                let slope = velocity.z * zScale / focalLength
+                let local = CGSize(width: x * slope, height: y * slope).applying(transform.inverted())
+                tangent.x += local.width
+                tangent.y += local.height
+                guard tangent.x.isFinite, tangent.y.isFinite else { return nil }
+            }
+        }
+        // Fade smoothly between the scene plane and the eye.
+        let t = min(1, distance)
+        return (matrix, tangent, t * t * (3 - 2 * t))
+    }
+}
+
 /// Project the simulated center with the model camera. The quad faces the
 /// camera, so its pixel size depends on view distance, not its world normal.
 struct WorldParticleProjection {

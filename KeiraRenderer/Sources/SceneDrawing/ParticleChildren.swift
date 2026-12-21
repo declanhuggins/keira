@@ -73,7 +73,8 @@ struct ParticleChild {
     func draw(events: ParticleEvents, time: Double, transform: CGAffineTransform,
               canvas: inout CIImage, pointer: CGPoint?, spectrum: [Float], wind: CGSize, camera: CGAffineTransform?,
               instance: UInt64, appearance: ParticleAppearance, budget: ParticleFrameBudget,
-              batch: SpriteBatch?, sink: ParticleSink?, world: WorldParticleProjection?) throws -> Bool {
+              batch: SpriteBatch?, sink: ParticleSink?, world: WorldParticleProjection?,
+              perspective: ParticlePerspective?) throws -> Bool {
         guard instances > 0, probability > 0 else { return false }
         let material = system.material
         // Each child particle has its own lifetime. Sampling a single
@@ -94,7 +95,9 @@ struct ParticleChild {
             return try system.draw(image, time: age, transform: matrix, blend: material.blend,
                                    canvas: &canvas, pointer: pointer, spectrum: spectrum, wind: wind, camera: camera,
                                    budget: budget, batch: batch, sink: sink, instance: key, inherited: appearance,
-                                   world: world?.child(offset: point.z + depth, scale: depthScale), sheet: sheet)
+                                   world: world?.child(offset: point.z + depth, scale: depthScale),
+                                   perspective: perspective?.child(offset: point.z + depth, scale: depthScale),
+                                   sheet: sheet)
         }
         if mode == .independent {
             return try render(at: .zero, age: time, key: instance, into: &canvas)

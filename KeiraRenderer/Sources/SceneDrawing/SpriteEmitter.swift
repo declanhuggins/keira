@@ -28,9 +28,15 @@ private struct ParticleEmission {
     let speed: Double
     let count: Double
     let schedule: ParticleSchedule?
+    let playback: Track?
 
     init(_ overrides: Object, bindings: Bindings) throws {
         speed = try bindings.scalar(overrides, "speed", 1)
+        if let source = (overrides["rate"] as? Object)?["script"] as? String, !source.isEmpty {
+            playback = try bindings.track(overrides, "rate", .white)
+        } else {
+            playback = nil
+        }
         if let setting = overrides["count"] as? Object, let animation = setting["animation"] as? Object {
             try setting.rejectActive(["script"])
             schedule = try ParticleSchedule(bindings.track(overrides, "count", .white), timeline: animation)
@@ -98,7 +104,9 @@ struct SpriteSystem {
             throw SceneDrawingError.invalid("particle material")
         }
         material = try resources.material(reference, bindings: bindings)
-        if ["sprite", "spriterenderer", "renderersprite"].contains(style), !drawsHead,
+        // A velocity-aligned sprite still samples its atlas by particle age.
+        // Trail stretching changes quad geometry, not the animation clock.
+        if ["sprite", "spriterenderer", "renderersprite", "spritetrail"].contains(style), !drawsHead,
            (layer["effects"] as? [Object])?.isEmpty != false,
            material.programs.isEmpty, material.distortion == 0, material.mote == nil {
             sequence = try SpriteSequence(material.texture.frames, spec: spec, bindings: bindings,
@@ -154,7 +162,8 @@ struct SpriteSystem {
               spectrum: [Float] = [], wind: CGSize = .zero, camera: CGAffineTransform? = nil,
               budget: ParticleFrameBudget = ParticleFrameBudget(),
               batch: SpriteBatch? = nil, sink: ParticleSink? = nil, instance: UInt64 = 0, inherited: ParticleAppearance? = nil,
-              world: WorldParticleProjection? = nil, moteDepth: SIMD2<Double> = SIMD2(0, 1),
+              world: WorldParticleProjection? = nil, perspective: ParticlePerspective? = nil,
+              moteDepth: SIMD2<Double> = SIMD2(0, 1),
               moteSink: MoteSink? = nil, sheet: SpriteSequence.Draw? = nil) throws -> Bool {
         guard time.isFinite, (0...1e12).contains(time) else { throw SceneDrawingError.invalid("particle time") }
         let appearance = inherited ?? ParticleAppearance(size: sizeTrack.at(time).x, opacity: opacityTrack.at(time).x,
@@ -172,7 +181,8 @@ struct SpriteSystem {
                 if try emitter.draw(source, time: time, transform: transform, spriteScale: material.spriteScale,
                                     blend: blend, canvas: &canvas, trail: nil, rope: nil, pointer: local,
                                     instance: instance, appearance: appearance, events: &none, spectrum: spectrum,
-                                    wind: localWind, camera: camera, budget: budget, batch: batch, sink: sink, world: world) {
+                                    wind: localWind, camera: camera, budget: budget, batch: batch, sink: sink,
+                                    world: world, perspective: perspective) {
                     drew = true
                 }
             }
@@ -180,7 +190,8 @@ struct SpriteSystem {
                                 blend: blend, canvas: &canvas, trail: trail, rope: rope, pointer: local,
                                 instance: instance, appearance: appearance, events: &events, spectrum: spectrum,
                                 wind: localWind, camera: camera, budget: budget, batch: batch, sink: sink, world: world,
-                                mote: material.mote, moteDepth: moteDepth, moteSink: moteSink, sheet: sheet) {
+                                perspective: perspective, mote: material.mote, moteDepth: moteDepth,
+                                moteSink: moteSink, sheet: sheet) {
                 drew = true
             }
         }
@@ -193,7 +204,7 @@ struct SpriteSystem {
             if try child.draw(events: events, time: time, transform: transform, canvas: &canvas,
                               pointer: pointer, spectrum: spectrum, wind: wind, camera: camera,
                               instance: instance, appearance: childAppearance, budget: budget,
-                              batch: batch, sink: sink, world: world) {
+                              batch: batch, sink: sink, world: world, perspective: perspective) {
                 drew = true
             }
         }
@@ -278,10 +289,12 @@ private struct SpriteEmitter {
     let capacity: Int
     private let identity = ParticleBursts.Identity()
     private let sphere: Bool
+    private let usesPerspective: Bool
     private let birthPeriod: Int?
     private let poolCycle: Double?
     private let schedule: ParticleSchedule?
     private let renewSlots: Bool
+    private let birthWindow: Int
     private let maximumLifetime: Double
     private let sign: Vector
     private let cone: Double
@@ -290,6 +303,8 @@ private struct SpriteEmitter {
     private let distance: Range
     private let radialSpeed: Range
     private let clockScale: Double
+    private let playback: Track?
+    private let warmup: Double
     private let rate: Double
     private let delay: Double
     private let duration: Double
@@ -335,7 +350,9 @@ private struct SpriteEmitter {
         case "sphererandom", "sphere": sphere = true
         default: throw SceneDrawingError.unsupported("particle emitter \(name)")
         }
-        worldGravity = (Int(exactly: try bindings.scalar(spec, "flags")) ?? 0) & 1 != 0
+        let flags = Int(exactly: try bindings.scalar(spec, "flags")) ?? 0
+        worldGravity = flags & 1 != 0
+        usesPerspective = flags & 4 != 0
         offset = try bindings.vector(emission, emission["offset"] == nil ? "origin" : "offset")
         directions = try bindings.vector(emission, "directions", .white)
         // Legacy projects may use arbitrary signed magnitudes. Only
@@ -359,7 +376,10 @@ private struct SpriteEmitter {
         distance = !sphere && emission.present("distancemin") == nil
             ? Range(low: -span.high, high: span.high, exponent: span.exponent) : span
         radialSpeed = try Range(emission, bindings: bindings, prefix: "speed")
-        seed = UInt64(abs(try bindings.scalar(layer, "id", 1))) &+ 1 &+ UInt64(index) &* 0x2545F4914F6CDD1D
+        // Keep nearby layer IDs in separate random streams. Simply adding
+        // the ID to the birth index repeats the preceding layer one tick early.
+        let stream = UInt64(abs(try bindings.scalar(layer, "id", 1))) &+ 1 &+ UInt64(index) &* 0x2545F4914F6CDD1D
+        seed = (stream << 32) ^ stream
         speedMultiplier = controls.speed
         let count = controls.count
         schedule = controls.schedule
@@ -371,10 +391,15 @@ private struct SpriteEmitter {
         let descriptor = link as? Object
         let key = link as? String ?? descriptor?["name"] as? String
         let builtIn = key == "rate" && descriptor?["condition"] == nil && setting?["condition"] == nil
-        clockScale = try builtIn ? 100 : max(0, bindings.scalar(overrides, "rate", 1))
+        playback = controls.playback
+        if controls.playback != nil {
+            clockScale = 1
+        } else {
+            clockScale = try builtIn ? 100 : max(0, bindings.scalar(overrides, "rate", 1))
+        }
         rate = try bindings.scalar(emission, "rate", 10) * count
-        let warmup = try max(0, bindings.scalar(spec, "starttime"))
-        delay = try bindings.scalar(emission, "delay") - warmup * clockScale
+        warmup = try max(0, bindings.scalar(spec, "starttime"))
+        delay = try bindings.scalar(emission, "delay") - (controls.playback == nil ? warmup * clockScale : 0)
         duration = try bindings.scalar(emission, "duration")
         // Count scales continuous births only. An explicit burst is independent.
         let requestedBurst = try bindings.scalar(emission, "instantaneous")
@@ -473,6 +498,12 @@ private struct SpriteEmitter {
         birthPeriod = fixed && poolCycle == nil ? attempts : nil
         renewSlots = schedule == nil && !fixed && burst == 0 &&
             min(lifetime.low.x, lifetime.high.x) * lifetimeMultiplier * rate >= Double(limit)
+        // A random lifetime can outlast a complete pool of birth attempts.
+        // Allow one extra pool of candidates when shorter-lived neighbours
+        // can free slots. The frame budget still charges every candidate.
+        let variable = schedule == nil && !fixed && !renewSlots && burst == 0
+        birthWindow = variable && attempts - capacity <= capacity && attempts <= 65_536
+            ? attempts : capacity
     }
 
     private func placement(center: CGAffineTransform, tangent: CGPoint, mid: SIMD2<Double>,
@@ -557,10 +588,17 @@ private struct SpriteEmitter {
               instance: UInt64, appearance: ParticleAppearance, events: inout ParticleEvents,
               spectrum: [Float], wind: Vector, camera: CGAffineTransform?,
               budget: ParticleFrameBudget, batch: SpriteBatch?, sink: ParticleSink?, world: WorldParticleProjection?,
+              perspective: ParticlePerspective?,
               mote: MoteProgram? = nil, moteDepth: SIMD2<Double> = SIMD2(0, 1),
               moteSink: MoteSink? = nil, sheet: SpriteSequence.Draw? = nil) throws -> Bool {
         guard clockScale > 0 else { return false }
-        let elapsed = time * clockScale - delay
+        let elapsed: Double
+        if let playback {
+            guard let clock = playback.particleClock, clock.initialRate > 0 || clock.position > 0 else { return false }
+            elapsed = clock.position + warmup * clock.initialRate - delay
+        } else {
+            elapsed = time * clockScale - delay
+        }
         guard elapsed.isFinite, elapsed <= 1e12 else { throw SceneDrawingError.invalid("particle clock") }
         if let cursor = rope?.cursor,
            try !cursor.record(pointer, at: elapsed, lifetime: maximumLifetime, bounds: canvas.extent) {
@@ -584,7 +622,8 @@ private struct SpriteEmitter {
         guard let attempts = Int(exactly: floor(due)), attempts <= 9_007_199_254_740_991 else {
             throw SceneDrawingError.budget("particle clock precision")
         }
-        let births = ParticleBirths(attempts: attempts, burst: burst, capacity: capacity, period: birthPeriod)
+        let window = events.enabled ? capacity : birthWindow
+        let births = ParticleBirths(attempts: attempts, burst: burst, capacity: window, period: birthPeriod)
         let output = canvas.extent
         let extent = source.extent
         let ropeSink = rope == nil ? nil : batch?.append ?? sink
@@ -649,7 +688,8 @@ private struct SpriteEmitter {
         // A ballistic child may emit thousands of particles on a single
         // event. Reuse only their launch conditions. Always recompute age,
         // wind, transforms, appearance, visibility and budget charges.
-        let cache = burstTravel != nil && rate == 0 && !events.enabled && world == nil && mote == nil &&
+        let lens = usesPerspective && world == nil && rope == nil ? perspective : nil
+        let cache = burstTravel != nil && rate == 0 && !events.enabled && world == nil && lens == nil && mote == nil &&
             sheet == nil && sequence == nil && gusts.isEmpty && first == 0 && ParticleBursts.sizes.contains(ranks.count)
             ? batch?.bursts : nil
         func renderBurst(_ items: [ParticleBursts.Launch]) throws -> Bool {
@@ -664,6 +704,7 @@ private struct SpriteEmitter {
         let record = cache != nil && elapsed < min(lifetime.low.x, lifetime.high.x) * lifetimeMultiplier
         var launches = [ParticleBursts.Launch]()
         if record { launches.reserveCapacity(ranks.count) }
+        var remaining = capacity
         for rank in ranks {
             // Stable in-pool ordering avoids a blend-order change on every
             // rejected emission attempt while a saturated emitter is full.
@@ -692,6 +733,11 @@ private struct SpriteEmitter {
             var motion = ParticleRandom(state: key ^ 0xD1B54A32D192ED03)
             let alive = elapsedAge < lifetime && births.active.contains(rank)
             guard elapsedAge >= 0, lifetime > 0, alive || events.needsHistory else { continue }
+            // In an overlapping window give the older live occupants priority.
+            if window > capacity {
+                guard remaining > 0 else { break }
+                remaining -= 1
+            }
             let age = min(elapsedAge, lifetime)
             let progress = age / lifetime
             var position: Vector
@@ -705,11 +751,13 @@ private struct SpriteEmitter {
                 let draw = random.next()
                 let angle = cone == 0 ? 2 * .pi * draw : .pi * (2 * draw - 1) * (1 - cone)
                 var direction = Vector(cos(angle), sin(angle), 0, 0)
-                if (world != nil || mote != nil) && directions.z != 0 {
+                if (world != nil || lens != nil || mote != nil) && directions.z != 0 {
                     // A full sphere has uniform polar height. A two-axis
                     // emitter stays on its authored disk.
                     if directions.x != 0 && directions.y != 0 {
-                        let height = 2 * random.next() - 1
+                        // Adding depth to a 2D layer must not reshuffle its
+                        // sampled size, color and velocity initializers.
+                        let height = 2 * (lens == nil ? random.next() : motion.next()) - 1
                         let ring = sqrt(max(0, 1 - height * height))
                         direction = Vector(direction.x * ring, direction.y * ring, height, 0)
                         let inner = distance.low.x, outer = distance.high.x
@@ -731,7 +779,7 @@ private struct SpriteEmitter {
                 position *= directions
                 if sign.x != 0 { position.x = abs(position.x) * sign.x }
                 if sign.y != 0 { position.y = abs(position.y) * sign.y }
-                if world != nil, sign.z != 0 { position.z = abs(position.z) * sign.z }
+                if world != nil || lens != nil, sign.z != 0 { position.z = abs(position.z) * sign.z }
                 heading = position
             }
             let sequenceSpeed = sequence?.apply(birth: birth, pointer: pointer,
@@ -743,7 +791,7 @@ private struct SpriteEmitter {
             spawn = position + offset
             if gravity != nil {
                 let planar = hypot(heading.x, heading.y)
-                let unit = heading / max(0.0001, world == nil ? planar : hypot(planar, heading.z))
+                let unit = heading / max(0.0001, world == nil && lens == nil ? planar : hypot(planar, heading.z))
                 speed = velocity.sample(&random) + unit * radialSpeed.scalar(&random) + sequenceSpeed
                 for gust in gusts { speed += gust.sample(birth: start, random: &motion) }
                 speed *= speedMultiplier
@@ -856,6 +904,12 @@ private struct SpriteEmitter {
                                                     transform: transform) else { continue }
                 center = visible.placement
                 tangent = visible.velocity
+            } else if let lens {
+                guard let visible = lens.billboard(at: position, velocity: trail == nil ? nil : current,
+                                                   transform: transform, output: output) else { continue }
+                center = visible.placement
+                tangent = visible.velocity
+                alpha *= visible.opacity
             } else {
                 center = CGAffineTransform(a: transform.a, b: transform.b, c: transform.c, d: transform.d,
                     tx: transform.tx + (transform.a * position.x + transform.c * position.y),

@@ -2,6 +2,19 @@
 
 import Foundation
 
+/// Integrate a changing playback rate instead of rescaling the entire
+/// history on each audio sample. Pre-roll uses the first rate only.
+struct ParticlePlaybackClock {
+    let position: Double
+    let initialRate: Double
+
+    init(previous: Self?, time: Double, delta: Double, rate: Double) {
+        let speed = max(0, rate)
+        initialRate = previous?.initialRate ?? speed
+        position = previous.map { $0.position + delta * speed } ?? time * speed
+    }
+}
+
 /// For a fixed lifetime, a full pool admits a new birth only after an older
 /// one expires. The pattern repeats every ceil(rate * lifetime) attempts. A
 /// burst occupies the earliest slots in the first period. Index accepted births

@@ -14,20 +14,38 @@ The same fallback applies to cached files under `materials/` when scripts
 are disabled. Each material contributes once to the count, even if several
 layers use it. There is a separate scene-wide allowance of 64 disabled
 material bindings. The material loader never executes scripts. Other asset
-documents still reject them. A document allows at most 64 scripts, 16 KiB
+documents still reject them. An executable document allows at most 64 scripts, 16 KiB
 per script and 128 KiB of script text altogether.
 
 With saved values enabled, an export containing more than
 128 objects can be split by literal visibility choices. Keira validates
 each dormant option separately under the same script and layer limits.
 The selected graph, including any ancestors of sound layers, must fit the
-original 128-object and 64-script budgets together. Dynamic visibility stays
+128-object and 64-live-script budgets together. Dynamic visibility stays
 in the graph. The whole export is limited to 512 records, 64 dormant groups,
 8 MiB, 100,000 JSON nodes and 48 levels of nesting. Changing an option
 reselects from the original immutable bytes. A rejected edit leaves playback
 on the previous graph. The reported disabled count covers the selected graph
 and cached material bindings. With script permission, supported bindings
 on the selected layers still run, including clock, date and language changes.
+
+Dense overlays have a separate saved-value path. Consecutive references
+to the same simple, explicitly sized image with shadows disabled count as
+one model run. There can be at most 128 runs and other objects combined,
+with at most 256 selected records. Each instance retains its own transform
+and draw order. All layer IDs, ancestors, textures, effects and aggregate
+memory limits are still checked. Meshes, puppets, custom programs and
+framebuffer reads do not qualify for the run allowance.
+
+If such an overlay exceeds a live script limit, the provider can load a
+snapshot only when every binding has a saved value. The snapshot holds
+at most 256 inert bindings, 64 KiB per source and 128 KiB total.
+No part of this group runs. With permission, a bounded declaration scan
+can recover an initial opacity or empty label from the first parameterless
+helper called by an oversized visibility controller's `init`. This applies
+only to direct shared-value readers. A calendar, timer or interactive
+panel controlled by that script will not update. With permission off,
+Keira uses the serialized fields without inspecting the source.
 
 The provider can retain a serialized value for an unsupported cursor or
 media callback, layer lookup, texture animation lookup or string replacement
@@ -36,8 +54,9 @@ A tint that starts by reading an unavailable vector component or directly
 forwards a missing media color can retain its saved value. A text queue
 that depends entirely on missing media labels can also retain saved text.
 A live writer or a script-defined alternate value keeps the binding active.
-Particle instance rate uses the saved rate to keep births reproducible on
-a seek. These substitutions preserve user overrides and count toward the
+Supported spectrum-driven particle rates integrate elapsed time with the
+authored starting rate for warmup. A separately animated count, an animated
+rate or an unsupported rate script retains the saved value. These substitutions preserve user overrides and count toward the
 reported skipped bindings.
 
 Some audio analyzers use mutable history arrays. A numeric or nested array
@@ -196,7 +215,7 @@ fail the frame before publishing any of that frame’s script values.
 
 ## Resource limits
 
-Each scene can contain 64 script bindings and 128 KiB of source. A script can
+Each scene can run 64 script bindings and 128 KiB of source. A script can
 contain 16 KiB, 2,048 tokens and 32 editor controls. Text values are limited
 to 4,096 UTF-8 bytes. A scene can store 128 shared properties. Each timeline
 can contain up to 4,096 keys across its channels. Parsing limits conditional

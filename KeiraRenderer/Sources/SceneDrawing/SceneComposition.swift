@@ -158,6 +158,7 @@ private struct Graph {
     let ambient: Track
     let skylight: Track
     let fov: Double
+    private let particleFocalLength: Double
     let worldCamera: SceneWorldCamera?
     let layers: [Layer]
     let surfaces: [(index: Int, material: Material)]
@@ -195,7 +196,7 @@ private struct Graph {
         if try bindings.scalar(general, "clearenabled", 1) == 0 {
             throw SceneDrawingError.unsupported("frame feedback")
         }
-        let objects = try scene.objects("objects", limit: 128)
+        let objects = try scene.objects("objects", limit: SceneOptions.recordLimit)
         soundtrack = try SceneSoundtrack(archive: resources.archive, objects: objects, bindings: bindings)
         var ids: [Int: Int] = [:]
         for (index, object) in objects.enumerated() {
@@ -254,6 +255,12 @@ private struct Graph {
                 guard textBytes <= 64 * 1024 * 1024 else { throw SceneDrawingError.budget("text memory") }
             }
             layers.append(layer)
+        }
+        try SceneOptions.checkRuns(objects) { index in
+            let layer = layers[index]
+            guard let material = layer.material else { return false }
+            return layer.mesh == nil && layer.puppet == nil && !layer.castsShadow && layer.effects.isEmpty &&
+                layer.additionalMaterials.isEmpty && !material.readsCanvas && material.programs.isEmpty
         }
         var runs = 0
         var inRun = false
@@ -428,6 +435,8 @@ private struct Graph {
             throw SceneDrawingError.invalid("projection dimensions")
         }
         projection = CGSize(width: width, height: height)
+        let particleFov = general.present("perspectiveoverridefov") == nil ? 95 : fov
+        particleFocalLength = height / (2 * tan(particleFov * .pi / 360))
         clear = try bindings.track(general, "clearcolor", .zero, count: 3)
         let parallaxEnabled = try bindings.scalar(general, "cameraparallax") != 0
         let amount = try bindings.scalar(general, "cameraparallaxamount", 0.1).clamped(to: 0...2)
@@ -695,6 +704,7 @@ private struct Graph {
             drawn = true
             models.removeAll(keepingCapacity: true)
         }
+        var detailedLayer: Int?
         func shade(_ index: Int, _ layer: Layer, _ material: Material, _ matrix: CGAffineTransform, _ tint: Vector) throws -> CIImage {
             var input: CIImage
             if let caption = material.caption {
@@ -719,6 +729,7 @@ private struct Graph {
             let passCount = layer.effects.reduce(material.programs.count) { $0 + $1.fragmentCount }
             var target: CGRect?
             var pointScroll = false
+            var fittedBounds: CGRect?
             if passCount > 0 {
                 // Filter enlarged source art at its rendered size. This keeps
                 // the transient textures proportional to the display area.
@@ -762,6 +773,19 @@ private struct Graph {
                            tint.x == 1, tint.y == 1, tint.z == 1,
                            scale >= 0.25, sampling.reserveSource(input.extent) {
                             target = bounds
+                        } else if batch != nil, original != nil, sharedLayers[index] == nil, layer.mesh == nil,
+                                  !material.texture.nearestSampling, passCount >= 3, ceiling >= 1,
+                                  layer.effects.first?.samplesSource(at: 1) == false,
+                                  layer.effects.last?.samplesSource(at: 0.5) == true,
+                                  layer.effects.dropLast().contains(where: { $0.samplesSource(at: 0.5) }),
+                                  let fine = sampling.reserveWarpDetail(input.extent, scale: scale, stages: passCount) {
+                            // A color pass before the first warp prevents the direct source path.
+                            // Draw those passes on the finer grid without an initial mip reduction.
+                            let fit = CGAffineTransform(scaleX: fine.width / input.extent.width,
+                                                       y: fine.height / input.extent.height)
+                            input = input.transformed(by: fit).cropped(to: fine)
+                            fittedBounds = bounds
+                            detailedLayer = index
                         } else {
                             let available = sampling.available
                             input = sampling.place(input, by: resize, croppedTo: bounds)
@@ -769,7 +793,7 @@ private struct Graph {
                         }
                     }
                 }
-                try reserve(target ?? input.extent, passes: passCount)
+                try reserve(fittedBounds ?? target ?? input.extent, passes: passCount)
             }
             if !material.programs.isEmpty { try stream?.synchronize() }
             let shaded = try material.programs.reduce(input) { try $1.apply(to: $0, time: time, canvas: canvas) }
@@ -790,8 +814,16 @@ private struct Graph {
                         renderer.reuse(source, upload)
                     }
                 }
+                var hit: CGPoint? = pointerInput == nil && stage.element.usesCursorRipple ? nil : pointer
+                if stage.element.usesCursorRipple, view == nil, !material.readsCanvas {
+                    hit = WorkshopRipple.project(pointerInput, output: size, matrix: matrix,
+                                                 size: layer.isText ? source.extent.size : layer.size,
+                                                 pivot: anchor(layer, at: index))
+                }
                 return try stage.element.apply(to: source, time: time, canvas: canvas, spectrum: spectrum,
-                                        pointer: pointer, parallaxPointer: CGPoint(x: 0.5 - offset.x, y: 0.5 - offset.y),
+                                        implicitBarBackdrop: stage.offset == 0 && layer.implicitBarBackdrop,
+                                        pointer: hit ?? .zero, pointerActive: hit != nil,
+                                        parallaxPointer: CGPoint(x: 0.5 - offset.x, y: 0.5 - offset.y),
                                         previousLayers: inputs, target: stage.offset == 0 ? target : nil,
                                         pointScroll: pointScroll, artwork: stage.offset == 0 ? original : nil,
                                         filtered: filtered, sourceTint: tint,
@@ -960,6 +992,8 @@ private struct Graph {
                                       budget: particleBudget, batch: batch,
                                       world: view.map { WorldParticleProjection(clip: $0.clip, size: size,
                                           z: state.z, zScale: state.zScale) },
+                                      perspective: view == nil ? ParticlePerspective(focalLength: particleFocalLength * scale,
+                                          z: state.z, zScale: state.zScale) : nil,
                                       moteDepth: SIMD2(state.z / units, state.zScale / units),
                                       moteSink: batch?.appendMote, sheet: batch.flatMap { page in
                                           particles.sequence.map { .init(sequence: $0, batch: page, tint: tint, opacity: alpha) }
@@ -1060,7 +1094,8 @@ private struct Graph {
             if let batch, let texture = filteredTexture, source.extent.origin == .zero,
                footprint <= 2, !point,
                batch.append(texture, transform: transform, alpha: alpha, blend: layer.blend,
-                            mode: layer.colorBlend?.mode, footprint: footprint, sampling: sampling, clip: clip) {
+                            mode: layer.colorBlend?.mode, footprint: detailedLayer == index ? 1 : footprint,
+                            sampling: sampling, clip: clip) {
                 if layer.colorBlend != nil { try reserve(output) }
                 drawn = true
                 continue
@@ -1147,6 +1182,7 @@ private struct Layer {
     let brightness: Track
     let material: Material?
     let usesLayerResolution: Bool
+    private(set) var implicitBarBackdrop = false
     private(set) var additionalMaterials: [Material] = []
     let blend: Blend
     let colorBlend: (mode: Int, renderer: SurfaceRenderer)?
@@ -1308,9 +1344,10 @@ private struct Layer {
             let source = try resources.material(image, bindings: bindings)
             if source.readsCanvas, source.programs.isEmpty,
                try bindings.scalar(object, "copybackground", 1) == 0 || effects.first?.generatesAudioBars == true {
-                // A composition without a background starts transparent. Bar
-                // generators also replace their input. Their subsequent scroll
-                // and lens passes belong to the transformed quad, never the desktop.
+                // Keep the local quad transparent when a generator is disabled.
+                // A generator intersecting the opaque scene alpha can use that
+                // coverage directly without pulling in the full desktop.
+                implicitBarBackdrop = try bindings.scalar(object, "copybackground", 1) != 0
                 let extent = try bindings.vector(object, "size", Vector(512, 512, 0, 0), count: 2)
                 guard (1...16_384).contains(extent.x), (1...16_384).contains(extent.y),
                       extent.x * extent.y <= 16_777_216 else { throw SceneDrawingError.budget("composition size") }

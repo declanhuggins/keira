@@ -108,7 +108,8 @@ struct WorkshopFilter {
         }
         self.flags = flags
         tintRamp = kind == .tintwave ? Self.hueRamp() : nil
-        ripple = kind == .cursorripple ? WorkshopRipple() : nil
+        ripple = kind == .cursorripple
+            ? try WorkshopRipple(renderer: resources.surfaceRenderer(), reflect: flags["REFLECTION"] != 0) : nil
         noise = ([.crtscanline, .crtscreen, .proceduralnoise, .distortionglitch].contains(kind)
                  || (map == nil && [.nitro, .contrastbasedsharpness, .cloudmotion, .dotmatrixmobilefix].contains(kind)))
             ? Self.noiseImage() : nil
@@ -135,7 +136,7 @@ struct WorkshopFilter {
         self.tracks = tracks
     }
 
-    func apply(to input: CIImage, time: Double, pointer: CGPoint, spectrum: [Float],
+    func apply(to input: CIImage, time: Double, pointer: CGPoint, pointerActive: Bool = true, spectrum: [Float],
                canvas: CIImage, previousLayers: [Int: CIImage] = [:], renderer: SurfaceRenderer? = nil) throws -> CIImage {
         let box = input.extent
         guard (1...16_384).contains(box.width), (1...16_384).contains(box.height),
@@ -147,7 +148,7 @@ struct WorkshopFilter {
                                   time: time.truncatingRemainder(dividingBy: 432_000),
                                   pointer: CGPoint(x: Double(pointer.x).clamped(to: 0...1), y: Double(pointer.y).clamped(to: 0...1)))
         if let ripple {
-            return ripple.apply(input, frame: frame, collision: mask?.frame(at: time))
+            return try ripple.apply(input, frame: frame, active: pointerActive, collision: mask)
         }
         if kind == .nitro, let renderer, renderer.texture(for: input) != nil, let noise, map == nil,
            referenceID == nil, box.origin == .zero, box == box.integral {

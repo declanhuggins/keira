@@ -12,6 +12,31 @@ struct SceneOptions {
         let token: String
     }
 
+    static let objectLimit = 128
+    // A consecutive run of identical simple image models only needs one
+    // material. Keep each instance's transform, identifier and paint order.
+    // Count every other record separately, including interleaved labels.
+    // Only explicit non-casters qualify, to bound shadow pass expansion.
+    static let recordLimit = objectLimit + 128
+    static func checkRuns(_ objects: [Object], eligible: (Int) -> Bool) throws {
+        guard objects.count > objectLimit else { return }
+        let fields: Set<String> = ["id", "name", "image", "parent", "origin", "angles", "scale",
+                                   "size", "visible", "alpha", "color", "castshadow"]
+        var previous: String?
+        var count = 0
+        for (index, object) in objects.enumerated() {
+            var model: String?
+            if let path = object["image"] as? String, !path.isEmpty,
+               object["castshadow"] as? Bool == false, object["size"] is String,
+               object.keys.allSatisfy(fields.contains), eligible(index) {
+                model = path
+            }
+            if model == nil || model != previous { count += 1 }
+            previous = model
+        }
+        guard count <= objectLimit else { throw SceneDrawingError.budget("objects") }
+    }
+
     let selected: [Object]
     let dormant: [[Object]]
 
@@ -68,9 +93,10 @@ struct SceneOptions {
                 }
             } else {
                 active.append(object)
-                guard active.count <= 128 else { throw SceneDrawingError.budget("objects") }
+                guard active.count <= Self.recordLimit else { throw SceneDrawingError.budget("objects") }
             }
         }
+        try Self.checkRuns(active) { _ in true }
         selected = active
         dormant = Array(groups.values)
     }

@@ -32,6 +32,9 @@ func document(_ data: Data, limit: Int, sceneScriptEnabled: Bool = false,
     var scriptBytes = 0
     var scriptCount = 0
     var sources = Set<String>()
+    var dense = false
+    var snapshot = false
+    var hasSavedValues = true
     func validate(_ value: Any, depth: Int) throws -> Any? {
         remaining -= 1
         guard remaining >= 0, depth < 48 else { throw SceneDrawingError.budget("JSON complexity") }
@@ -42,10 +45,13 @@ func document(_ data: Data, limit: Int, sceneScriptEnabled: Bool = false,
                 guard let source = source as? String else { throw SceneDrawingError.invalid("SceneScript") }
                 scriptCount += 1
                 scriptBytes += source.utf8.count
-                guard source.utf8.count <= 16_384, scriptCount <= 64, scriptBytes <= 131_072 else {
+                hasSavedValues = hasSavedValues && dictionary.present("value") != nil
+                if source.utf8.count > 16_384 || scriptCount > 64 { snapshot = true }
+                guard (!snapshot || dense), source.utf8.count <= 65_536,
+                      scriptCount <= 256, scriptBytes <= 131_072 else {
                     throw SceneDrawingError.budget("SceneScript document")
                 }
-                if sceneScriptEnabled, onDisabledScript != nil { sources.insert(source) }
+                if sceneScriptEnabled, !snapshot, onDisabledScript != nil { sources.insert(source) }
                 guard sceneScriptEnabled || onDisabledScript != nil else {
                     throw SceneDrawingError.unsupported("SceneScript")
                 }
@@ -57,7 +63,7 @@ func document(_ data: Data, limit: Int, sceneScriptEnabled: Bool = false,
                 let validated = try validate(child, depth: depth + 1)
                 if !(child is NSNull) || key == "value" { result[key] = validated }
             }
-            if active && !sceneScriptEnabled { return result.present("value") }
+            if active && !sceneScriptEnabled && !dense { return result.present("value") }
             return result
         }
         if let array = value as? [Any] {
@@ -68,7 +74,7 @@ func document(_ data: Data, limit: Int, sceneScriptEnabled: Bool = false,
     }
     var selected = root
     if let options, onDisabledScript != nil,
-       let objects = root["objects"] as? [Object], objects.count > 128 {
+       let objects = root["objects"] as? [Object], objects.count > SceneOptions.objectLimit {
         let variants = try SceneOptions(objects, bindings: options)
         // Validate each inactive option independently, without retaining its
         // data or running any code. Every node spends the original document
@@ -78,13 +84,40 @@ func document(_ data: Data, limit: Int, sceneScriptEnabled: Bool = false,
             for object in group { _ = try validate(object, depth: 2) }
             scriptCount = 0
             scriptBytes = 0
+            hasSavedValues = true
             sources.removeAll()
         }
+        dense = variants.selected.count > SceneOptions.objectLimit
         selected["objects"] = variants.selected
         onSelection?()
     }
     guard var result = try validate(selected, depth: 0) as? Object else { throw SceneDrawingError.invalid("document") }
-    if !sceneScriptEnabled, let onDisabledScript {
+    if !dense, let objects = result["objects"] as? [Object], objects.count > SceneOptions.objectLimit {
+        throw SceneDrawingError.budget("objects")
+    }
+    if dense, (snapshot || !sceneScriptEnabled), scriptCount > 0 {
+        // The overlay may have a single, oversized controller and hundreds
+        // of dependents. Never run a partial set against stale shared state.
+        // Strip all source before compilation, preserving property bindings.
+        guard hasSavedValues else { throw SceneDrawingError.budget("SceneScript document") }
+        if sceneScriptEnabled, var layers = result["objects"] as? [Object] {
+            OverlayDefaults.apply(to: &layers)
+            result["objects"] = layers
+        }
+        func saved(_ value: Any) -> Any {
+            if var object = value as? Object {
+                if let script = object["script"] as? String, !script.isEmpty {
+                    object.removeValue(forKey: "script")
+                    object.removeValue(forKey: "scriptproperties")
+                }
+                return object.mapValues(saved)
+            }
+            if let items = value as? [Any] { return items.map(saved) }
+            return value
+        }
+        result = result.mapValues(saved)
+    }
+    if (!sceneScriptEnabled || snapshot), let onDisabledScript {
         for _ in 0..<scriptCount { onDisabledScript() }
     } else if let onDisabledScript, scriptCount > 0, var objects = result["objects"] as? [Object] {
         // Only after full validation, and only for selected layers. Keep user
@@ -106,12 +139,21 @@ func document(_ data: Data, limit: Int, sceneScriptEnabled: Bool = false,
                 }
                 objects[index]["effects"] = effects
             }
-            // The particle scheduler needs a fixed playback scale to recover
-            // birth times at arbitrary timestamps, including after a seek.
+            // Audio-driven playback can integrate the rate over each frame.
+            // A separately animated count still needs a fixed inverse clock
+            // to recover the birth time of each particle.
             if objects[index].present("particle") != nil,
                var overrides = objects[index]["instanceoverride"] as? Object,
                var rate = overrides["rate"] as? Object, rate.present("value") != nil,
                let source = rate["script"] as? String, !source.isEmpty {
+                if (overrides["count"] as? Object)?.present("animation") == nil,
+                   rate.present("animation") == nil {
+                    do {
+                        if try SceneScriptProgram(source).usesSpectrum { continue }
+                    } catch SceneDrawingError.unsupported {
+                        // Preserve the saved control for an unsupported program.
+                    }
+                }
                 rate.removeValue(forKey: "script")
                 overrides["rate"] = rate
                 objects[index]["instanceoverride"] = overrides
@@ -611,6 +653,7 @@ struct Track {
     private var relative = false
 
     var isConstant: Bool { keys.isEmpty && channels.isEmpty && script == nil }
+    var particleClock: ParticlePlaybackClock? { script?.particleClock }
 
     init(_ value: Vector, script: SceneScriptBinding? = nil) {
         base = value
