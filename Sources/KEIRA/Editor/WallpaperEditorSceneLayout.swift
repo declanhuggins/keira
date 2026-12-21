@@ -54,6 +54,7 @@ struct EditorSceneLayout: Sendable {
     let size: CGSize
     let layers: [Layer]
     let angleUnit: Double
+    private let hdrBrightness: Bool
     private static let invalid = EditorFailure("This scene needs a 2D canvas and editable layers.")
 
     private static func value(_ raw: Any?) -> Any? {
@@ -91,6 +92,8 @@ struct EditorSceneLayout: Sendable {
         let cameraData = object["camera"] as? Object
         let unit = cameraData?["eye"] != nil && cameraData?["up"] != nil ? Double.pi / 180 : 1
         angleUnit = unit
+        let hdrBrightness = Self.number(general["hdr"]) != 0
+        self.hdrBrightness = hdrBrightness
         layers = objects.enumerated().map { index, layer in
             let child = (Self.number(layer["parent"]) ?? -1) >= 0
             var point: CGPoint?
@@ -101,7 +104,9 @@ struct EditorSceneLayout: Sendable {
             }
             let scale = layer["scale"] == nil ? CGPoint(x: 1, y: 1)
                 : Self.vector(layer["scale"]).map { CGPoint(x: $0[0], y: $0[1]) }
-            let kind = ["image", "text", "particle", "model", "sound", "light"].first { layer[$0] != nil }
+            let kind = ["image", "text", "particle", "model", "sound", "light"].first {
+                layer[$0] != nil && !(layer[$0] is NSNull)
+            }
             let name = (layer["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let visible = layer["visible"] == nil ? true : Self.number(layer["visible"]).map { $0 != 0 }
             let alpha = layer["alpha"] == nil ? 1 : Self.number(layer["alpha"])
@@ -119,7 +124,8 @@ struct EditorSceneLayout: Sendable {
             let angleUnit = abs(angle ?? 0) > 2 * .pi + 0.0001 ? 1 : unit
             let rotation = layer["angles"] == nil ? 0 : angle.map { $0 / angleUnit }
             let pointSize = layer["pointsize"] == nil ? 32 : Self.number(layer["pointsize"])
-            let brightness = layer["brightness"] == nil ? 1 : Self.number(layer["brightness"])
+            let hasGain = hdrBrightness || (kind != "text" && kind != "image")
+            let brightness = hasGain ? (layer["brightness"] == nil ? 1 : Self.number(layer["brightness"])) : nil
             return Layer(id: index, name: name.isEmpty ? "\(kind?.capitalized ?? "Layer") \(index + 1)" : String(name.prefix(128)),
                          sourceIndex: index, objectID: Self.number(layer["id"]).flatMap(Int.init(exactly:)),
                          parentID: child ? Self.number(layer["parent"]).flatMap(Int.init(exactly:)) : nil,
@@ -140,7 +146,7 @@ struct EditorSceneLayout: Sendable {
         return Layer(id: id, name: asset?.name ?? "Text", sourceIndex: nil, objectID: objectID,
                      parentID: nil, kind: asset == nil ? "text" : "image", dimensions: asset?.size, linkedFields: [], angleUnit: angleUnit,
                      rotation: 0, pointSize: asset == nil ? min(256, max(16, size.height / 12)) : nil,
-                     brightness: 1, effects: EditorSceneEffects(object: raw),
+                     brightness: hdrBrightness ? 1 : nil, effects: EditorSceneEffects(object: raw),
                      textStyle: EditorSceneTextStyle(object: raw),
                      audio: EditorSceneAudio(object: raw), particles: EditorSceneParticles(object: raw),
                      animation: EditorSceneAnimation(object: raw), asset: asset, child: false,

@@ -49,27 +49,17 @@ struct SpriteTrail {
 }
 
 struct ParticleAttraction {
-    private let center: Vector
-    private let followsPointer: Bool
+    private let anchor: ParticleAnchor
+    private let offset: Vector
     private let strength: Double
     private let radius: Double
 
     init(_ item: Object, system: Object, bindings: Bindings) throws {
-        let id = try bindings.scalar(item, "controlpoint")
-        let points = try system.objects("controlpoint", limit: 32)
-        guard (0...31).contains(id), Int(exactly: id) != nil else {
+        guard let id = try Int(exactly: bindings.scalar(item, "controlpoint")) else {
             throw SceneDrawingError.invalid("particle control point")
         }
-        let target = try points.first { try bindings.scalar($0, "id") == id }
-        guard id == 0 || target != nil else { throw SceneDrawingError.invalid("missing particle control point") }
-        let point = target ?? [:]
-        guard let flags = try Int(exactly: bindings.scalar(point, "flags")), (0...3).contains(flags) else {
-            throw SceneDrawingError.unsupported("particle control point flags")
-        }
-        // Modern point records encode cursor lock in bit zero. Earlier
-        // records can also specify locktopointer directly.
-        followsPointer = try bindings.scalar(point, "locktopointer", Double(flags & 1)) != 0
-        center = try bindings.vector(point, "offset") + bindings.vector(item, "origin")
+        anchor = try ParticleAnchor(id: id, points: system.objects("controlpoint", limit: 32), bindings: bindings)
+        offset = try bindings.vector(item, "origin")
         strength = try bindings.scalar(item, "scale")
         radius = try bindings.scalar(item, "threshold", 128)
         guard abs(strength) <= 1_000_000, (0...1_000_000).contains(radius) else {
@@ -77,9 +67,9 @@ struct ParticleAttraction {
         }
     }
 
-    func acceleration(at position: Vector, pointer: Vector?) -> Vector {
-        if followsPointer && pointer == nil { return .zero }
-        let target = center + (followsPointer ? pointer ?? .zero : .zero)
+    func acceleration(at position: Vector, pointer: Vector?, points: [Int: Vector] = [:]) -> Vector {
+        if anchor.followsPointer && pointer == nil { return .zero }
+        let target = anchor.position(pointer, points) + offset
         let delta = target - position
         let distance = hypot(delta.x, delta.y)
         guard distance > 1e-6, distance < radius else { return .zero }
@@ -91,8 +81,8 @@ struct ParticleAttraction {
 /// and outer radius, then integrate the resulting angular speed over age.
 struct ParticleVortex {
     let audio: ParticleAudio?
-    private let center: Vector
-    private let followsPointer: Bool
+    private let anchor: ParticleAnchor
+    private let offset: Vector
     private let direction: Double
     private let inner: Double
     private let outer: Double
@@ -105,15 +95,11 @@ struct ParticleVortex {
         let axis = try bindings.vector(item, "axis", Vector(0, 0, 1, 0))
         guard axis.x == 0, axis.y == 0 else { throw SceneDrawingError.unsupported("non-planar vortex") }
         direction = axis.z < 0 ? -1 : 1
-        let id = try bindings.scalar(item, "controlpoint")
-        let points = try system.objects("controlpoint", limit: 32)
-        let point = try points.first { try bindings.scalar($0, "id") == id }
-        guard (0...31).contains(id), Int(exactly: id) != nil, id == 0 || point != nil,
-              let flags = try Int(exactly: bindings.scalar(point ?? [:], "flags")), (0...3).contains(flags) else {
-            throw SceneDrawingError.invalid("vortex center")
+        guard let id = try Int(exactly: bindings.scalar(item, "controlpoint")) else {
+            throw SceneDrawingError.invalid("particle control point")
         }
-        followsPointer = try bindings.scalar(point ?? [:], "locktopointer", Double(flags & 1)) != 0
-        center = try bindings.vector(point ?? [:], "offset") + bindings.vector(item, "offset")
+        anchor = try ParticleAnchor(id: id, points: system.objects("controlpoint", limit: 32), bindings: bindings)
+        offset = try bindings.vector(item, "offset")
         inner = try bindings.scalar(item, "distanceinner")
         outer = try bindings.scalar(item, "distanceouter", 128)
         near = try bindings.scalar(item, "speedinner", 128)
@@ -124,9 +110,10 @@ struct ParticleVortex {
         }
     }
 
-    func apply(to point: inout Vector, velocity: inout Vector, age: Double, pointer: Vector?, gain: Double = 1) {
-        if followsPointer && pointer == nil { return }
-        let origin = center + (followsPointer ? pointer ?? .zero : .zero)
+    func apply(to point: inout Vector, velocity: inout Vector, age: Double, pointer: Vector?,
+               points: [Int: Vector] = [:], gain: Double = 1) {
+        if anchor.followsPointer && pointer == nil { return }
+        let origin = anchor.position(pointer, points) + offset
         let delta = point - origin
         let radius = hypot(delta.x, delta.y)
         guard radius > 1e-6 else { return }

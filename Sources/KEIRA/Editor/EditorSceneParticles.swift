@@ -33,9 +33,14 @@ struct EditorSceneParticles: Sendable, Equatable {
     var color: Parameter?
     var points = [Parameter]()
 
+    private static func instance(_ object: Object) -> Object? {
+        guard let particle = object["particle"], !(particle is NSNull) else { return nil }
+        guard let value = object["instanceoverride"], !(value is NSNull) else { return [:] }
+        return value as? Object
+    }
+
     init(object: Object) {
-        guard object["particle"] != nil,
-              let instance = (object["instanceoverride"] ?? Object()) as? Object else { return }
+        guard let instance = Self.instance(object) else { return }
         func read(_ key: String, _ value: Any, count: Int = 1) -> Parameter? {
             guard let parameter = Parameter(pass: 0, name: key, raw: value), parameter.values.count == count else {
                 return nil
@@ -51,15 +56,15 @@ struct EditorSceneParticles: Sendable, Equatable {
         }
         let key = instance["color"] != nil && instance["colorn"] == nil ? "color" : "colorn"
         color = read(key, instance[key] ?? "1 1 1", count: 3)
-        for index in 0..<8 {
+        // Point zero always follows the emitter's origin.
+        for index in 1..<8 {
             let key = "controlpoint\(index)"
             if let raw = instance[key], let point = read(key, raw, count: 3) { points.append(point) }
         }
     }
 
     func apply(to object: inout Object) throws {
-        guard object["particle"] != nil,
-              var instance = (object["instanceoverride"] ?? Object()) as? Object else { return }
+        guard var instance = Self.instance(object) else { return }
         var changed = false
         func set(_ parameter: Parameter?) throws {
             guard let parameter, parameter.initial != parameter.values else { return }

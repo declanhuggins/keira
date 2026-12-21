@@ -153,10 +153,11 @@ final class SceneResources {
         var disabled = 0
         let material = path.lowercased().hasPrefix("materials/")
         let fallback: (() -> Void)? = useSavedMaterials && material ? { disabled += 1 } : nil
-        // Some model materials contain a whole commented-out field. Only
+        // Some materials and effect definitions comment out whole fields. Only
         // strip standalone comment lines, never a URL or inline script text.
         let input: Data
-        if material, data.count <= 1_048_576, data.range(of: Data("//".utf8)) != nil {
+        let definition = path.lowercased().hasPrefix("effects/") && path.lowercased().hasSuffix("/effect.json")
+        if material || definition, data.count <= 1_048_576, data.range(of: Data("//".utf8)) != nil {
             var normalized = Data()
             for line in data.split(separator: 10, omittingEmptySubsequences: false) {
                 if !line.drop(while: { $0 == 32 || $0 == 9 }).starts(with: [47, 47]) {

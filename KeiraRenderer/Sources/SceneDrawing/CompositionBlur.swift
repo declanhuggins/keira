@@ -10,21 +10,29 @@ struct CompositionBlur {
     private let alpha: Bool
     private let radius: Int
     private let mask: Texture?
+    private let contrast: Track?
+    private let greyscale: Bool
 
     var isStatic: Bool {
-        mask?.isAnimated != true && [horizontal, vertical, color, opacity, offset].allSatisfy(\.isConstant)
+        mask?.isAnimated != true && contrast?.isConstant != false &&
+            [horizontal, vertical, color, opacity, offset].allSatisfy(\.isConstant)
     }
 
-    init(_ passes: [Object], bindings: Bindings, resources: SceneResources) throws {
+    init(_ passes: [Object], bindings: Bindings, resources: SceneResources, layerID: Int? = nil,
+         localContrast: Bool = false) throws {
         guard passes.count == 4 else { throw SceneDrawingError.invalid("blur pass count") }
         for pass in passes { try pass.rejectActive(["command", "target", "bind"]) }
-        let x = passes[1]["constantshadervalues"] as? Object ?? [:]
+        let first = passes[0]["constantshadervalues"] as? Object ?? [:]
+        let x = passes[1]["constantshadervalues"] as? Object ?? (localContrast ? first : [:])
         let y = passes[2]["constantshadervalues"] as? Object ?? x
         let output = passes[3]["constantshadervalues"] as? Object ?? [:]
         let flags = passes[3]["combos"] as? Object ?? [:]
         let taps = passes[1]["combos"] as? Object ?? [:]
         let kernel = try bindings.scalar(taps, "KERNEL", 13)
-        radius = kernel == 3 ? 1 : kernel == 7 ? 3 : 6
+        radius = kernel == 3 || (localContrast && kernel == 2) ? 1 :
+            kernel == 7 || (localContrast && kernel == 1) ? 3 : 6
+        contrast = localContrast ? try bindings.track(output["strength"] == nil ? first : output, "strength", .white) : nil
+        greyscale = try localContrast && bindings.scalar(flags, "GREYSCALE") != 0
         horizontal = try bindings.track(x, "scale", .white, count: 2)
         vertical = try bindings.track(y, "scale", .white, count: 2)
         color = try bindings.track(output, "compositecolor", .white, count: 3)
@@ -43,6 +51,7 @@ struct CompositionBlur {
             }
             for (slot, item) in textures.enumerated() {
                 if item is NSNull || item as? String == "" { continue }
+                if index == 3, slot == 2, LayerEffect.isLocalSampler(item, layerID: layerID) { continue }
                 // Resolved Workshop graphs may also carry the same mask in pass zero.
                 guard (index == 3 || index == 0), slot == 1, let path = item as? String,
                       !path.lowercased().hasPrefix("_rt_"), matte == nil || matte == path else {
@@ -71,7 +80,11 @@ struct CompositionBlur {
         u[2].w = Float(opacity.at(time).x.clamped(to: 0...1))
         u[3] = SIMD4(Float(composite), Float(blend), Float(shift.x.clamped(to: -16_384...16_384) * mx),
                      Float(-shift.y.clamped(to: -16_384...16_384) * my))
-        let sigma = max(0.7, Double(radius) / 3)
+        if let contrast {
+            u[10].y = Float(contrast.at(time).x.clamped(to: 0...8))
+            u[10].z = greyscale ? 2 : 1
+        }
+        let sigma = max(0.7, Double(radius + (contrast == nil ? 0 : 1)) / 3)
         var sum: Double = 1
         for i in 1...radius {
             let weight = exp(-Double(i*i)/(2*sigma*sigma))

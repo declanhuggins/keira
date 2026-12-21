@@ -12,6 +12,16 @@ extension FluidEffectSolver {
     float sourceWeight(float2 displacement, float radius) {
         return exp(-dot(displacement, displacement) / (2.0f * radius * radius));
     }
+    float2 sourceOffset(float2 uv, float2 size, float2 shift, constant float4 *u, int emitter) {
+        bool line = u[6].z != 0;
+        float2 start = u[line ? 0 : emitter].xy;
+        float2 offset = (uv - float2(start.x, 1.0f - start.y)) * size - shift;
+        if (line) {
+            float2 span = (u[1].xy - start) * float2(1, -1) * size;
+            offset -= span * saturate(dot(offset, span) / max(dot(span, span), 1e-6f));
+        }
+        return offset;
+    }
 
     kernel void fluid(uint2 xy [[thread_position_in_grid]], constant uint &stage [[buffer(0)]],
                       constant float4 *u [[buffer(1)]], constant float4 &cursor [[buffer(2)]],
@@ -29,7 +39,10 @@ extension FluidEffectSolver {
             float4 base = image.sample(edge, uv + normal.xy * cell);
             float4 tint = color.sample(edge, uv);
             float coverage = pow(saturate(normal.z), u[5].w) * u[6].y;
-            float3 hue = saturate(abs(fract(u[6].x + float3(0, 2.0f/3.0f, 1.0f/3.0f)) * 6.0f - 3.0f) - 1.0f);
+            // The untextured line layout uses a warm density gradient.
+            float heat = u[6].z * saturate(normal.z);
+            float3 hue = saturate(abs(fract(u[6].x + heat * 0.13f + float3(0, 2.0f/3.0f, 1.0f/3.0f)) * 6.0f - 3.0f) - 1.0f);
+            hue = mix(hue, float3(1.0f), smoothstep(0.85f, 1.0f, heat));
             float relief = max(0.0f, 1.0f + dot(normal.xy, float2(-0.5f, 0.5f)));
             float4 overlay = float4(tint.rgb * hue * u[5].z * relief, saturate(tint.a)) * coverage;
             target.write(overlay + (1.0f - overlay.a) * base, xy);
@@ -50,9 +63,8 @@ extension FluidEffectSolver {
             float2 gradient = float2(abs(field.sample(edge, uv + dy).x) - abs(field.sample(edge, uv - dy).x),
                                      abs(field.sample(edge, uv - dx).x) - abs(field.sample(edge, uv + dx).x));
             out.xy += dt * u[2].z * field.read(xy).x * gradient / max(length(gradient), 0.0001f);
-            float2 center = float2(u[0].x, 1.0f - u[0].y);
             float width = max(0.5f, u[2].x * radius);
-            float weight = sourceWeight((uv - center) * size, width);
+            float weight = sourceWeight(sourceOffset(uv, size, float2(0), u, 0), width);
             out.xy = mix(out.xy, jetDirection(u[0].z) * u[0].w, weight);
             float push = sourceWeight((uv - cursor.xy) * size, max(2.0f, width));
             out.xy += u[3].w * push * cursor.zw * size / dt;
@@ -82,9 +94,8 @@ extension FluidEffectSolver {
         } else if (stage == 15) {
             float dye = state.sample(edge, uv - dt * s.xy * cell).z;
             dye *= exp(-dt * (u[4].y * u[4].z + 1.0f / u[5].y));
-            float2 center = float2(u[1].x, 1.0f - u[1].y);
             float2 travel = jetDirection(u[1].z) * u[1].w * dt;
-            float weight = sourceWeight((uv - center) * size - 0.5f * travel, max(0.5f, radius * u[2].y));
+            float weight = sourceWeight(sourceOffset(uv, size, 0.5f * travel, u, 1), max(0.5f, radius * u[2].y));
             float deposit = 1.0f - exp(-weight * dt * u[1].w);
             out.z = saturate(dye + (1.0f - dye) * deposit) * openness;
         } else {

@@ -4,6 +4,32 @@ import XCTest
 final class EditorSceneParticlesTests: XCTestCase {
     typealias Object = [String: Any]
 
+    func testNullPlaceholdersDoNotHideEmitterOrDropUneditedData() throws {
+        let raw: Object = ["image": NSNull(), "model": NSNull(), "particle": "fog.json",
+                           "instanceoverride": NSNull(), "effects": NSNull()]
+        let scene: Object = ["general": ["orthogonalprojection": ["width": 320, "height": 180]], "objects": [raw]]
+        let parsed = try EditorSceneLayout(json: JSONSerialization.data(withJSONObject: scene))
+        var layer = try XCTUnwrap(parsed.layers.first)
+        XCTAssertEqual(layer.kind, "particle")
+        XCTAssertTrue(layer.effects.editable)
+        XCTAssertEqual(layer.particles.fields.count, EditorSceneParticles.Field.allCases.count)
+        var copy = raw
+        try layer.effects.apply(to: &copy)
+        try layer.particles.apply(to: &copy)
+        XCTAssertTrue(copy["effects"] is NSNull)
+        XCTAssertTrue(copy["instanceoverride"] is NSNull)
+        layer.particles.fields[.brightness]?.values = [1.5]
+        try layer.particles.apply(to: &copy)
+        XCTAssertEqual(copy["instanceoverride"] as? [String: Double], ["brightness": 1.5])
+        XCTAssertTrue(copy["image"] is NSNull)
+    }
+
+    func testControlPointZeroStaysBoundToOrigin() throws {
+        let layer: Object = ["particle": "stars.json", "instanceoverride": ["controlpoint0": "0 0 0",
+                                                                               "controlpoint7": "1 2 3"]]
+        XCTAssertEqual(EditorSceneParticles(object: layer).points.map(\.name), ["controlpoint7"])
+    }
+
     func testOnlyTouchedValuesAreAddedToOneInstance() throws {
         var layer: Object = ["particle": "particles/leaves.json"]
         var settings = EditorSceneParticles(object: layer)

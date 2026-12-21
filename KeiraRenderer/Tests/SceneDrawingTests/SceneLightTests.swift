@@ -19,7 +19,8 @@ final class SceneLightTests: XCTestCase {
         let scene = root.appendingPathComponent("scene.json")
         try Data(#"{"objects":[]}"#.utf8).write(to: scene)
         if !textures.isEmpty {
-            for (name, color) in [("black.png", CIColor.black), ("white.png", CIColor.white)] {
+            for (name, color) in [("black.png", CIColor.black), ("white.png", CIColor.white),
+                                  ("noise.png", CIColor(red: 0.5, green: 0, blue: 0, alpha: 0.25))] {
                 try context.writePNGRepresentation(of: CIImage(color: color).cropped(to: bounds),
                                                    to: root.appendingPathComponent(name),
                                                    format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
@@ -88,6 +89,81 @@ final class SceneLightTests: XCTestCase {
         XCTAssertEqual(pixel(lit)[0], pixel(artwork)[0])
         XCTAssertGreaterThan(pixel(lit)[1], 0)
         XCTAssertEqual(pixel(lit, 96, 48), [0, 0, 0, 0])
+    }
+
+    func testStockShineAccumulatesColoredSpokesWithAThresholdAndCoverage() throws {
+        guard MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("Requires Metal") }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let manifest = root.appendingPathComponent("scene.json")
+        try Data("{}".utf8).write(to: manifest)
+        let resources = try SceneResources(SceneArchive(manifestURL: manifest))
+        func sample(_ edges: Int, threshold: Double = 0, green: CGFloat = 0.375) throws -> [UInt8] {
+            let gate: Object = ["constantshadervalues": ["raythreshold": threshold, "noiseamount": 0]]
+            let cast: Object = ["combos": ["EDGES": edges], "constantshadervalues": ["rayintensity": 0.1]]
+            let effect = try SurfaceEffect(kind: .shine, passes: [gate, cast, [:], [:], [:]],
+                                           bindings: Bindings([:]), resources: resources)
+            let input = CIImage(color: CIColor(red: 0.375, green: green, blue: green)).cropped(to: bounds)
+            return try pixel(effect.apply(to: input, time: 0, spectrum: [], pointer: .zero, previousLayers: [:]))
+        }
+        for (edges, value) in [(2, 105), (3, 115), (4, 131), (5, 150)] {
+            let lit = try sample(edges)
+            XCTAssertEqual(Int(lit[0]), value, accuracy: 1)
+            XCTAssertEqual(lit[3], 255)
+        }
+        XCTAssertEqual(Int(try sample(4, threshold: 0.4)[0]), 96, accuracy: 1)
+        let red = try sample(4, green: 0)
+        XCTAssertEqual(Int(red[0]), 131, accuracy: 1)
+        XCTAssertEqual(red[1], 0)
+        XCTAssertEqual(red[2], 0)
+    }
+
+    func testWarpReductionIncludesTheEdgeOfEachSourceFootprint() throws {
+        guard MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("Requires Metal") }
+        let renderer = try SurfaceRenderer()
+        let tile = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 4, height: 4))
+        let center = CIImage(color: .black).cropped(to: CGRect(x: 1, y: 1, width: 2, height: 2))
+        let input = center.composited(over: tile)
+        var controls = [SIMD4<Float>](repeating: .zero, count: 12)
+        controls[0].x = Float(SurfaceEffect.Kind.shake.rawValue)
+        let target = CGRect(x: 0, y: 0, width: 1, height: 1)
+        for count in [1, 2] {
+            let uniforms = Array(Array(repeating: controls, count: count).joined())
+            let images = [input] + [CIImage?](repeating: nil, count: 3 * count)
+            let reduced = try renderer.apply(images, uniforms: uniforms, target: target)
+            XCTAssertEqual(Int(pixel(reduced, 0, 0)[0]), 191, accuracy: 1)
+            let native = try renderer.apply(images, uniforms: uniforms)
+            XCTAssertEqual(pixel(native, 1, 1), [0, 0, 0, 255])
+        }
+    }
+
+    func testShineBlendsOnlyWhereRaysReachTheSource() throws {
+        let dark = CIImage(color: CIColor(red: 0.125, green: 0.25, blue: 0.375)).cropped(to: bounds)
+        let emitter = CIImage(color: .white).cropped(to: CGRect(x: 60, y: 44, width: 8, height: 8))
+        let source = emitter.composited(over: dark)
+        let values: Object = ["raythreshold": 0.5, "raylength": 0.3, "noiseamount": 0,
+                              "blurscale": "0 0", "direction": 0, "speed": 0]
+        for mode in [0, 22] {
+            let output = try render(.shine, source, values, combos: ["BLENDMODE": mode, "EDGES": 4])
+            XCTAssertEqual(pixel(output, 10, 10), pixel(source, 10, 10))
+            XCTAssertGreaterThan(pixel(output, 54, 48)[0], pixel(source, 54, 48)[0])
+            XCTAssertEqual(pixel(output, 54, 48)[3], pixel(source, 54, 48)[3])
+        }
+    }
+
+    func testParallelShaftsReadIndependentNoiseAndMaskChannels() throws {
+        let input = CIImage(color: .black).cropped(to: bounds)
+        let values: Object = ["raysmoothness": 1, "colorwexponent": 1, "colorwintensity": 1]
+        func sample(_ field: String, mask: String) throws -> Int {
+            let result = try render(.shafts, input, values, textures: [NSNull(), field, NSNull(), mask])
+            return Int(pixel(result)[0])
+        }
+        // Two independent half-strength samples give a quarter of the
+        // input signal. A smooth transition and midpoint falloff give ~8%.
+        XCTAssertEqual(try sample("noise.png", mask: "white.png"), 20, accuracy: 2)
+        XCTAssertEqual(try sample("white.png", mask: "white.png"), 129, accuracy: 2)
+        XCTAssertEqual(try sample("white.png", mask: "black.png"), 0)
     }
 
     func testLinearShaftSmoothnessSoftensTheLightBoundary() throws {

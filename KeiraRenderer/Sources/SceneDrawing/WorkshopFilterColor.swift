@@ -168,20 +168,6 @@ extension WorkshopFilter {
             let colored = (flags["WRITEALPHA"] ?? 0) > 0 ? result
                 : result.applyingFilter("CISourceInCompositing", parameters: [kCIInputBackgroundImageKey: input])
             return f.mix(colored, over: input, amount: f.factor("multiply"))
-        case .shimmer:
-            let speed = abs(f.scalar("speed", 0.2)).clamped(to: 0.001...32)
-            let period = 1 / speed + f.scalar("delay").clamped(to: 0...1000)
-            let phase = (f.time + f.scalar("offset")).truncatingRemainder(dividingBy: period) * speed
-            let angle = f.scalar("direction")
-            let position = (phase - 0.5) * hypot(w,h)
-            let radius = f.scalar("granularity",1).clamped(to: 0.05...10) * min(w,h) * 0.05
-            guard let stripe = CIFilter(name: "CIStripesGenerator", parameters: [
-                "inputCenter": CIVector(x: 0, y: 0), "inputColor0": f.color("color", alpha: f.factor("brightness")),
-                "inputColor1": CIColor.clear, "inputWidth": radius, "inputSharpness": 0
-            ])?.outputImage else { throw SceneDrawingError.unsupported("shimmer") }
-            let band = stripe.cropped(to: CGRect(x: -radius, y: -hypot(w,h), width: 2*radius, height: 2*hypot(w,h)))
-            let transform = CGAffineTransform(translationX: b.midX, y: b.midY).rotated(by: angle).translatedBy(x: position, y: 0)
-            return band.transformed(by: transform).applyingFilter("CIScreenBlendMode", parameters: [kCIInputBackgroundImageKey: input])
         default: throw SceneDrawingError.invalid("filter type")
         }
     }

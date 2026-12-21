@@ -323,6 +323,99 @@ final class WorkshopEffectTests: XCTestCase {
         XCTAssertEqual(pixel(reversed, x: 1, y: 1), [255, 255, 255, 255])
     }
 
+    func testGlitterRespectsNoiseMaskDensityAndTimeWithoutChangingAlpha() throws {
+        let black = CIImage(color: .black).cropped(to: filterBox)
+        let white = CIImage(color: .white).cropped(to: filterBox)
+        let resources = try fixture([:], images: ["black.png": black, "white.png": white])
+        let source = CIImage(color: CIColor(red: 0, green: 0, blue: 0, alpha: 0.5)).cropped(to: filterBox)
+        func draw(_ time: Double, speed: Double = 1, density: Double = 1, noise: String = "black.png",
+                  mask: String = "white.png", brightness: Double = 1, scale: Double = 0.2,
+                  colorKey: String = "color") throws -> [UInt8] {
+            let prepare: Object = ["textures": [NSNull(), noise],
+                                   "constantshadervalues": ["density": density, "speed": speed]]
+            let combine: Object = ["textures": [NSNull(), NSNull(), mask], "combos": ["BLENDMODE": 31],
+                                   "constantshadervalues": [colorKey: "1 0 0", "alpha": brightness, "scale": scale]]
+            let raw: Object = ["file": "effects/glitter/effect.json", "passes": [prepare, combine]]
+            let layer = try XCTUnwrap(LayerEffect(raw, bindings: Bindings([:]), resources: resources))
+            XCTAssertEqual(layer.isStatic, speed == 0)
+            let result = try layer.apply(to: source, time: time, canvas: source)
+            return pixels(result)
+        }
+        let plain = pixels(source)
+        let lit = try draw(0)
+        XCTAssertNotEqual(lit, plain)
+        XCTAssertEqual(lit, try draw(0, colorKey: "glittercolor"))
+        XCTAssertEqual(lit, try draw(0.5, speed: 0))
+        XCTAssertNotEqual(lit, try draw(0.5))
+        XCTAssertNotEqual(lit, try draw(0, noise: "white.png"))
+        XCTAssertNotEqual(lit, try draw(0, scale: 0.4))
+        XCTAssertEqual(plain, try draw(0, brightness: 0))
+        XCTAssertEqual(plain, try draw(0, mask: "black.png"))
+        let sparse = try draw(0, density: 0.1)
+        XCTAssertLessThan(sparse.filter { $0 > 0 }.count, lit.filter { $0 > 0 }.count)
+        XCTAssertTrue(lit.indices.allSatisfy { $0 % 4 == 0 || lit[$0] == plain[$0] })
+    }
+
+    func testGlitterRejectsUnexpectedPassesAndBindings() {
+        XCTAssertThrowsError(try SurfaceGlitter.layout([[:]]))
+        XCTAssertThrowsError(try SurfaceGlitter.layout([[:], ["bind": []]]))
+        XCTAssertThrowsError(try SurfaceGlitter.layout([["target": "_rt_fake"], [:]]))
+        XCTAssertThrowsError(try SurfaceGlitter.layout([[:], ["textures": [NSNull(), "wrong.png"]]]))
+        XCTAssertThrowsError(try SurfaceGlitter.layout([["textures": [NSNull(), "_rt_texture"]], [:]]))
+    }
+
+    func testStockCombinePassesRecognizeOnlyTheirOwnSourceSampler() throws {
+        let resources = try fixture([:], images: ["mask.png": splitImage])
+        let bindings = try Bindings([:])
+        func load(_ kind: String, token: String, id: Int? = 7, wrongSlot: Bool = false) throws -> LayerEffect {
+            let blur = kind == "blur"
+            let slots: [Any] = blur ? [NSNull(), "mask.png", token] : [NSNull(), token]
+            var passes = [Object](repeating: [:], count: blur ? 4 : 3)
+            passes[wrongSlot ? 0 : passes.count - 1] = ["textures": slots]
+            let raw: Object = ["file": "effects/\(kind)/effect.json", "passes": passes]
+            let layer = try LayerEffect(raw, bindings: bindings, resources: resources, layerID: id)
+            return try XCTUnwrap(layer)
+        }
+        for kind in ["cursorripple", "blur"] {
+            for bank in ["a", "b"] {
+                let layer = try load(kind, token: "_rt_imageLayerComposite_7_" + bank)
+                XCTAssertNil(layer.referenceID)
+                let result = try layer.apply(to: splitImage, time: 0, canvas: splitImage)
+                XCTAssertEqual(result.extent, filterBox)
+                if kind == "cursorripple" { XCTAssertEqual(pixels(result), pixels(splitImage)) }
+            }
+            let token = "_rt_imageLayerComposite_7_a"
+            XCTAssertThrowsError(try load(kind, token: token, id: nil))
+            XCTAssertThrowsError(try load(kind, token: token, id: 8))
+            XCTAssertThrowsError(try load(kind, token: token, wrongSlot: true))
+            XCTAssertThrowsError(try load(kind, token: "_rt_fullframebuffer"))
+        }
+    }
+
+    func testStockGradientRevealsHiddenLayerThroughSeparateRampAndOpacity() throws {
+        let black = CIImage(color: .black).cropped(to: filterBox)
+        let white = CIImage(color: .white).cropped(to: filterBox)
+        let red = CIImage(color: .red).cropped(to: filterBox)
+        let ramp = black.cropped(to: CGRect(x: 0, y: 0, width: 32, height: 64)).composited(over: white)
+        let resources = try fixture([:], images: ["ramp.png": ramp, "zero.png": black])
+        func make(mask: String = "", source: String = "_rt_imageLayerComposite_8_a") throws -> LayerEffect {
+            let pass: Object = ["textures": [NSNull(), source, "ramp.png", mask],
+                                "constantshadervalues": ["gradientscale": 0.05, "multiply": 0.5]]
+            let raw: Object = ["file": "effects/blendgradient/effect.json", "passes": [pass]]
+            let layer = try LayerEffect(raw, bindings: Bindings([:]), resources: resources, layerID: 3)
+            return try XCTUnwrap(layer)
+        }
+        let layer = try make()
+        XCTAssertEqual(layer.referenceID, 8)
+        XCTAssertThrowsError(try layer.apply(to: black, time: 0, canvas: black))
+        let result = try layer.apply(to: black, time: 0, canvas: black, previousLayers: [8: red])
+        XCTAssertEqual(pixels(result)[16 * 4], 255)
+        XCTAssertEqual(pixels(result)[48 * 4], 0)
+        let off = try make(mask: "zero.png").apply(to: black, time: 0, canvas: black, previousLayers: [8: red])
+        XCTAssertEqual(pixels(off), pixels(black))
+        XCTAssertThrowsError(try make(source: "_rt_imageLayerComposite_8_c"))
+    }
+
     func testGradientOverlayUsesOnlyLocalTexturesAndRespectsRamp() throws {
         let bounds = CGRect(x: 0, y: 0, width: 48, height: 64)
         let color = CIImage(color: CIColor(red: 1, green: 0, blue: 0)).cropped(to: bounds)
@@ -636,11 +729,15 @@ extension WorkshopEffectTests {
     }
 
     func testShineUsesStockNoiseUnlessThePassSuppliesItsOwn() throws {
-        let resources = try fixture([:], images: [
-            "materials/util/noise.png": CIImage(color: .black).cropped(to: filterBox),
-            "custom.png": CIImage(color: .white).cropped(to: filterBox)
+        let black = CIImage(color: .black).cropped(to: filterBox)
+        let white = CIImage(color: .white).cropped(to: filterBox)
+        let fallback = try fixture([:], images: ["materials/util/noise.png": black])
+        let stock = try fixture([:], images: [
+            "materials/util/clouds_256.png": black,
+            "materials/util/noise.png": white,
+            "custom.png": white
         ])
-        func render(_ amount: Double, custom: Bool = false) throws -> [UInt8] {
+        func render(_ resources: SceneResources, _ amount: Double, custom: Bool = false) throws -> [UInt8] {
             let values: Object = ["raythreshold": 0.75, "noiseamount": amount, "raylength": 0, "color": "0 1 0"]
             var pass: Object = ["constantshadervalues": values]
             if custom { pass["textures"] = [NSNull(), NSNull(), "custom.png"] }
@@ -648,9 +745,74 @@ extension WorkshopEffectTests {
             let layer = try XCTUnwrap(LayerEffect(spec, bindings: Bindings([:]), resources: resources))
             return try pixels(layer.apply(to: splitImage, time: 0, canvas: splitImage))
         }
-        let unmodulated = try render(0)
-        XCTAssertLessThan(try render(1)[1], unmodulated[1])
-        XCTAssertEqual(try render(1, custom: true), unmodulated)
+        let unmodulated = try render(stock, 0)
+        let blocked = try render(stock, 1)
+        XCTAssertLessThan(blocked[1], unmodulated[1])
+        XCTAssertEqual(try render(fallback, 1), blocked)
+        XCTAssertEqual(try render(stock, 1, custom: true), unmodulated)
+    }
+
+    private func shineDot(_ resources: SceneResources, blur: Object, edges: Int? = nil,
+                          length: Double = 0, kernel: Int? = nil) throws -> [UInt8] {
+        let dot = CIImage(color: .white).cropped(to: CGRect(x: 30, y: 30, width: 4, height: 4))
+            .composited(over: CIImage(color: .black).cropped(to: filterBox))
+        let gate: Object = ["constantshadervalues": ["noiseamount": 0, "raythreshold": 0]]
+        var cast: Object = ["constantshadervalues": ["rayintensity": 2, "raylength": length, "direction": 0]]
+        if let edges { cast["combos"] = ["EDGES": edges] }
+        var horizontal: Object = ["constantshadervalues": blur]
+        if let kernel { horizontal["combos"] = ["KERNEL": kernel] }
+        let vertical: Object = ["constantshadervalues": blur, "combos": ["VERTICAL": 1]]
+        let passes: [Object] = [gate, cast, horizontal, vertical, [:]]
+        let spec: Object = ["file": "effects/shine/effect.json", "passes": passes]
+        let layer = try XCTUnwrap(LayerEffect(spec, bindings: Bindings([:]), resources: resources))
+        return try pixels(layer.apply(to: dot, time: 0, canvas: dot))
+    }
+
+    func testShineReadsGaussianScaleAndPrefersExplicitBlurScale() throws {
+        let resources = try fixture([:])
+        let sharp = try shineDot(resources, blur: ["scale": "0 0"])
+        let broad = try shineDot(resources, blur: ["scale": "2 2"])
+        XCTAssertEqual(try shineDot(resources, blur: ["blurscale": "2 2"]), broad)
+        XCTAssertEqual(try shineDot(resources, blur: ["blurscale": "0 0", "scale": "2 2"]), sharp)
+        let shoulder = (32 * 64 + 37) * 4
+        XCTAssertEqual(sharp[shoulder], 0)
+        XCTAssertGreaterThan(broad[shoulder], 0)
+    }
+
+    func testStockShineBlurKernelControlsTheReachOfTheHalo() throws {
+        let resources = try fixture([:])
+        let setting: Object = ["scale": "1 1"]
+        let near = try shineDot(resources, blur: setting, kernel: 2)
+        let medium = try shineDot(resources, blur: setting, kernel: 1)
+        let wide = try shineDot(resources, blur: setting, kernel: 0)
+        let shoulder = (32 * 64 + 38) * 4
+        let outer = (32 * 64 + 41) * 4
+        XCTAssertEqual(near[shoulder], 0)
+        XCTAssertGreaterThan(medium[shoulder], 0)
+        XCTAssertEqual(medium[outer], 0)
+        XCTAssertGreaterThan(wide[outer], 0)
+    }
+
+    func testShineFourEdgesCastAlongBothAxesAroundTheEmitter() throws {
+        let resources = try fixture([:])
+        let blur: Object = ["scale": "0 0"]
+        let one = try shineDot(resources, blur: blur, edges: 1, length: 0.5)
+        let four = try shineDot(resources, blur: blur, edges: 4, length: 0.5)
+        XCTAssertEqual(try shineDot(resources, blur: blur, length: 0.5), four)
+        // Probe a band away from the dot so different sample counts can
+        // change the spacing between taps without changing the direction.
+        func streaks(_ image: [UInt8]) -> Int {
+            [(1, 0), (-1, 0), (0, 1), (0, -1)].filter { dx, dy in
+                (6...14).contains { step in
+                    let x = 32 + dx * step
+                    let y = 32 + dy * step
+                    return image[(y * 64 + x) * 4] > 0
+                }
+            }.count
+        }
+        XCTAssertEqual(streaks(one), 1)
+        XCTAssertEqual(streaks(four), 4)
+        XCTAssertEqual(four[(40 * 64 + 40) * 4], 0)
     }
 
     func testFilterRoutingPreservesLayerSourceAndRejectsForeignTargets() throws {
@@ -679,7 +841,7 @@ extension WorkshopEffectTests {
             ("swing", ["point0": "0 1", "point1": "1 1", "amount": 0.5]),
             ("shifthue", ["Speed": 0.25]),
             ("periodicshake", ["strength": 0.8, "duration": 4, "speed": 0.25]),
-            ("cloudmotion", ["amount": 0.3, "direction": 0]),
+            ("cloudmotion", ["amount": 0.3, "direction": Double.pi / 2]),
             ("edgedetection", ["outlinecolor": "1 1 0", "outlinecolorbg": "0 0 1", "size": 1]),
             ("contrastbasedsharpness", ["Noise Alpha": 0.5]),
             ("nitro", ["speed": "0 1 0 -1", "colorstart": "0 1 0", "colorend": "0 0 1"]),

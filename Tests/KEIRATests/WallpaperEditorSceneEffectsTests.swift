@@ -114,6 +114,41 @@ final class WallpaperEditorSceneEffectsTests: XCTestCase {
         XCTAssertEqual((values["speed"] as? Object)?["user"] as? String, "speed")
     }
 
+    func testStockEffectTemplatesRoundTripThroughEmptyStack() throws {
+        var files = Set<String>()
+        for effect in EditorSceneEffects.presets {
+            var layer: Object = ["effects": NSNull()]
+            var settings = EditorSceneEffects(object: layer)
+            settings.insert(effect, at: 0)
+            try settings.apply(to: &layer)
+            let saved = try XCTUnwrap((layer["effects"] as? [Object])?.first)
+            let file = try XCTUnwrap(saved["file"] as? String)
+            XCTAssertTrue(files.insert(file).inserted, file)
+            let passes = try XCTUnwrap(saved["passes"] as? [Object])
+            XCTAssertFalse(passes.isEmpty)
+            XCTAssertEqual(EditorSceneEffects(object: layer).stack.first?.parameters, effect.parameters)
+            switch file {
+            case "effects/shake/effect.json":
+                let textures = try XCTUnwrap(passes[0]["textures"] as? [Any])
+                XCTAssertEqual(textures.last as? String, "util/white")
+            case "effects/waterwaves/effect.json":
+                XCTAssertEqual(effect.parameters.first { $0.name == "scale" }?.values, [200])
+            case "effects/cursorripple/effect.json": XCTAssertEqual(passes.count, 3)
+            case "effects/shine/effect.json", "effects/localcontrast/effect.json":
+                let count = file == "effects/shine/effect.json" ? 5 : 4
+                XCTAssertEqual(passes.count, count)
+                let vertical = try XCTUnwrap(passes.dropLast().last?["combos"] as? Object)
+                XCTAssertEqual(vertical["VERTICAL"] as? Int, 1)
+            default: break
+            }
+        }
+        XCTAssertTrue(files.contains("effects/watercaustics/effect.json"))
+        XCTAssertTrue(files.contains("effects/cloudmotion/effect.json"))
+        XCTAssertTrue(files.contains("effects/lightshafts/effect.json"))
+        XCTAssertTrue(files.contains("effects/shine/effect.json"))
+        XCTAssertTrue(files.contains("effects/localcontrast/effect.json"))
+    }
+
     func testInvalidNumbersAndUnboundedDuplicationAreRejected() throws {
         var object: Object = [:]
         var controls = EditorSceneEffects(object: object)

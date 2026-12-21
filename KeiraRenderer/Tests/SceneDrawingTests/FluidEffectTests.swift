@@ -107,6 +107,77 @@ final class FluidEffectTests: XCTestCase {
         XCTAssertNotEqual(try frame(forced, time: 0.1, cursor: end), free)
     }
 
+    private func linePasses(end: String = "0.75 0.75", angle: Double = 0, force: Double = 1200) throws -> [Object] {
+        var result = passes()
+        for slot in [1, 3, 14, 15, 16, 17] {
+            var values = try XCTUnwrap(result[slot]["constantshadervalues"] as? Object)
+            if slot != 1 {
+                values["emitterAngle0"] = nil
+                values["emitterSpeed0"] = nil
+            }
+            values["lineEmitterPosA0"] = "0.25 0.75"
+            values["lineEmitterPosB0"] = end
+            values["lineEmitterAngle0"] = angle
+            values["lineEmitterSize0"] = 0.02
+            values["lineEmitterSpeed0"] = force
+            if slot == 14 { values["viscosityfactor"] = 3 }
+            result[slot]["constantshadervalues"] = values
+            result[slot]["textures"] = nil
+        }
+        for slot in [1, 14, 15] {
+            var combos = ["LINEEMITTER": 1, "POINTEMITTER": 0]
+            if slot == 15 { combos["DYE"] = 1 }
+            result[slot]["combos"] = combos
+        }
+        result[17]["combos"] = ["BLENDMODE": 0]
+        return result
+    }
+
+    func testLineEmitterCoversFiniteSegmentAndAdvectsAlongNormal() throws {
+        let resources = try assets()
+        let up = try make(linePasses(), resources: resources)
+        let down = try make(linePasses(angle: .pi), resources: resources)
+        let initial = try frame(up, time: 0)
+        func red(_ x: Int, _ y: Int) -> UInt8 { initial[4 * (96 * y + x)] }
+        for x in [26, 48, 70] { XCTAssertGreaterThan(red(x, 47), 200) }
+        for x in [8, 88] { XCTAssertEqual(red(x, 47), 0) }
+        let forward = try frame(up, time: 0.2), reverse = try frame(down, time: 0.2)
+        XCTAssertNotEqual(initial, forward)
+        func centerY(_ pixels: [UInt8]) -> Double {
+            var sum = 0, mass = 0
+            for i in 0..<(96 * 64) {
+                let red = Int(pixels[4 * i])
+                sum += (i / 96) * red
+                mass += red
+            }
+            XCTAssertGreaterThan(mass, 0)
+            return Double(sum) / Double(max(1, mass))
+        }
+        XCTAssertLessThan(centerY(forward), centerY(reverse) - 1)
+        XCTAssertEqual(try frame(up, time: 0), initial)
+    }
+
+    func testLineEmitterRejectsMixedLayoutsInvalidAndInconsistentSegments() throws {
+        let resources = try assets()
+        for invalid in try [linePasses(end: "0.25 0.75"), linePasses(end: "-1 0.5"),
+                            linePasses(force: 2049), linePasses(angle: .infinity)] {
+            XCTAssertThrowsError(try make(invalid, resources: resources))
+        }
+        let original = try linePasses()
+        var bad = original
+        bad[3] = try linePasses(force: 42)[3]
+        XCTAssertThrowsError(try make(bad, resources: resources))
+        bad = original
+        bad[1]["combos"] = ["LINEEMITTER": 1, "POINTEMITTER": 1]
+        XCTAssertThrowsError(try make(bad, resources: resources))
+        bad = original
+        bad[14]["textures"] = passes()[14]["textures"]
+        XCTAssertThrowsError(try make(bad, resources: resources))
+        bad = original
+        bad[17]["combos"] = ["BLENDMODE": 2]
+        XCTAssertThrowsError(try make(bad, resources: resources))
+    }
+
     func testUnknownStageCommandsAndUnboundedInputsAreRejected() throws {
         let resources = try assets()
         let original = passes()

@@ -3,6 +3,14 @@
 import CoreImage
 import SceneInput
 
+extension CIImage {
+    /// Packed noise stores independent scalar fields. Alpha is another
+    /// field, not opacity. Restore RGB before filtering or channel packing.
+    func opaqueField() -> CIImage {
+        unpremultiplyingAlpha().composited(over: CIImage(color: .black).cropped(to: extent))
+    }
+}
+
 /// The effect needs six scalar fields. Keep the normal surface pass layout
 /// by storing three fields per color texture. All reads still go through
 /// SceneArchive, including the four defaults from the user's asset library.
@@ -13,7 +21,7 @@ extension SceneResources {
         func source(_ slot: Int, _ path: String) throws -> CIImage {
             let value = try supplied[slot] ?? image(path)
             guard !value.isAnimated else { throw SceneDrawingError.unsupported("animated caustic field") }
-            return value.first
+            return value.first.opaqueField()
         }
         let cells, randomness, displacement, haze: CIImage
         do {

@@ -51,6 +51,20 @@ enum MetalLightShafts {
         float along = distance*u[10].y;
         bool linearImage = mode == 0 && u[11].w == 0;
         float value = 1;
+        if (linearImage && (flags & 2)) {
+            // The projected image pass uses two counter-moving samples.
+            // Their product gives narrow shafts without changing the
+            // authored beam width or repeating an integer lattice.
+            constexpr sampler noise(coord::normalized, address::repeat, filter::linear);
+            float2 xy = float2(x, -distance) * u[10].xy;
+            float2 a = xy * float2(0.054111f, 0.003111f) + t * float2(0.003f, -0.000375111f);
+            float2 b = xy * float2(0.07333f, 0.005967111f) - t * float2(0.0047111f, -0.0007399f);
+            float energy = field.sample(noise,a).r * field.sample(noise,b).r;
+            float softness = saturate(u[2].z);
+            float coverage = smoothstep(0.29999f * (1 - softness), 0.3f + 0.7f * softness,
+                                        pow(saturate(energy), u[11].z)) * fade * (1 - distance);
+            return mix(u[7],u[8],distance) * (coverage * u[2].x * u[0].z);
+        }
         if (linearImage) {
             // An image's parallel shafts sample a continuous strip. Do not
             // wrap the field at the sides of the quad or quantize its scale.

@@ -94,25 +94,6 @@ extension WorkshopFilter {
             return background.applyingFilter("CIDisplacementDistortion", parameters: [
                 "inputDisplacementImage": texture, kCIInputScaleKey: (f.scalar("strength", 0.05) * w).clamped(to: -256...256)
             ])
-        case .cloudmotion:
-            guard let map else { throw SceneDrawingError.invalid("cloud motion") }
-            let angle = f.scalar("direction")
-            let shift = (f.time * f.scalar("speed", 0.02)).truncatingRemainder(dividingBy: 1)
-            let grain = f.scalar("granularity", 1).clamped(to: 0.05...8)
-            let width = w / f.scalar("granularityhorizontal", 1).clamped(to: 0.05...8)
-            let tile = map.applyingFilter("CIAffineTile", parameters: [
-                kCIInputTransformKey: CGAffineTransform(translationX: cos(angle) * shift * width,
-                                                        y: sin(angle) * shift * h / grain)
-                    .scaledBy(x: width / map.extent.width, y: h / (grain * map.extent.height))
-            ])
-            let x = cos(angle), y = sin(angle)
-            let displacement = tile.applyingFilter("CIColorMatrix", parameters: [
-                "inputRVector": CIVector(x: x, y: 0, z: 0, w: 0), "inputGVector": CIVector(x: y, y: 0, z: 0, w: 0),
-                "inputBiasVector": CIVector(x: 0.5 * (1 - x), y: 0.5 * (1 - y), z: 0, w: 0)
-            ])
-            return input.clampedToExtent().applyingFilter("CIDisplacementDistortion", parameters: [
-                "inputDisplacementImage": displacement, kCIInputScaleKey: (f.scalar("amount", 0.01) * h).clamped(to: -256...256)
-            ])
         case .periodicshake:
             let duration = f.scalar("duration", 1).clamped(to: 0.001...1000)
             let cycle = duration + f.scalar("period", 1).clamped(to: 0...1000)

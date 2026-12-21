@@ -1,11 +1,50 @@
 // SPDX-License-Identifier: MIT
 
 import Foundation
+import SceneInput
+
+extension SceneResources {
+    /// Published scenes normally flatten the effect's materials directory.
+    /// An installed editor keeps them beside the effect's own manifest.
+    func waterMap(ripple: Bool) throws -> Texture? {
+        let effect = ripple ? "waterripple" : "waterflow"
+        let map = ripple ? "effects/waterripplenormal" : "effects/waterflowphase"
+        for name in [map, "effects/\(effect)/materials/\(map)"] {
+            do { return try image(name) }
+            catch SceneInputError.missing { continue }
+        }
+        return nil
+    }
+}
 
 /// Water passes operate in the layer's top-origin texture space. Precompute
 /// the common clocks once per draw, independently of the output resolution.
 enum SurfaceWater {
-    static func flow(into values: inout [SIMD4<Float>]) {
+    enum FlowStyle { case single, linear, feathered }
+
+    /// The effect manifest kept version 1 across several layouts. Earlier
+    /// exports declare the speed control on the fragment stage. The oldest
+    /// also used a phase scale of one and only one pair of texture taps.
+    /// Inspect only bounded editor annotations, never execute the program.
+    static func flowStyle(in archive: SceneArchive) -> FlowStyle {
+        guard let data = try? archive.shaderData(at: "shaders/effects/waterflow.frag") else { return .feathered }
+        struct Control: Decodable {
+            let material: String
+            let `default`: Double
+        }
+        let decoder = JSONDecoder()
+        var controls: [String: Double] = [:]
+        for line in data.split(separator: UInt8(ascii: "\n")) where line.count <= 1024 {
+            guard let annotation = line.firstIndex(of: UInt8(ascii: "{")),
+                  let field = try? decoder.decode(Control.self, from: Data(line[annotation...])) else { continue }
+            controls[field.material] = field.default
+        }
+        guard controls["speed"] != nil, controls["strength"] != nil, controls["feather"] == nil,
+              let phase = controls["phasescale"] else { return .feathered }
+        return phase == 1 ? .single : .linear
+    }
+
+    static func flow(into values: inout [SIMD4<Float>], style: FlowStyle = .feathered) {
         let cycle = Double(values[0].y) * Double(values[1].x)
         let softness = Double(values[4].x).clamped(to: 0.0001...0.5)
         guard cycle.isFinite, softness.isFinite else { return }
@@ -17,7 +56,8 @@ enum SurfaceWater {
             let a = time - floor(time) - 0.5
             let b = a + (a < 0 ? 0.5 : -0.5)
             let k = (0.5 + (abs(a) - 0.25) / softness).clamped(to: 0...1)
-            values[5 + i] = SIMD4(Float(a), Float(b), Float(k * k * (3 - 2 * k)), 0)
+            let weight = style == .feathered ? k * k * (3 - 2 * k) : 2 * abs(a)
+            values[5 + i] = SIMD4(Float(a), Float(b), Float(weight), style == .single ? 1 : 0)
         }
     }
 

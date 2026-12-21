@@ -154,7 +154,8 @@ struct EditorSceneEffects: Sendable, Equatable {
         passes = Parameter.read(object)
         material = (object["material"] as? Object).map(Parameter.read) ?? []
         // An unfamiliar or oversized stack is left intact even when another field is saved.
-        guard let effects = (object["effects"] ?? [Object]()) as? [Object], effects.count <= 64 else {
+        let source: Any = object["effects"] is NSNull ? [Object]() : object["effects"] ?? [Object]()
+        guard let effects = source as? [Object], effects.count <= 64 else {
             stack = []
             editable = false
             return
@@ -185,7 +186,7 @@ struct EditorSceneEffects: Sendable, Equatable {
     }
 
     func apply(to object: inout Object) throws {
-        if editable, !stack.isEmpty || object["effects"] != nil {
+        if editable, !stack.isEmpty || object["effects"] is [Object] {
             guard stack.count <= 64, stack.reduce(0, { $0 + $1.source.count }) <= 16_777_216 else {
                 throw EditorFailure("This layer has too many effects.")
             }
@@ -220,20 +221,55 @@ struct EditorSceneEffects: Sendable, Equatable {
 
     static let presets: [Effect] = {
         func effect(_ name: String, _ key: String, _ passes: Object...) -> Effect? {
-            Effect(["name": name, "file": "effects/\(key)/effect.json",
-                    "passes": passes.map { ["constantshadervalues": $0] }])
+            var stages: [Object] = passes.map { ["constantshadervalues": $0] }
+            // A new Shake has no painted direction field yet. A white
+            // map gives a uniform diagonal displacement across the layer.
+            if key == "shake" { stages[0]["textures"] = [NSNull(), "util/white"] as [Any] }
+            if key == "shine" { stages[3]["combos"] = ["VERTICAL": 1] }
+            if key == "localcontrast" { stages[2]["combos"] = ["VERTICAL": 1] }
+            return Effect(["name": name, "file": "effects/\(key)/effect.json", "passes": stages])
         }
         return [
             effect("Tint", "tint", ["color": "1 0.65 0.4", "alpha": 0.6]),
             effect("Opacity", "opacity", ["alpha": 0.7]),
             effect("Blur", "blur", ["scale": "3 3"], ["scale": "3 3"]),
+            effect("Local Contrast", "localcontrast", [:], ["scale": "1 1"], ["scale": "1 1"], ["strength": 1]),
             effect("Pulse", "pulse", ["speed": 2, "amount": 0.35, "bounds": "0 1"]),
             effect("Shake", "shake", ["speed": 1, "strength": 0.1, "friction": "1 1"]),
             effect("Scroll", "scroll", ["speedx": 0.05, "speedy": 0, "repeat": "1 1"]),
-            effect("Spin", "spin", ["speed": 0.1, "size": 2, "center": "0.5 0.5"]),
-            effect("Water Waves", "waterwaves", ["speed": 5, "strength": 0.1, "scale": 0.01, "direction": 0]),
+            effect("Spin", "spin", ["speed": 1, "size": 0.4, "center": "0.5 0.5", "ratio": 1,
+                                    "angle": 0, "phase": 0, "feather": 0.002]),
+            effect("Water Waves", "waterwaves", ["speed": 5, "strength": 0.1, "scale": 200,
+                                                  "direction": 0, "exponent": 1]),
+            effect("Water Overlay", "wateroverlay", ["animationspeed": 0.5, "strength": 0.3, "scale": 0.666]),
+            effect("Water Ripple", "waterripple", ["animationspeed": 0.15, "ripplestrength": 0.1,
+                                                     "scale": 1, "scrolldirection": 0, "scrollspeed": 0, "ratio": 1]),
+            effect("Water Caustics", "watercaustics", ["speed": 1, "brightness": 1, "granularity": 2,
+                                                         "distortion": 1, "glow": 0.5, "alpha": 0.6]),
+            effect("Cursor Ripple", "cursorripple", ["ripplescale": 1], ["ripplespeed": 1, "rippledecay": 1],
+                   ["ripplestrength": 1]),
+            effect("Cloud Motion", "cloudmotion", ["speed": 0.02, "amount": 0.1, "granularity": 2,
+                                                   "direction": Double.pi / 2, "granularityhorizontal": 0.5]),
             effect("Foliage Sway", "foliagesway", ["speeduv": 5, "strength": 0.4, "scale": 0.05]),
-            effect("Chromatic Aberration", "chromaticaberration", ["strength": 0.05, "centerfalloff": 1, "center": "0.5 0.5"])
+            effect("Chromatic Aberration", "chromaticaberration", ["strength": 0.05, "centerfalloff": 1, "center": "0.5 0.5"]),
+            effect("Fisheye", "fisheye", ["distortion": 0.35, "size": 1, "center": "0.5 0.5"]),
+            effect("Twirl", "twirl", ["amount": 0.4, "size": 0.5, "center": "0.5 0.5", "speed": 1, "feather": 0.5]),
+            effect("Reflection", "reflection", ["alpha": 1, "direction": 0, "offset": 0]),
+            effect("God Rays", "godrays", ["raylength": 0.15, "rayintensity": 1, "raythreshold": 0.4,
+                                           "center": "0.5 0.5", "color": "1 1 1", "noisespeed": 0.15]),
+            effect("Light Shafts", "lightshafts", ["rayspeed": 0.3, "rayscale": "1 1", "colorwintensity": 0.5,
+                                                   "rayfeather": "0.2 0.1", "colorastart": "1 1 1", "colorend": "1 1 1"]),
+            effect("Shine", "shine", ["raythreshold": 0.5, "noiseamount": 0.4, "noisescale": 3, "noisespeed": 0.15],
+                   ["raylength": 0.1, "rayintensity": 0.25, "direction": 0, "speed": 0, "color": "1 1 1"],
+                   ["scale": "1 1"], [:], [:]),
+            effect("Shimmer", "shimmer", ["brightness": 1, "color": "1 1 1", "speed": 1, "delay": 2,
+                                           "direction": Double.pi / 2, "offset": 0, "granularity": 1]),
+            effect("Glitter", "glitter", ["speed": 1, "density": 0.5],
+                   ["scale": 1, "alpha": 1, "color": "1 1 1"]),
+            effect("Color Key", "colorkey", ["color": "0 1 0", "tolerance": 0.1, "fuzziness": 0.05, "alpha": 1]),
+            effect("Perspective", "perspective", ["point0": "0 0", "point1": "1 0", "point2": "0.9 1", "point3": "0.1 1"]),
+            effect("VHS", "vhs", ["speed": 1, "strength": 1, "scale": 0.3, "distortionstrength": 1, "chromatic": 0.3]),
+            effect("Film Grain", "filmgrain", ["speed": 1, "strength": 0.05, "scale": 1, "exponent": 0.5])
         ].compactMap { $0 }
     }()
 }

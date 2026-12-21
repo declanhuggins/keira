@@ -78,11 +78,14 @@ enum SurfaceMotion {
         return all(isfinite(coord));
     }
 
-    float2 transverseWave(float2 coord, float phase, constant float4 *u) {
+    float2 transverseWave(float2 coord, float phase, float amplitude, constant float4 *u) {
         if (u[5].y > 0 && !projectSurface(coord, u)) return 0;
         float2 axis = float2(-sin(u[4].x), cos(u[4].x));
         float seconds = u[0].y;
-        float offset = waveProfile(seconds * u[1].x + phase + dot(coord,axis) * u[3].x, u[6].x);
+        // Earlier waves vary with distance along the propagation axis.
+        // Newer four-corner projections already changed the coordinates.
+        float depth = abs(dot(coord - 0.5f, axis)) * u[5].z;
+        float offset = waveProfile(seconds * u[1].x + phase + dot(coord,axis) * (u[3].x + depth), u[6].x);
         if (u[5].x == 1) {
             float2 second = float2(-sin(u[9].x), cos(u[9].x));
             float cycle = (seconds + u[10].x) * u[7].x + dot(coord,second) * u[8].x;
@@ -90,7 +93,7 @@ enum SurfaceMotion {
         }
         // Motion is perpendicular to propagation. Undo the top-down Y
         // convention when returning a displacement for the Metal sampler.
-        return axis.yx * offset;
+        return axis.yx * (offset * (amplitude + depth));
     }
 
     float sumBands(float4 levels, float power) {
@@ -132,7 +135,7 @@ enum SurfaceMotion {
             return foliageMotion(coord, noise, extent, rotation, strength, u);
         }
         float phase = (flags & 2) ? map.sample(edge,uv).r * 2 * M_PI_F : 0;
-        if (mode == 2) return transverseWave(coord, phase, u) * (strength * strength);
+        if (mode == 2) return transverseWave(coord, phase, strength * strength, u);
         if (!(flags & 1)) return 0;
         float2 axis = (surfaceVector(mask.sample(edge, uv), flags) - 0.498f) * float2(2, -2);
         return axis * shakeProgress(u[0].y * u[1].x, phase, u) * (strength * strength);

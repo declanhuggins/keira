@@ -237,24 +237,8 @@ struct ParticleRope {
 
 /// Map successive births onto a line or circle in the emitter's local plane.
 struct ParticleSequence {
-    private struct Point {
-        let offset: Vector
-        let tracksCursor: Bool
-        init(id: Int, points: [Object], bindings: Bindings) throws {
-            let point = try points.first { try bindings.scalar($0, "id") == Double(id) }
-            guard id == 0 || point != nil else { throw SceneDrawingError.invalid("sequence control point") }
-            let values = point ?? [:]
-            offset = try bindings.vector(values, "offset")
-            guard let flags = try Int(exactly: bindings.scalar(values, "flags")), (0...3).contains(flags) else {
-                throw SceneDrawingError.invalid("sequence point flags")
-            }
-            tracksCursor = try bindings.scalar(values, "locktopointer", Double(flags & 1)) != 0
-        }
-        func position(_ cursor: Vector?) -> Vector { offset + (tracksCursor ? cursor ?? .zero : .zero) }
-    }
-
-    private let start: Point
-    private let end: Point?
+    private let start: ParticleAnchor
+    private let end: ParticleAnchor?
     private let count: Int
     private let mirror: Bool
     private let bounds: Vector
@@ -277,19 +261,20 @@ struct ParticleSequence {
               (0...31).contains(first), (0...31).contains(last) else {
             throw SceneDrawingError.invalid("sequence control point")
         }
-        start = try Point(id: first, points: points, bindings: bindings)
-        end = try circle ? nil : Point(id: last, points: points, bindings: bindings)
+        start = try ParticleAnchor(id: first, points: points, bindings: bindings)
+        end = try circle ? nil : ParticleAnchor(id: last, points: points, bindings: bindings)
         lowSpeed = try bindings.vector(item, "speedmin")
         highSpeed = try bindings.vector(item, "speedmax", lowSpeed)
     }
 
-    func apply(birth: Int, pointer: Vector?, position: inout Vector, random: inout ParticleRandom) -> Vector {
+    func apply(birth: Int, pointer: Vector?, points: [Int: Vector] = [:],
+               position: inout Vector, random: inout ParticleRandom) -> Vector {
         let period = end == nil ? count : count - 1
         let index = mirror ? period - abs(birth % (2 * period) - period) : birth % count
         let ratio = bounds.x + (bounds.y - bounds.x) * Double(index) / Double(period)
-        let anchor = start.position(pointer)
+        let anchor = start.position(pointer, points)
         if let end {
-            position += anchor + (end.position(pointer) - anchor) * ratio
+            position += anchor + (end.position(pointer, points) - anchor) * ratio
             return .zero
         }
         let angle = ratio * 2 * .pi

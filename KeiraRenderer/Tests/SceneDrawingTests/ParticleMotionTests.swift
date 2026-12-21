@@ -49,6 +49,13 @@ final class ParticleMotionTests: XCTestCase {
         return try SceneComposition(archive: SceneArchive(manifestURL: url))
     }
 
+    func testEmitterBrightnessScalesRGBWithoutChangingCoverage() throws {
+        let scene = try scene(overrides: ["brightness": 0.5])
+        let image = try render(scene, at: 0)
+        XCTAssertEqual(red(image, 50, 40), 128, accuracy: 2)
+        XCTAssertEqual(image[(40 * 100 + 50) * 4 + 2], 0)
+    }
+
     func testSceneWindDriftsInWorldSpaceAndRespectsLiveEnablement() throws {
         let wind: Object = ["windenabled": ["value": 1, "user": "wind"],
                             "winddirection": "3 4 0", "windstrength": 10]
@@ -248,6 +255,19 @@ final class ParticleMotionTests: XCTestCase {
         XCTAssertEqual(red(try render(animated, at: 1), 50, 40), 0)
         let plain = try scene(initializers: [range], material: "white.png", overrides: ["colorn": "1 1 1"])
         XCTAssertEqual(red(try render(plain, at: 0), 50, 40), 95, accuracy: 1)
+    }
+
+    func testExplicitOpacityTintsSpawnAndSpriteWhileKeepingTheRandomRange() throws {
+        let range: Object = ["name": "colorrandom", "min": "159 128 64", "max": "160 128 64"]
+        func sample(_ overrides: Object) throws -> Int {
+            let graph = try scene(initializers: [range], material: "white.png", overrides: overrides)
+            return Int(red(try render(graph, at: 0), 50, 40))
+        }
+        let picker = "0.5 1 1"
+        XCTAssertEqual(try sample(["colorn": picker]), 80, accuracy: 1)
+        XCTAssertEqual(try sample(["colorn": picker, "alpha": 1]), 40, accuracy: 1)
+        XCTAssertEqual(try sample(["colorn": picker, "alpha": 0.5]), 20, accuracy: 1)
+        XCTAssertEqual(try sample(["alpha": 0.5]), 80, accuracy: 1)
     }
 
     func testLegacyExportWithoutEmitterIDUsesClockwiseRadiansForScalarAndVectorAngles() throws {

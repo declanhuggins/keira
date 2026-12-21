@@ -464,6 +464,17 @@ final class SceneImageMaterialTests: XCTestCase {
         XCTAssertEqual(try pixel(clipped, at: .pi / 2 + 0.05, x: 10), red)
     }
 
+    func testLegacyWaterPerspectiveIncreasesTravelAwayFromTheCenterLine() throws {
+        let settings: Object = ["speed": 1, "strength": 0.03, "scale": 0, "direction": 0, "perspective": 0.2]
+        let wave = try movement("waterwaves", settings, ["white.png"])
+        let projected = try movement("waterwaves", settings, ["white.png"], combos: ["PERSPECTIVE": 1])
+        let red: [UInt8] = [255, 0, 0, 255], blue: [UInt8] = [0, 0, 255, 255]
+        XCTAssertEqual(try pixel(wave, at: .pi / 2, x: 10), red)
+        XCTAssertEqual(try pixel(wave, at: .pi / 2, x: 10, y: 0), blue)
+        XCTAssertEqual(try pixel(wave, at: .pi / 2, x: 10, y: 23), blue)
+        XCTAssertEqual(try pixel(projected, at: .pi / 2, x: 10, y: 0), red)
+    }
+
     func testWaterWavesTravelAcrossNormalizedUVAndUsePerpendicularDisplacement() throws {
         let settings: Object = ["speed": 1, "strength": 0.32, "scale": Double.pi, "direction": 0,
                                 "speed2": 0, "scale2": 0]
@@ -502,9 +513,10 @@ final class SceneImageMaterialTests: XCTestCase {
         XCTAssertEqual(try pixel(projected, x: 6, y: 5), [255, 0, 0, 255])
     }
 
-    func testSurfaceWarpSamplesOriginalPixelCentersOnlyWhenAlwaysVisible() throws {
+    func testSurfaceWarpFiltersTheDisplacedTexelFootprintAcrossVisibilityChanges() throws {
         // The 3:1 reduction maps output pixel 12 to source pixel 37.
-        // An intermediate mip would already have mixed away the red line.
+        // The red line covers one third of the footprint. The test context
+        // reads linear RGB, so the encoded 85 and 170 become 23 and 103.
         let background = CIImage(color: .blue).cropped(to: CGRect(x: 0, y: 0, width: 72, height: 72))
         let line = CIImage(color: .red).cropped(to: CGRect(x: 37, y: 0, width: 1, height: 72))
         try context.writePNGRepresentation(of: line.composited(over: background),
@@ -516,8 +528,10 @@ final class SceneImageMaterialTests: XCTestCase {
             return try scene("genericimage", maps: ["fine.png"], flags: [:], parameters: [:], effects: [effect])
         }
         let fixed = try load(true)
-        XCTAssertEqual(try pixel(fixed), [255, 0, 0, 255])
-        XCTAssertEqual(try pixel(fixed, at: 1), [255, 0, 0, 255])
+        let sample = try pixel(fixed)
+        XCTAssertEqual(Int(sample[0]), 23, accuracy: 1)
+        XCTAssertEqual(Int(sample[2]), 103, accuracy: 1)
+        XCTAssertEqual(try pixel(fixed, at: 1), sample)
         XCTAssertEqual(try pixel(fixed, x: 11), [0, 0, 255, 255])
         let hidden = try pixel(load(false))
         XCTAssertLessThan(hidden[0], 180)

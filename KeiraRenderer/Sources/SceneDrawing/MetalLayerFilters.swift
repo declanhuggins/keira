@@ -95,6 +95,14 @@ enum MetalLayerFilters {
     float4 combineBlur(float4 base, texture2d<float> filtered, float2 p, float2 size, constant float4 *u) {
         constexpr sampler edge(address::clamp_to_edge, filter::linear);
         int mode = int(u[3].x);
+        if (u[10].z > 0) {
+            // Local Contrast adds the difference from the neighborhood
+            // mean. Unpremultiply the mean to avoid halos at cutouts.
+            float4 mean = filtered.sample(edge, p);
+            float3 detail = base.rgb - mean.rgb * (base.a / max(0.000001f, mean.a));
+            if (u[10].z == 2) detail = float3(dot(detail, float3(0.2126f, 0.7152f, 0.0722f)));
+            return float4(max(float3(0), base.rgb + u[10].y * detail), base.a);
+        }
         float4 layer = filtered.sample(edge,p - (mode == 0 ? float2(0) : u[3].zw / size));
         layer.rgb *= u[2].rgb;
         if (u[0].z == 0) {

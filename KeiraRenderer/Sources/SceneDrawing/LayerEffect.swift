@@ -127,25 +127,35 @@ struct LayerEffect {
         return passes
     }
 
+    // Some saved combine passes spell out the original incoming texture.
+    // Resolve only the owner's two scratch buffers, never an arbitrary RT.
+    static func isLocalSampler(_ item: Any, layerID: Int?) -> Bool {
+        guard let id = layerID, id >= 0, let name = (item as? String)?.lowercased() else { return false }
+        let prefix = "_rt_imagelayercomposite_\(id)_"
+        return name == prefix + "a" || name == prefix + "b"
+    }
+
     init?(_ original: Object, bindings: Bindings, resources: SceneResources, layerID: Int? = nil) throws {
         visible = try bindings.track(original, "visible", .white)
         if visible.isConstant && visible.at(0).x == 0 { return nil }
         let originalPath = try original.text("file")
-        let effect = try WorkshopEffect.resolve(path: originalPath, effect: original, resources: resources, layerID: layerID) ?? original
+        let stock = try StockEffectParameters.resolve(original, path: originalPath)
+        let effect = try WorkshopEffect.resolve(path: originalPath, effect: stock, resources: resources, layerID: layerID) ?? stock
         let path = try effect.text("file")
         let parts = path.lowercased().split(separator: "/", omittingEmptySubsequences: false)
         guard parts.count >= 3, parts[0] == "effects", parts.last == "effect.json" else {
             throw SceneDrawingError.unsupported("layer effect \(path)")
         }
-        let names = ["blurprecise": "blur", "localcontrast": "sharpen"]
+        let names = ["blurprecise": "blur", "localcontrast": "sharpen", "refract": "refraction"]
         let name = names[String(parts[1])] ?? String(parts[1])
         let operation = parts.count == 3 ? Operation(rawValue: name) ?? .custom : .custom
         self.operation = operation
         let fluidLayout = path.lowercased() == FluidEffect.path
         let authored = try effect.objects("passes", limit: fluidLayout ? FluidEffect.passCount : 16)
         let parameters0 = authored.first?["constantshadervalues"] as? Object ?? [:]
-        if operation == .blur && parts[1] == "blur" && authored.count == 4 {
-            coarseBlur = try CompositionBlur(authored, bindings: bindings, resources: resources)
+        if parts.count == 3, authored.count == 4, parts[1] == "blur" || parts[1] == "localcontrast" {
+            coarseBlur = try CompositionBlur(authored, bindings: bindings, resources: resources, layerID: layerID,
+                                             localContrast: parts[1] == "localcontrast")
         } else if fluidLayout {
             fluid = try FluidEffect(effect, passes: authored, resources: resources)
         } else if name == "tintwave", let pass = try SampledEffectLayout.tint.resolve(
@@ -153,11 +163,13 @@ struct LayerEffect {
         ) {
             surface = try SurfaceEffect(kind: .sampledTint, passes: [pass], bindings: bindings, resources: resources)
         } else if parts.count == 3, WorkshopFilter.names.contains(name) {
-            filter = try WorkshopFilter(name: name, passes: authored, bindings: bindings, resources: resources)
+            filter = try WorkshopFilter(name: name, passes: authored, bindings: bindings, resources: resources, layerID: layerID)
         } else if parts.count == 3, name == "audiobars" {
             audioBars = try WorkshopAudioBars(passes: authored, bindings: bindings)
         } else if parts.count == 3, name == "colorgrading" {
             colorGrade = try WorkshopColorGrade(passes: authored, bindings: bindings, resources: resources)
+        } else if originalPath.lowercased() == "effects/blendgradient/effect.json" {
+            surface = try SurfaceEffect(kind: .gradientBlend, passes: authored, bindings: bindings, resources: resources)
         } else if parts.count == 3, ["blendgradient", "gradientcolor", "cutoutvignette"].contains(name) {
             gradient = try WorkshopGradient(passes: authored, bindings: bindings, resources: resources)
         } else if parts.count == 3, ["lensflaresun", "depthoffield"].contains(name) {
@@ -165,7 +177,7 @@ struct LayerEffect {
         } else if operation == .motionblur, authored.count == 2 {
             trail = try TemporalBlur(authored, bindings: bindings, resources: resources)
         } else if parts.count == 3, let kind = SurfaceEffect.Kind.names[name],
-           !(kind == .spin && parameters0["size"] == nil && parameters0["ratio"] == nil),
+           !(kind == .spin && parameters0["size"] == nil && parameters0["ratio"] == nil && parameters0["center"] == nil),
            !(kind == .fringe && parameters0["centerfalloff"] == nil && parameters0["ui_editor_properties_center_falloff"] == nil),
            !(kind == .scroll && parameters0["speed"] != nil),
            !(authored.isEmpty && (kind == .pulse || kind == .shake || kind == .scroll)) {
@@ -283,7 +295,8 @@ struct LayerEffect {
             if parameters[field] == nil { parameters[field] = raw }
         }
         if parts[1] == "localcontrast" {
-            blurScale = try bindings.track(parameters, "scale", Vector(repeating: 2), count: 2)
+            let scales = passes.compactMap { ($0["constantshadervalues"] as? Object)?["scale"] }
+            blurScale = try bindings.track(["scale": parameters["scale"] ?? scales.first ?? "2 2"], "scale", .white, count: 2)
             let values = passes.compactMap { ($0["constantshadervalues"] as? Object)?["strength"] }
             parameters = ["strength": values.first ?? 1]
         }
@@ -364,7 +377,7 @@ struct LayerEffect {
             return try surface.apply(to: input, time: time, spectrum: spectrum, pointer: pointer,
                                      parallaxPointer: parallaxPointer, previousLayers: previousLayers, following: following,
                                      target: target, pointScroll: pointScroll, artwork: artwork, filtered: filtered,
-                                     sourceTint: sourceTint, normalized: normalized)
+                                     sourceTint: sourceTint, normalized: normalized, artworkSize: artworkSize)
         }
         let bounds = input.extent
         let value = amount.at(time).x

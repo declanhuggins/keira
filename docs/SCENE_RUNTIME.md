@@ -663,6 +663,53 @@ Known architectural limits:
 
 See the [component guide](SCENE_RENDERER_COMPONENT.md) and [licensing](../LICENSING.md) for source boundaries.
 
+### Stock effects and particle instances
+
+The MIT provider resolves known editor labels and numeric bindings before
+selecting fixed rendering passes. Blend transforms use the original image
+dimensions for pixel offsets. A gradient blend can reference another layer
+through the validated scene graph. Blur and Cursor Ripple also accept a
+reference to their own input in the corresponding stock sampler slot.
+
+[Spin](https://docs.wallpaperengine.io/en/scene/effects/effect/spin.html)
+uses radians per second for speed and fractions of a turn for phase. The
+ellipse angle changes the orientation of the rotation area. Color Pulse
+starts at the low end of a cosine cycle and applies its thresholds before
+gain. Audio-reactive, noisy and alpha-only pulses have separate behavior.
+
+[Shine](https://docs.wallpaperengine.io/en/scene/effects/effect/shine.html)
+supports up to 16 spokes and quality settings of 4, 8, 15 or 30 samples
+per spoke. The five-pass version keeps color and coverage in separate
+channels, adds energy per spoke and applies the selected blur kernel.
+The loose single-pass version uses the source matte. God Rays supports
+30 or 50 samples along the casting direction. Noise animation and the
+brightness of overlapping rays still need comparison across more scenes.
+
+[Local Contrast](https://docs.wallpaperengine.io/en/scene/effects/effect/localcontrast.html)
+uses a quarter-size image and two Gaussian passes. Its final pass adds
+per-channel or luminance detail through the authored mask. The older
+Water Waves perspective control varies displacement along the wave axis.
+A four-corner projection takes precedence. When a displaced pixel spans
+more than two source texels, the renderer filters four neighboring samples
+to reduce shimmer in fine lines.
+
+[Cloud Motion](https://docs.wallpaperengine.io/en/scene/effects/effect/cloudmotion.html),
+caustics and parallel light shafts preserve the data channels of packed noise
+fields. Water Flow supports older phase layouts. The Water Overlay wave
+timing, Glitter pattern and Shimmer profiles are approximations. Depth Shimmer
+requires a depth texture. The fixed fluid solver accepts one point or one
+line emitter with bounded settings. General framebuffer graphs remain
+unsupported. The [effect catalog](https://docs.wallpaperengine.io/en/scene/effects/overview.html)
+describes the controls available to authors. A successful preview checks
+loading and drawing only.
+
+Particle instances resolve local and world-space control point overrides
+for emission and supported operators. Pointer locks take precedence over
+instance positions. A one-axis sphere emitter preserves the sampled distance
+on either side of its origin. Compare repeated runs for fog and lighting
+effects that sample random initializers. Frame comparisons also depend on
+the reference resolution, timing, input path and recording format.
+
 ## Remaining production work
 
 - a documented provenance/similarity audit for inherited parser code;

@@ -264,7 +264,13 @@ private struct Graph {
         var lightCount = 0
         let authoredCamera = scene["camera"] as? Object
         let exported = authoredCamera?["eye"] != nil && authoredCamera?["up"] != nil
-        for object in objects {
+        // An export can keep an old HDR gain (even zero) in an SDR scene.
+        // Local scenes without this flag still support ordinary layer gain.
+        let hdrBrightness = try bindings.scalar(general, "hdr", 1) != 0
+        for var object in objects {
+            if !hdrBrightness, object.present("text") != nil || object.present("image") != nil {
+                object.removeValue(forKey: "brightness")
+            }
             var layer = try bindings.inLayer(layers.count) {
                 try Layer(object, ids: ids, resources: resources, bindings: bindings,
                           perspective: perspective, exported: exported, puppetBudget: &puppetBudget,
@@ -590,12 +596,11 @@ private struct Graph {
             rigs[index] = result
             return result
         }
-        func pose(_ index: Int) throws -> Pose {
-            if let cached = poses[index] { return cached }
+        func resolvePose(_ index: Int) throws -> Pose {
             let layer = layers[index]
             var inherited: Pose
             if let parent = layer.parent {
-                let state = try pose(parent)
+                guard let state = poses[parent] else { throw SceneDrawingError.invalid("parent pose") }
                 if let name = layer.attachment, let puppet = layers[parent].puppet {
                     let model = layers[parent].meshTransform(puppet.mesh, state: state, time: time)
                     let offset = try puppet.attachment(name, in: rig(parent))
@@ -659,6 +664,20 @@ private struct Graph {
                               cameraShift: inherited.cameraShift, attachmentAlpha: visibility)
             poses[index] = result
             return result
+        }
+
+        func pose(_ index: Int) throws -> Pose {
+            if let cached = poses[index] { return cached }
+            // Ancestors may be drawn after their children. Resolve the
+            // validated chain root-first without recursive worker frames.
+            var pending = [Int]()
+            var ancestor = layers[index].parent
+            while let parent = ancestor, poses[parent] == nil {
+                pending.append(parent)
+                ancestor = layers[parent].parent
+            }
+            for parent in pending.reversed() { _ = try resolvePose(parent) }
+            return try resolvePose(index)
         }
 
         func anchor(_ layer: Layer, at index: Int) -> CGPoint {
@@ -1326,7 +1345,7 @@ private struct Layer {
         alpha = try bindings.track(object, "alpha", .white)
         tint = try bindings.track(object, "color", .white, count: 3)
         brightness = try bindings.track(object, "brightness", .white)
-        isText = object["text"] != nil
+        isText = object.present("text") != nil
         self.perspective = try bindings.scalar(object, "perspective", perspective ? 1 : 0) != 0
         path = try ScenePath(object, bindings: bindings)
         follower = try ScenePathFollower(object, bindings: bindings)
