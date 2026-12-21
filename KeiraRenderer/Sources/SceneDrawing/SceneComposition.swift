@@ -1266,7 +1266,8 @@ private struct Graph {
             // Shader outputs already match the fitted layer size. Skip
             // re-filtering subpixel round-off when placing those textures.
             let inverse = transform.inverted()
-            let footprint = max(hypot(inverse.a, inverse.b), hypot(inverse.c, inverse.d))
+            let prefiltered = layer.isText && LayerEffect.prefilteredCaption(layer.effects, at: time)
+            let footprint = prefiltered ? 1 : max(hypot(inverse.a, inverse.b), hypot(inverse.c, inverse.d))
             let point = material.texture.nearestSampling && material.programs.isEmpty &&
                 (layer.effects.isEmpty || (layer.effects.count == 1 &&
                     layer.effects[0].scrollExtent(material.texture.first.extent, time: time) != nil))
@@ -1308,6 +1309,8 @@ private struct Graph {
             var rendered: CIImage
             if point {
                 rendered = source.samplingNearest().transformed(by: transform).cropped(to: clip)
+            } else if prefiltered {
+                rendered = source.placed(by: transform, croppedTo: clip)
             } else if let wrapped = material.texture.wrapped, layer.effects.isEmpty, material.programs.isEmpty,
                transform.b == 0, transform.c == 0, abs(transform.a) > 1 || abs(transform.d) > 1 {
                 rendered = wrapped.tint(tint, alpha: alpha).transformed(by: transform).cropped(to: clip)

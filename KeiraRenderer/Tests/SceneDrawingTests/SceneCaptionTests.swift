@@ -6,6 +6,33 @@ import XCTest
 @testable import SceneDrawing
 
 final class SceneCaptionTests: XCTestCase {
+    func testOnlyFullGaussianThenShineSkipsTheExtraCaptionReduction() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let scene = root.appendingPathComponent("scene.json")
+        try Data("{}".utf8).write(to: scene)
+        let resources = try SceneResources(SceneArchive(manifestURL: scene))
+        let bindings = try Bindings([:])
+        func effect(_ name: String, _ passes: [Object]) throws -> LayerEffect {
+            let object: Object = ["file": "effects/\(name)/effect.json", "passes": passes]
+            return try XCTUnwrap(LayerEffect(object, bindings: bindings, resources: resources))
+        }
+        func blur(_ x: String, _ y: String) throws -> LayerEffect {
+            try effect("blurprecise", [
+                ["constantshadervalues": ["scale": x]],
+                ["constantshadervalues": ["scale": y], "combos": ["VERTICAL": 1]]
+            ])
+        }
+        let soft = try blur("1.33 0", "0 1.28")
+        let glow = try effect("shine", Array(repeating: [:], count: 5))
+        XCTAssertTrue(LayerEffect.prefilteredCaption([soft, glow], at: 0))
+        XCTAssertFalse(LayerEffect.prefilteredCaption([glow, soft], at: 0))
+        XCTAssertFalse(LayerEffect.prefilteredCaption([soft], at: 0))
+        XCTAssertFalse(LayerEffect.prefilteredCaption([try blur("0.43 2", "2 2"), glow], at: 0))
+        XCTAssertFalse(LayerEffect.prefilteredCaption([try blur("2 2", "2 0"), glow], at: 0))
+    }
+
     func testCaptionEffectPaddingExtendsBothAxesWithoutReflow() throws {
         let track = SceneTextTrack(initial: "Day clock", script: nil)
         let font = CTFontCreateWithName("Helvetica" as CFString, 18, nil)

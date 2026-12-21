@@ -44,6 +44,18 @@ struct LayerEffect {
     var generatesAudioBars: Bool { audioBars != nil }
     var usesWaterCaustics: Bool { surface?.isWaterCaustics == true }
     func castsShine(at time: Double) -> Bool { surface?.isStockShine == true && visible.at(time).x != 0 }
+
+    /// A full-texel Gaussian on both axes before Shine already smooths
+    /// glyph coverage. A second mip reduction smears narrow strokes into
+    /// the glow. Keep normal filtering for masks and sub-texel kernels.
+    static func prefilteredCaption(_ effects: [LayerEffect], at time: Double) -> Bool {
+        guard effects.count == 2, effects[1].castsShine(at: time) else { return false }
+        let blur = effects[0]
+        guard blur.mask == nil, blur.visible.at(time).x != 0,
+              let x = blur.blurScale, let y = blur.verticalBlurScale,
+              x.isConstant, y.isConstant else { return false }
+        return abs(x.at(time).x) >= 1 && abs(y.at(time).y) >= 1
+    }
     var usesCursorRipple: Bool { filter?.ripple != nil }
     func clearsSilentBars(at time: Double) -> Bool {
         audioBars?.hasBaseline(at: time) == false && visible.at(time).x != 0

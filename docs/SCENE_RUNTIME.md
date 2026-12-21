@@ -742,7 +742,9 @@ On lit image planes the layer and material opacity enter the five-pass
 Shine threshold together. Small inputs keep native texels within the
 shared detail budget. Text padding surrounds the raster with transparent
 pixels before filtering. An additive ray in this margin contributes only
-its emitted color and coverage.
+its emitted color and coverage. When an unmasked, fixed two-axis Precise
+Blur with at least one texel of spacing precedes Shine on text, the final
+placement samples that filtered result directly to preserve thin strokes.
 
 [Adjustable compositions](https://docs.wallpaperengine.io/en/scene/effects/introduction.html)
 can filter a local rectangle of the painted scene, including adjacent
