@@ -19,8 +19,48 @@ struct PropertyUpdate: Decodable {
 }
 
 struct PointerUpdate: Decodable {
+    enum Phase: String, Decodable { case move, down, up }
     let x: Double
     let y: Double
+    let phase: Phase?
+}
+
+/// A preview's host can write a press and release in the same pipe read.
+/// Coalesce movement, but keep each edge at its own position for hit testing.
+struct PreviewPointer {
+    struct Sample {
+        let position: CGPoint
+        let down: Bool
+    }
+
+    private var latest: Sample?
+    private var edges = [Sample]()
+
+    mutating func accept(_ update: PointerUpdate) -> Bool {
+        guard (0...1).contains(update.x), (0...1).contains(update.y) else { return false }
+        let wasDown = latest?.down ?? false
+        let down = switch update.phase ?? .move {
+        case .move: wasDown
+        case .down: true
+        case .up: false
+        }
+        let sample = Sample(position: CGPoint(x: update.x, y: update.y), down: down)
+        latest = sample
+        if down != wasDown {
+            if edges.count == 8 {
+                // Drop the oldest complete gesture. Retain a release for a
+                // press already delivered to the scene, even under overload.
+                let start = edges[0].down ? 0 : 1
+                edges.removeSubrange(start..<(start + 2))
+            }
+            edges.append(sample)
+        }
+        return true
+    }
+
+    mutating func nextFrame() -> Sample? {
+        edges.isEmpty ? latest : edges.removeFirst()
+    }
 }
 
 struct MuteUpdate: Decodable { let muted: Bool }

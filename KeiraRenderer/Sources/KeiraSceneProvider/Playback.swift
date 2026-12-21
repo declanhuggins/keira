@@ -100,6 +100,7 @@ final class Playback {
     private var pipe: DispatchSourceRead?
     private var commands = CommandFramer()
     private var pointer: CGPoint?
+    private var previewPointer = PreviewPointer()
     private var paused = false
     private var needsFrame = false
 
@@ -263,14 +264,19 @@ final class Playback {
     }
 
     private func frame(consumingQueue: MTLCommandQueue?) throws -> SceneFrames.Frame {
+        var down = false
         if config.interaction {
             let mouse = NSEvent.mouseLocation
             pointer = CGPoint(x: (mouse.x - screenRect.minX) / screenRect.width,
                               y: (screenRect.maxY - mouse.y) / screenRect.height)
+            down = (NSEvent.pressedMouseButtons & 1) != 0
+        } else if config.previewPointer, let sample = previewPointer.nextFrame() {
+            pointer = sample.position
+            down = sample.down
         }
         let frame = try frames.frame(at: clock.seconds, bounds: bounds, scale: budget.scale,
                                      pointer: pointer, spectrum: spectrum,
-                                     pointerDown: config.interaction && (NSEvent.pressedMouseButtons & 1) != 0,
+                                     pointerDown: down,
                                      consumingQueue: consumingQueue)
         let commands = frames.composition.consumeSoundCommands()
         if !commands.isEmpty { frames.composition.soundtrack.apply(commands) }
@@ -398,8 +404,7 @@ final class Playback {
             case "preview-pointer-v1":
                 guard config.previewPointer else { return }
                 let point = try decoder.decode(PointerUpdate.self, from: data)
-                guard (0...1).contains(point.x), (0...1).contains(point.y) else { return }
-                pointer = CGPoint(x: point.x, y: point.y)
+                guard previewPointer.accept(point) else { return }
             case "set-presentation-v1":
                 let changes = try decoder.decode(LivePresentation.self, from: data)
                 frames.configure(try changes.applying(to: config))
@@ -470,6 +475,7 @@ final class Playback {
                 // previous surface, audio, clock or animation state.
                 frames.composition.soundtrack.setPlayback(paused: true, muted: true, volume: 0, rate: 1)
                 frames = prepared.graph
+                previewPointer = PreviewPointer()
                 desktopFrames = DesktopFrameQueue()
                 clock = SceneFrameClock()
                 spectrum = []

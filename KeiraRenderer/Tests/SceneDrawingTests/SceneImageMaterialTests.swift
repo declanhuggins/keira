@@ -38,13 +38,14 @@ final class SceneImageMaterialTests: XCTestCase {
     }
 
     private func scene(_ shader: String, maps: [Any], flags: Object, parameters: Object,
-                       lights: [Object] = [], reflections: Bool = true, effects: [Object] = []) throws -> SceneComposition {
+                       lights: [Object] = [], reflections: Bool = true, effects: [Object] = [],
+                       ambient: String = "0 0 0") throws -> SceneComposition {
         let material = directory.appendingPathComponent("surface.json")
         let pass: Object = ["shader": shader, "textures": maps, "combos": flags,
                             "blending": "translucent", "constantshadervalues": parameters]
         try JSONSerialization.data(withJSONObject: ["passes": [pass]]).write(to: material)
         let general: Object = ["orthogonalprojection": ["width": 24, "height": 24],
-                               "ambientcolor": "0 0 0", "clearcolor": "0 1 0"]
+                               "ambientcolor": ambient, "clearcolor": "0 1 0"]
         let layer: Object = ["image": "surface.json", "size": "24 24", "effects": effects]
         let scene: Object = ["objects": [layer] + lights, "general": general]
         let url = directory.appendingPathComponent("scene.json")
@@ -58,6 +59,31 @@ final class SceneImageMaterialTests: XCTestCase {
         context.render(image, toBitmap: &bytes, rowBytes: 4, bounds: CGRect(x: x, y: y, width: 1, height: 1),
                        format: .RGBA8, colorSpace: nil)
         return bytes
+    }
+
+    func testInstancedImageUsesItsOwnLocalArtworkWhenMediaIsUnavailable() throws {
+        let pass: Object = ["shader": "genericimage2", "textures": ["white.png"], "combos": ["version": 2]]
+        let material: Object = ["passes": [pass]]
+        let descriptor: Object = ["instanced": true, "solidlayer": true, "material": "shared.json"]
+        try JSONSerialization.data(withJSONObject: material).write(to: directory.appendingPathComponent("shared.json"))
+        try JSONSerialization.data(withJSONObject: descriptor).write(to: directory.appendingPathComponent("model.json"))
+        func load(_ overrides: [Any]) throws -> SceneComposition {
+            let thumbnail = ["type": "system", "name": "$mediaThumbnail"]
+            let instance: Object = ["textures": overrides, "usertextures": [thumbnail]]
+            let first: Object = ["image": "model.json", "size": "12 24", "origin": "6 12", "instance": instance]
+            let second: Object = ["image": "model.json", "size": "12 24", "origin": "18 12",
+                                  "instance": ["textures": [NSNull()]]]
+            let general: Object = ["orthogonalprojection": ["width": 24, "height": 24]]
+            let url = directory.appendingPathComponent("scene.json")
+            try JSONSerialization.data(withJSONObject: ["objects": [first, second], "general": general]).write(to: url)
+            return try SceneComposition(archive: SceneArchive(manifestURL: url))
+        }
+        let scene = try load(["red.png"])
+        XCTAssertEqual(try pixel(scene, x: 6), [255, 0, 0, 255])
+        XCTAssertEqual(try pixel(scene, x: 18), [255, 255, 255, 255])
+        XCTAssertThrowsError(try load(["../outside.png"]))
+        XCTAssertThrowsError(try load(Array(repeating: "red.png", count: 17)))
+        XCTAssertThrowsError(try load([true]))
     }
 
     func testGenericImage4EmissiveColorMaskAndTimeline() throws {
@@ -86,6 +112,24 @@ final class SceneImageMaterialTests: XCTestCase {
         XCTAssertEqual(try color(packed, ["emissivebrightness": 0]), [0, 0, 0, 255])
         XCTAssertEqual(try color(["red.png", NSNull(), "clear.png"]), [0, 0, 0, 255])
         XCTAssertEqual(try color(["red.png"]), [0, 0, 0, 255])
+    }
+
+    func testPackedEmissionCompetesWithDirectLightAndPreservesAmbient() throws {
+        try requireMeshOutput()
+        func sample(_ emission: Double, lit: Bool, ambient: String = "0.15 0.15 0.15") throws -> Int {
+            let lights: [Object] = lit ? [["light": "directional", "intensity": 1]] : []
+            let material = try scene("genericimage4", maps: ["white.png", NSNull(), "black.png"],
+                                     flags: ["LIGHTING": 1], parameters: ["emissivebrightness": emission],
+                                     lights: lights, ambient: ambient)
+            return Int(try pixel(material)[0])
+        }
+        let direct = try sample(0, lit: true)
+        let glow = try sample(0.6, lit: false)
+        XCTAssertGreaterThan(direct, try sample(0.1, lit: false))
+        XCTAssertGreaterThan(glow, direct)
+        XCTAssertGreaterThan(glow, try sample(0.6, lit: false, ambient: "0 0 0"))
+        XCTAssertEqual(try sample(0.1, lit: true), direct, accuracy: 1)
+        XCTAssertEqual(try sample(0.6, lit: true), glow, accuracy: 1)
     }
 
     func testVHSZeroStrengthAndSeparatedChannelsPreserveCoverage() throws {
@@ -421,21 +465,40 @@ final class SceneImageMaterialTests: XCTestCase {
         XCTAssertEqual(try pixel(scene, at: 4, x: 5), [255, 255, 255, 255])
     }
 
+    private func rg88(_ x: UInt8, _ y: UInt8) throws -> String {
+        var tex = Data("TEXV0005\0TEXI0001\0".utf8)
+        func words(_ values: [UInt32]) {
+            for word in values { withUnsafeBytes(of: word.littleEndian) { tex.append(contentsOf: $0) } }
+        }
+        words([8, 2, 1, 1, 1, 1, 0])
+        tex.append(contentsOf: "TEXB0003\0".utf8)
+        words([1, .max, 1, 1, 1, 0, 0, 2])
+        tex.append(contentsOf: [x, y])
+        let name = "flow-\(x)-\(y).tex"
+        try tex.write(to: directory.appendingPathComponent(name))
+        return name
+    }
+
+    func testRG88ImagePlaneNormalReconstructsFrontFacingZ() throws {
+        try requireMeshOutput()
+        func brightness(_ maps: [Any]) throws -> Int {
+            let image = try scene("genericimage4", maps: maps, flags: ["LIGHTING": 1],
+                                  parameters: [:], lights: [["light": "directional", "intensity": 2]])
+            return Int(try pixel(image)[0])
+        }
+        let flat = try brightness(["white.png"])
+        let neutral = try brightness(["white.png", rg88(128, 128)])
+        let sideways = try brightness(["white.png", rg88(128, 255)])
+        XCTAssertGreaterThan(flat, 40)
+        XCTAssertEqual(neutral, flat, accuracy: 3)
+        XCTAssertLessThan(sideways, flat / 3)
+    }
+
     func testRG88ShakeHonorsNeutralDirectionAndIndependentChannels() throws {
         // Real two-channel TEX data enters Core Image as gray plus alpha.
         // A neutral vector must never drag an entire layer with it.
         func shake(_ x: UInt8, _ y: UInt8) throws -> SceneComposition {
-            var tex = Data("TEXV0005\0TEXI0001\0".utf8)
-            func words(_ values: [UInt32]) {
-                for var word in values { withUnsafeBytes(of: &word) { tex.append(contentsOf: $0) } }
-            }
-            words([8, 2, 1, 1, 1, 1, 0])
-            tex.append(contentsOf: "TEXB0003\0".utf8)
-            words([1, .max, 1, 1, 1, 0, 0, 2])
-            tex.append(contentsOf: [x, y])
-            let name = "flow-\(x)-\(y).tex"
-            try tex.write(to: directory.appendingPathComponent(name))
-            return try movement("shake", ["strength": 0.4], [name], combos: ["DIRECTION": 1])
+            try movement("shake", ["strength": 0.4], [rg88(x, y)], combos: ["DIRECTION": 1])
         }
         let neutral = try shake(127, 127)
         for time in [0, Double.pi / 2, Double.pi] {

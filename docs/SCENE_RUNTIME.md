@@ -675,12 +675,33 @@ reference to their own input in the corresponding stock sampler slot.
 uses radians per second for speed and fractions of a turn for phase. The
 ellipse angle changes the orientation of the rotation area. Color Pulse
 starts at the low end of a cosine cycle and applies its thresholds before
-gain. Audio-reactive, noisy and alpha-only pulses have separate behavior.
+gain. A stock audio Pulse replaces the oscillator with a selected range
+of the 16 stereo bands. The host supplies a silent signal when audio is
+unavailable. Supported Simple Audio Bars retain their authored minimum
+height even without samples. Centered stereo bars draw each side separately.
+
+[Color Key](https://docs.wallpaperengine.io/en/scene/effects/effect/colorkey.html)
+compares straight RGB channels. Write alpha specifies the fraction of
+matched opacity that remains. Zero removes the selected color. New editor
+presets use zero. Existing projects keep their explicit values, so a
+previously created Keira preset with alpha one will now leave the color
+visible. Invert swaps the matched area and Flatten darkens semitransparent edges.
+
+Text layers share the authored row limit between explicit breaks and soft
+wraps. They only draw a requested ellipsis when truncating text. Instance
+texture overrides on solid image layers can supply idle media artwork.
+The [SceneScript guide](../KeiraRenderer/SCENESCRIPT.md) describes available
+metadata and click handlers. Preview button edges are queued between frames.
+The provider inverts the image placement for hit testing while preserving
+the raw screen position for scripts.
 
 [Shine](https://docs.wallpaperengine.io/en/scene/effects/effect/shine.html)
 supports up to 16 spokes and quality settings of 4, 8, 15 or 30 samples
 per spoke. The five-pass version keeps color and coverage in separate
-channels, adds energy per spoke and applies the selected blur kernel.
+channels, gates coverage with noise, tints each cast before clipping and
+applies the selected blur kernel. Additive rays blend the clamped highlight
+through their coverage. Packed emission on lit generic images sets a
+minimum light level. Two-channel image normals reconstruct the facing axis.
 The loose single-pass version uses the source matte. God Rays supports
 30 or 50 samples along the casting direction. Noise animation and the
 brightness of overlapping rays still need comparison across more scenes.
@@ -691,7 +712,8 @@ per-channel or luminance detail through the authored mask. The older
 Water Waves perspective control varies displacement along the wave axis.
 A four-corner projection takes precedence. When a displaced pixel spans
 more than two source texels, the renderer filters four neighboring samples
-to reduce shimmer in fine lines.
+to reduce shimmer in fine lines. A single masked wave or foliage warp fades
+the extra filtering at the boundary with stationary artwork.
 
 [Cloud Motion](https://docs.wallpaperengine.io/en/scene/effects/effect/cloudmotion.html),
 caustics and parallel light shafts preserve the data channels of packed noise
@@ -705,7 +727,12 @@ loading and drawing only.
 
 Particle instances resolve local and world-space control point overrides
 for emission and supported operators. Pointer locks take precedence over
-instance positions. A one-axis sphere emitter preserves the sampled distance
+instance positions. For pointer attraction, root emitters retain up to 256
+local observations and sample the path during integration. A seek, input
+gap or viewport change resets the history. Shared child instances still use
+the latest pointer. Sprite trails include the instantaneous velocity of
+turbulence when choosing length and orientation.
+A one-axis sphere emitter preserves the sampled distance
 on either side of its origin. Compare repeated runs for fog and lighting
 effects that sample random initializers. Frame comparisons also depend on
 the reference resolution, timing, input path and recording format.

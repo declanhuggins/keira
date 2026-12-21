@@ -84,13 +84,15 @@ public final class SceneComposition {
 
     /// Aspect-fills the output with the center of the scene. Time is in seconds.
     /// Pointer coordinates are normalized, relative to the upper left.
+    /// Presenters can supply a separate hit position in the rendered viewport
+    /// while scripts and camera controls retain the original screen position.
     /// With consumingQueue, encode all reads on that queue before requesting
     /// another frame. Omit it for snapshots, CPU reads or retained images.
     /// A presenting caller may opt into a smaller working surface on
     /// pixel-budget failure. Always present the actual returned extent.
     public func frame(at time: Double, size requested: CGSize, pointer: CGPoint?, spectrum: [Float] = [],
                       screenSize: CGSize? = nil, stretch: Bool = false, fitWorkingSet: Bool = false,
-                      pointerDown: Bool = false, date: Date? = nil,
+                      pointerDown: Bool = false, date: Date? = nil, hitPointer: CGPoint? = nil,
                       consumingQueue: MTLCommandQueue? = nil) throws -> CIImage {
         var size = requested
         guard time.isFinite, time >= 0, time < 1e12,
@@ -100,6 +102,9 @@ public final class SceneComposition {
         }
         let target = pointer ?? CGPoint(x: 0.5, y: 0.5)
         guard target.x.isFinite, target.y.isFinite else { throw SceneDrawingError.invalid("pointer") }
+        if let hitPointer, !hitPointer.x.isFinite || !hitPointer.y.isFinite || pointer == nil {
+            throw SceneDrawingError.invalid("hit pointer")
+        }
         let display = screenSize ?? requested
         if fitWorkingSet {
             if let limit = workLimit, limit.display == display, limit.stretch == stretch,
@@ -131,7 +136,8 @@ public final class SceneComposition {
             }
 
             let result = try graph.frame(time: time, size: size, offset: offset, stretch: stretch,
-                            spectrum: spectrum, cursor: cursor, pointerInput: pointer, pointerDown: pointerDown, screenSize: display,
+                            spectrum: spectrum, cursor: cursor, pointerInput: hitPointer ?? pointer,
+                            screenPointer: pointer, pointerDown: pointerDown, screenSize: display,
                             displacement: displacement, parallaxOrigin: parallaxOrigin, retry: retry,
                             reduced: size.width * 1.25 <= display.width && size.height * 1.25 <= display.height)
             graph.stream?.finishCanvas(result)
@@ -560,7 +566,7 @@ private struct Graph {
     }
 
     func frame(time: Double, size: CGSize, offset: CGPoint, stretch: Bool, spectrum: [Float], cursor: CGPoint?,
-               pointerInput: CGPoint?, pointerDown: Bool, screenSize: CGSize,
+               pointerInput: CGPoint?, screenPointer: CGPoint?, pointerDown: Bool, screenSize: CGSize,
                displacement: CGPoint, parallaxOrigin: CGPoint, retry: Bool, reduced: Bool) throws -> CIImage {
         let output = CGRect(origin: .zero, size: size)
         // An individually valid render target can still exhaust the GPU when
@@ -718,7 +724,7 @@ private struct Graph {
                 poses = Array(repeating: nil, count: layers.count)
                 rigs.removeAll(keepingCapacity: true)
             }
-            try bindings.advanceScripts(time: time, canvas: projection, size: screenSize, pointer: pointerInput,
+            try bindings.advanceScripts(time: time, canvas: projection, size: screenSize, pointer: screenPointer,
                                         spectrum: spectrum, cursorHits: hits, pointerDown: pointerDown)
         }
         let color = clear.at(time)
@@ -783,6 +789,14 @@ private struct Graph {
                 } else {
                     input = material.texture.frame(at: time)
                 }
+            }
+            // A flat solid has one texel. Give its generated bars a local
+            // surface before a later effect (e.g. Scroll) samples the result.
+            if layer.effects.first?.generatesAudioBars == true, !material.readsCanvas,
+               material.programs.isEmpty, input.extent.size == CGSize(width: 1, height: 1) {
+                let area = CGRect(origin: .zero, size: layer.size)
+                guard area.width * area.height <= 16_777_216 else { throw SceneDrawingError.budget("spectrum dimensions") }
+                input = input.clampedToExtent().cropped(to: area)
             }
             // Cache only the first upload of unchanged decoded artwork.
             // A resize may use either bilinear filtering or a budgeted mip pyramid.
@@ -965,7 +979,7 @@ private struct Graph {
                 boundary = nil
             }
             if spectrum.isEmpty, layer.mesh == nil, layer.particles == nil, material.programs.isEmpty,
-               !material.readsCanvas, layer.effects.first?.emitsBars(at: time) == true,
+               !material.readsCanvas, layer.effects.first?.clearsSilentBars(at: time) == true,
                layer.effects.dropFirst().allSatisfy(\.preservesSilence),
                layer.colorBlend == nil, case .normal = layer.blend {
                 drawn = true
@@ -1021,6 +1035,9 @@ private struct Graph {
                 // A clear color by itself is not a reflection environment.
                 let hasBackdrop = drawn || !material.imageLighting || material.mask != nil
                 let imageLayer = view == nil && !layer.perspective && (layer.imagePuppet || mesh.imagePlaneSize != nil)
+                // RG88 normals use gray and alpha even on flat image planes.
+                // BC-compressed planes retain their RGB normal interpretation.
+                let normalFormat = material.normals?.texFormat
                 models.append(MeshDraw(index: index, transform: transform, perspective: layer.perspective,
                                        color: source, normals: material.normals?.frame(at: time),
                                        emissive: material.emissive?.frame(at: time), lighting: perSurface ? material.lighting : layer.lit,
@@ -1041,7 +1058,7 @@ private struct Graph {
                                        tileColor: mesh.imagePlaneSize == nil && material.texture.repeatsAtEdges,
                                        tileNormals: mesh.imagePlaneSize == nil && material.normals?.repeatsAtEdges == true,
                                        surfaceTexture: surfaceRenderer?.texture(for: source),
-                                       normalFormat: mesh.imagePlaneSize == nil ? material.normals?.texFormat : nil,
+                                       normalFormat: mesh.imagePlaneSize == nil || normalFormat == 8 ? normalFormat : nil,
                                        program: material.meshProgram, reflected: quality.reflections && layer.reflected,
                                        modulation: SIMD4(Float(tint.x), Float(tint.y), Float(tint.z), Float(alpha))))
                 continue
@@ -1408,7 +1425,7 @@ private struct Layer {
         } else if let particles {
             material = particles.material
         } else if let image = object["image"] as? String {
-            let source = try resources.material(image, bindings: bindings)
+            let source = try resources.material(image, bindings: bindings, instance: object["instance"] as? Object)
             if source.readsCanvas, source.programs.isEmpty,
                try bindings.scalar(object, "copybackground", 1) == 0 || effects.first?.generatesAudioBars == true {
                 // Keep the local quad transparent when a generator is disabled.

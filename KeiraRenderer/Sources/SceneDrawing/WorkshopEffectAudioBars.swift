@@ -13,6 +13,8 @@ struct WorkshopAudioBars {
     private let color, opacity, count, spacing, bounds, gain, radius, angles: Track
     private let shape: Shape
     private let intersect: Bool
+    private let clipLow, smoothCurve: Bool
+    private let softEdges: Track?
     private let resolution: Int
 
     init(passes: [Object], bindings: Bindings) throws {
@@ -38,12 +40,20 @@ struct WorkshopAudioBars {
               let shape = Shape(rawValue: position) else { throw SceneDrawingError.invalid("spectrum shape") }
         self.shape = shape
         intersect = try bindings.scalar(flags, "TRANSPARENCY", 1) == 4
+        clipLow = try bindings.scalar(flags, "CLIP_LOW") != 0
+        smoothCurve = try bindings.scalar(flags, "A_SMOOTH_CURVE") != 0
+        softEdges = try bindings.scalar(flags, "ANTIALIAS") == 0 ? nil
+            : bindings.track(values, "Anti-alias blurring", Vector(0.02, 0.02, 0, 0), count: 2)
     }
 
-    /// Keep the peak in each channel before converting to a display layout.
-    /// Integrate fractional bins so a tone straddling a bar boundary contributes
-    /// to both bars even for counts such as 35 bars from 16 frequency bands.
-    private func levels(_ spectrum: [Float], samples: Int) -> [SIMD2<Double>] {
+    func hasBaseline(at time: Double) -> Bool {
+        !clipLow && bounds.at(time).x > 0 && opacity.at(time).x > 0
+    }
+
+    /// Keep channel peaks, then sample the spectrum at the leading edge
+    /// of each bar or continuously across the width of a smooth curve.
+    private func levels(_ spectrum: [Float], samples: Int, divisions: Double) -> [SIMD2<Double>] {
+        guard !spectrum.isEmpty else { return Array(repeating: .zero, count: samples) }
         let group = 64 / resolution
         var bands = [SIMD2<Double>](repeating: .zero, count: resolution)
         for index in 0..<64 {
@@ -52,14 +62,11 @@ struct WorkshopAudioBars {
             bands[band].y = max(bands[band].y, min(1, Double(spectrum[64 + index])))
         }
         return (0..<samples).map { i in
-            // Use integer units of 1 / samples to avoid rounding at the last bin.
-            let start = i * resolution, end = start + resolution
-            var value = SIMD2<Double>.zero
-            for j in (start / samples)...((end - 1) / samples) {
-                let overlap = min(end, (j + 1) * samples) - max(start, j * samples)
-                value += bands[j] * Double(overlap)
-            }
-            return value / Double(resolution)
+            let position = (Double(i) + (smoothCurve ? 0.5 : 0)) * Double(resolution) / divisions
+            let lower = Int(position) % resolution
+            let fraction = position - floor(position)
+            let blend = fraction * fraction * (3 - 2 * fraction)
+            return bands[lower] + (bands[(lower + 1) % resolution] - bands[lower]) * blend
         }
     }
 
@@ -70,22 +77,25 @@ struct WorkshopAudioBars {
             throw SceneDrawingError.budget("spectrum dimensions")
         }
         let clear = CIImage(color: .clear).cropped(to: rect)
-        guard !spectrum.isEmpty else { return clear }
-        guard spectrum.count == 128, spectrum.allSatisfy(\.isFinite) else {
+        guard spectrum.isEmpty || (spectrum.count == 128 && spectrum.allSatisfy(\.isFinite)) else {
             throw SceneDrawingError.invalid("spectrum samples")
         }
+        if (spectrum.isEmpty || !spectrum.contains(where: { $0 > 0 })) && !hasBaseline(at: time) { return clear }
         let tint = color.at(time)
         let alpha = opacity.at(time).x.clamped(to: 0...1)
         guard alpha > 0 else { return clear }
-        let samples = Int(count.at(time).x.clamped(to: 1...128).rounded())
-        let spacing = spacing.at(time).x.clamped(to: 0...1)
+        let barCount = count.at(time).x.clamped(to: 1...128)
+        let spacing = smoothCurve ? 0 : spacing.at(time).x.clamped(to: 0...1)
         let volume = gain.at(time).x.clamped(to: 0...32)
         let range = bounds.at(time)
         let low = range.x.clamped(to: 0...1), high = range.y.clamped(to: 0...1)
         let radial = shape == .inward || shape == .outward
         let horizontal = [.left, .right, .centeredHorizontal, .stereoHorizontal].contains(shape)
-        let width = min(horizontal ? 256 : 512, max(64, Int(rect.width.rounded(.up))))
-        let height = min(radial || horizontal ? 512 : 256, max(64, Int(rect.height.rounded(.up))))
+        // A fractional last bar remains clipped at the edge. Keep narrow
+        // authored gaps legible on magnified layers within 1024 × 256 pixels.
+        let detail = !radial && spacing > 0 ? min(1024, Int(ceil(barCount * 12))) : 0
+        let width = max(horizontal ? 0 : detail, min(horizontal ? 256 : 512, max(64, Int(rect.width.rounded(.up)))))
+        let height = max(horizontal ? detail : 0, min(radial || horizontal ? 512 : 256, max(64, Int(rect.height.rounded(.up)))))
         guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
                                       bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
@@ -100,42 +110,76 @@ struct WorkshopAudioBars {
         let arc = (span.y - span.x).clamped(to: -360...360) * .pi / 180
         let outer = min(w, h) * 0.5
         let inner = outer * radius.at(time).x.clamped(to: 0...2) * 0.45
-        let pitch = (horizontal ? h : w) / Double(samples)
+        let spanPixels = horizontal ? h : w
+        let divisions = smoothCurve ? spanPixels : barCount
+        let samples = Int(ceil(divisions))
+        let pitch = spanPixels / divisions
+        let softness = softEdges?.at(time)
+        let gapBlur = spacing > 0 ? (softness?.x ?? 0).clamped(to: 0...0.1) * pitch * 0.5 : 0
+        let tipBlur = (softness?.y ?? 0).clamped(to: 0...0.1) * 0.05
+        let floorLevel = clipLow ? low : 0
         func amplitude(_ input: Double) -> Double {
             low + (high - low) * (input * volume).clamped(to: 0...1)
         }
-        for (i, pair) in levels(spectrum, samples: samples).enumerated() {
+        for (i, pair) in levels(spectrum, samples: samples, divisions: divisions).enumerated() {
             let value = amplitude((pair.x + pair.y) * 0.5)
             if radial {
-                let angle = start + arc * (Double(i) + 0.5) / Double(samples)
-                let thickness = abs(arc) * max(inner, outer / 4) * (1 - spacing) / Double(samples)
+                let angle = start + arc * (Double(i) + 0.5) / divisions
+                let thickness = abs(arc) * max(inner, outer / 4) * (1 - spacing) / divisions
                 context.saveGState()
                 context.translateBy(x: w / 2, y: h / 2)
                 context.rotate(by: angle)
-                let length = (outer - inner) * value
-                context.fill(CGRect(x: shape == .inward ? outer - length : inner, y: -thickness / 2,
+                let offset = (outer - inner) * floorLevel
+                let length = (outer - inner) * max(0, value - floorLevel)
+                context.fill(CGRect(x: shape == .inward ? outer - offset - length : inner + offset, y: -thickness / 2,
                                     width: length, height: thickness))
                 context.restoreGState()
             } else {
-                let start: Double, end: Double
+                let side = (Double(i) + spacing * 0.5) * pitch, thickness = pitch * (1 - spacing)
+                func draw(_ start: Double, _ end: Double, tip: Double) {
+                    guard end > start, thickness > 0 else { return }
+                    let edges = horizontal
+                        ? CGRect(x: start * w, y: side, width: w * (end - start), height: thickness)
+                        : CGRect(x: side, y: start * h, width: thickness, height: h * (end - start))
+                    guard softness != nil else { context.fill(edges); return }
+                    // Approximate the two independent smooth edges by averaging
+                    // coverage at four subpixel footprints. Keep the base fixed.
+                    context.saveGState()
+                    context.setBlendMode(.plusLighter)
+                    context.setAlpha(0.25)
+                    for step in [-0.6, -0.2, 0.2, 0.6] {
+                        let shift = tip * tipBlur * step * (horizontal ? w : h)
+                        let gap = gapBlur * step
+                        var area = edges.insetBy(dx: horizontal ? 0 : gap, dy: horizontal ? gap : 0)
+                        if horizontal {
+                            if tip < 0 { area.origin.x -= shift }
+                            area.size.width += shift
+                        } else {
+                            if tip < 0 { area.origin.y -= shift }
+                            area.size.height += shift
+                        }
+                        if area.size.width > 0 && area.size.height > 0 { context.fill(area) }
+                    }
+                    context.restoreGState()
+                }
                 switch shape {
                 case .top, .right:
-                    start = 1 - value
-                    end = 1
+                    draw(1 - value, 1 - floorLevel, tip: -1)
                 case .centeredHorizontal, .centeredVertical:
-                    start = (1 - value) / 2
-                    end = (1 + value) / 2
+                    // Horizontal channels grow left/right from the center.
+                    // For a vertical bar the left channel grows upward.
+                    let a = amplitude(horizontal ? pair.x : pair.y)
+                    let b = amplitude(horizontal ? pair.y : pair.x)
+                    draw(0.5 - 0.5 * a, 0.5 - 0.5 * floorLevel, tip: -1)
+                    draw(0.5 + 0.5 * floorLevel, 0.5 + 0.5 * b, tip: 1)
                 case .stereoHorizontal, .stereoVertical:
-                    start = (1 - amplitude(pair.x)) / 2
-                    end = (1 + amplitude(pair.y)) / 2
+                    let a = amplitude(horizontal ? pair.x : pair.y)
+                    let b = amplitude(horizontal ? pair.y : pair.x)
+                    draw(0.5 * floorLevel, 0.5 * a, tip: 1)
+                    draw(1 - 0.5 * b, 1 - 0.5 * floorLevel, tip: -1)
                 default:
-                    start = 0
-                    end = value
+                    draw(floorLevel, value, tip: 1)
                 }
-                let side = (Double(i) + spacing * 0.5) * pitch, thickness = pitch * (1 - spacing)
-                context.fill(horizontal
-                    ? CGRect(x: start * w, y: side, width: w * (end - start), height: thickness)
-                    : CGRect(x: side, y: start * h, width: thickness, height: h * (end - start)))
             }
         }
         guard let image = context.makeImage() else { throw SceneDrawingError.budget("spectrum image") }

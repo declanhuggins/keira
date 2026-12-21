@@ -61,6 +61,11 @@ and sound requests commit together at the end of a successful tick.
   and pointer at presentation time. A press and release inside the same
   eligible layer fires `cursorClick`. A drag out cancels a release outside.
   A click shorter than a frame may be missed. There is no event tap.
+- Interactive previews take positions and button transitions only from
+  their own host window. A press and release received together are
+  delivered on successive frames at the original positions. Motion is
+  coalesced. When more than eight transitions queue up, the oldest
+  complete gesture is discarded.
 - Sound commands target named, loaded sound layers. The host's existing
   pause, mute and volume policy applies. Registration of 16, 32 or 64
   audio bands cannot enable capture.
@@ -185,9 +190,13 @@ fail the frame before publishing any of that frame’s script values.
   use a top-left screen origin and a bottom-left world origin with centered
   aspect fill. Missing input uses the center for position queries without
   synthesizing hover events. The [cursor handlers](https://docs.wallpaperengine.io/en/scene/scenescript/reference/event/cursor.html)
-  `cursorEnter`, `cursorMove` and `cursorLeave` use rectangular 2D image and
+  `cursorEnter`, `cursorMove`, `cursorLeave` and `cursorClick` use rectangular 2D image and
   text bounds, including transparent pixels. Turning off `solid` suppresses
-  hits. Buttons, drag capture and model or bone hits remain unsupported.
+  hits. A left press and release over the same layer triggers `cursorClick`
+  at the release position. The provider reverses its fit rectangle, zoom,
+  pan and horizontal flip before hit testing. Frames positioned by the
+  native extension skip the provider's free framing. Separate down and up handlers, drag capture
+  and model or bone hits remain unsupported.
 - A top-level `engine.registerAudioBuffers` declaration requests
   [audio bands](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/AudioBuffers.html).
   The interpreter only receives host-provided values. Without separate audio
@@ -197,6 +206,11 @@ fail the frame before publishing any of that frame’s script values.
 
 ## Functions, loops and values
 
+- `var` belongs to the script, function or callback that declares it. Its
+  name is available from entry, and its initializer runs only when reached.
+  Redeclaring a parameter with `var` reuses the parameter. A declaration
+  without an initializer preserves its value. `let` and `const` stay local
+  to their block.
 - Namespace imports resolve to three fixed Swift implementations. [WEMath](https://docs.wallpaperengine.io/en/scene/scenescript/reference/module/WEMath.html)
   provides angle conversion constants, mixing and smooth steps. [WEColor](https://docs.wallpaperengine.io/en/scene/scenescript/reference/module/WEColor.html)
   converts between RGB and HSV and scales RGB between normalized and byte
@@ -242,9 +256,16 @@ fail the frame before publishing any of that frame’s script values.
   return value. Clock formatting supports concatenation, `toString()`,
   `slice()`, `substring()`, a first literal match with `replace()` and fixed
   literal arrays of up to 64 labels.
-  Regular expressions, locale formatting and media callbacks are unsupported.
+  Regular expressions and locale formatting are unsupported.
   `Math.random()` uses a deterministic sequence for each binding and restarts
   on rewind.
+
+- Ordinary text bindings can use `mediaPropertiesChanged` for direct
+  assignments of `title`, `artist`, `albumTitle` and `albumArtist`. The
+  evaluator starts with empty labels and clears them when metadata is
+  removed. A renderer client can supply a validated media snapshot. The
+  desktop scene provider does not read the system player or grant access
+  to media controls.
 
 ## Resource limits
 

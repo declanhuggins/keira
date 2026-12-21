@@ -43,7 +43,9 @@ struct LayerEffect {
     }
     var generatesAudioBars: Bool { audioBars != nil }
     var usesCursorRipple: Bool { filter?.ripple != nil }
-    func emitsBars(at time: Double) -> Bool { generatesAudioBars && visible.at(time).x != 0 }
+    func clearsSilentBars(at time: Double) -> Bool {
+        audioBars?.hasBaseline(at: time) == false && visible.at(time).x != 0
+    }
 
     // These operations only remap samples, so a silent bar generator
     // followed by one of them still contributes exactly transparent black.

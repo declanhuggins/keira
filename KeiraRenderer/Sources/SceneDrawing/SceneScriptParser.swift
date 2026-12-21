@@ -9,16 +9,25 @@ struct SceneScriptProgram {
     static let unsupportedArray = "mutable or numeric SceneScript arrays"
     enum Event: String {
         case initialize = "init", update, applyUserProperties, resizeScreen
-        case cursorEnter, cursorMove, cursorLeave
+        case cursorEnter, cursorMove, cursorLeave, cursorClick, mediaPropertiesChanged
     }
 
     var usesCursorEvents: Bool {
-        handlers[.cursorEnter] != nil || handlers[.cursorMove] != nil || handlers[.cursorLeave] != nil
+        handlers[.cursorEnter] != nil || handlers[.cursorMove] != nil ||
+            handlers[.cursorLeave] != nil || handlers[.cursorClick] != nil
+    }
+
+    // Collect var declarations once per function, including branches that
+    // might never execute. Their initializers stay in the original blocks.
+    struct Body {
+        let statements: [Statement]
+        var variables = Set<String>()
     }
 
     struct Handler {
         let parameters: [String]
-        let body: [Statement]
+        let function: Body
+        var body: [Statement] { function.statements }
         var defaults = [Int: ScriptValue]()
         var rest: String?
 
@@ -28,8 +37,10 @@ struct SceneScriptProgram {
         }
     }
 
+    enum Declaration { case function, block, constant }
+
     enum Statement {
-        case declare(String, Expression?, constant: Bool)
+        case declare(String, Expression?, Declaration)
         case assign(String, field: String?, operation: String, Expression)
         case appendNumber(String, Expression)
         case writeNumber(String, index: String, operation: String, Expression)
@@ -37,8 +48,8 @@ struct SceneScriptProgram {
         case animate(Animation)
         case branch(Expression, [Statement], [Statement])
         case block([Statement])
-        case countedLoop(name: String, start: Expression, condition: Expression, delta: Int, body: [Statement])
-        case forEach(String, item: String, index: String?, body: [Statement])
+        case countedLoop(name: String, functionScoped: Bool, start: Expression, condition: Expression, delta: Int, body: [Statement])
+        case forEach(String, item: String, index: String?, body: Body)
         case invoke(Expression)
         case result(Expression?)
     }
@@ -65,7 +76,7 @@ struct SceneScriptProgram {
         case sum(Expression)
         case call(Expression?, Method, [Expression])
         case helper(String, [Expression])
-        case timer(repeats: Bool, delay: Expression?, body: [Statement])
+        case timer(repeats: Bool, delay: Expression?, body: Body)
         case unary(String, Expression)
         case binary(String, Expression, Expression)
         case conditional(Expression, Expression, Expression)
@@ -97,7 +108,8 @@ struct SceneScriptProgram {
     }
 
     let controls: [String: ScriptValue]
-    let globals: [Statement]
+    let globalScope: Body
+    var globals: [Statement] { globalScope.statements }
     let handlers: [Event: Handler]
     let helpers: [String: Handler]
     let sharedReads: Set<String>
@@ -106,7 +118,7 @@ struct SceneScriptProgram {
 
     init(_ source: String) throws {
         var parser = try Parser(source)
-        (globals, handlers) = try parser.parse()
+        (globalScope, handlers) = try parser.parse()
         controls = parser.controls
         helpers = parser.helpers
         sharedReads = parser.sharedReads
@@ -126,6 +138,7 @@ private struct Parser {
     private(set) var referencesLayers = false
     private(set) var controlsTexture = false
     private var currentFunction = ""
+    private var variables = Set<String>()
     private var timerCallback = false
     private var timerHandles = Set<String>()
     private var dependencies = [String: Set<String>]()
@@ -251,7 +264,7 @@ private struct Parser {
         return token
     }
 
-    mutating func parse() throws -> ([Statement], [Program.Event: Program.Handler]) {
+    mutating func parse() throws -> (Program.Body, [Program.Event: Program.Handler]) {
         var globals = [Statement]()
         var handlers = [Program.Event: Program.Handler]()
         var exportedHelpers = Set<String>()
@@ -271,7 +284,7 @@ private struct Parser {
                 default: throw Self.syntax
                 }
                 take(";")
-                globals.append(.declare(name, .literal(.namespace(namespace)), constant: true))
+                globals.append(.declare(name, .literal(.namespace(namespace)), .constant))
                 continue
             }
             if isDeclaration {
@@ -314,10 +327,21 @@ private struct Parser {
             }
             guard token == "{" else { throw Self.syntax }
             currentFunction = name
-            let handler = try Program.Handler(parameters: parameters, body: block(0), defaults: defaults, rest: rest)
+            let handler = try Program.Handler(parameters: parameters, function: functionBody(0), defaults: defaults, rest: rest)
             currentFunction = ""
             if exported, let event = Program.Event(rawValue: name) {
                 guard handlers[event] == nil, parameters.count <= 1, rest == nil, defaults.isEmpty else { throw Self.syntax }
+                if event == .mediaPropertiesChanged {
+                    // Support direct metadata assignments to a local cache or
+                    // the bound text. Other callbacks may drive animations
+                    // and shared consumers that need the saved-value path.
+                    guard let argument = parameters.first, !handler.body.isEmpty else { throw Self.syntax }
+                    for statement in handler.body {
+                        guard case .assign(let name, let target, "=", .member(.variable(argument), let key)) = statement,
+                              target == nil || ((name == "thisLayer" || name == "thisObject") && target == "text"),
+                              SceneMediaState.emptyProperties[key] != nil else { throw Self.syntax }
+                    }
+                }
                 handlers[event] = handler
             } else {
                 // A formatting helper can carry an export marker. Accept
@@ -338,28 +362,37 @@ private struct Parser {
         // editor's asset identifier. There is no global code to execute.
         if handlers.isEmpty, helpers.isEmpty, globals.count == 1,
            case .declare("__workshopId", .literal(.text)?, _) = globals[0] {
-            return ([], [:])
+            return (.init(statements: []), [:])
         }
         guard !handlers.isEmpty, exportedHelpers.isSubset(of: argumentCounts.keys) else { throw Self.syntax }
         try validateCalls()
-        return (globals, handlers)
+        return (.init(statements: globals, variables: variables), handlers)
     }
 
     private var isDeclaration: Bool { token == "let" || token == "var" || token == "const" }
 
     private mutating func declarations() throws -> [Statement] {
-        let constant = token == "const"
+        let kind: Program.Declaration = token == "var" ? .function : token == "const" ? .constant : .block
         index += 1
         var result = [Statement]()
         repeat {
             let name = try identifier()
             let value = try take("=") ? expression() : nil
-            guard !constant || value != nil else { throw Self.syntax }
+            guard kind != .constant || value != nil else { throw Self.syntax }
+            if kind == .function { variables.insert(name) }
             if case .timer? = value { timerHandles.insert(name) }
-            result.append(.declare(name, value, constant: constant))
+            result.append(.declare(name, value, kind))
         } while take(",")
         take(";")
         return result
+    }
+
+    private mutating func functionBody(_ depth: Int) throws -> Program.Body {
+        let parent = variables
+        variables = []
+        defer { variables = parent }
+        let statements = try block(depth)
+        return .init(statements: statements, variables: variables)
     }
 
     private mutating func block(_ depth: Int) throws -> [Statement] {
@@ -455,7 +488,7 @@ private struct Parser {
             try require(")")
             try require("=>")
             guard token == "{" else { throw Self.syntax }
-            let body = try block(depth + 1)
+            let body = try functionBody(depth + 1)
             try require(")")
             take(";")
             return .forEach(name, item: item, index: offset, body: body)
@@ -751,19 +784,19 @@ private extension Parser {
         guard !currentFunction.isEmpty, !timerCallback else { throw Self.syntax }
         timerCallback = true
         defer { timerCallback = false }
-        let body: [Statement]
+        let body: Program.Body
         if take("(") {
             try require(")")
             try require("=>")
             guard token == "{" else { throw Self.syntax }
             let outer = expressionNodes
-            body = try block(1)
+            body = try functionBody(1)
             expressionNodes = outer
         } else {
             let name = try identifier()
             argumentCounts[name, default: []].insert(0)
             dependencies[currentFunction, default: []].insert(name)
-            body = [.invoke(.helper(name, []))]
+            body = .init(statements: [.invoke(.helper(name, []))])
         }
         let delay = try take(",") ? parseExpression(0, depth: depth) : nil
         guard !repeats || delay != nil else { throw Self.syntax }
@@ -805,8 +838,10 @@ private extension Parser {
     /// The evaluator also checks a hard iteration limit for dynamic bounds.
     mutating func countedLoop(_ depth: Int) throws -> Statement {
         try require("(")
-        guard take("let") || take("var") else { throw Self.syntax }
+        let functionScoped = take("var")
+        guard functionScoped || take("let") else { throw Self.syntax }
         let name = try identifier()
+        if functionScoped { variables.insert(name) }
         try require("=")
         let start = try expression()
         try require(";")
@@ -828,7 +863,8 @@ private extension Parser {
         try require(")")
         loopCounters.append(name)
         defer { loopCounters.removeLast() }
-        return try .countedLoop(name: name, start: start, condition: condition, delta: delta, body: block(depth + 1))
+        return try .countedLoop(name: name, functionScoped: functionScoped, start: start, condition: condition,
+                                delta: delta, body: block(depth + 1))
     }
 }
 

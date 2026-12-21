@@ -7,17 +7,20 @@ import Foundation
 public struct SceneMediaState: Equatable, Sendable {
     public enum Playback: Int, Sendable { case stopped, playing, paused }
     let playback: Playback
-    let title, artist: String
+    let properties: [String: String]
     let duration, position: Double
 
-    public init(playback: Playback, title: String, artist: String, duration: Double, position: Double) throws {
-        guard title.utf8.count <= 1024, artist.utf8.count <= 1024,
+    static let emptyProperties = ["title": "", "artist": "", "albumTitle": "", "albumArtist": ""]
+
+    public init(playback: Playback, title: String, artist: String, albumTitle: String = "", albumArtist: String = "",
+                duration: Double, position: Double) throws {
+        let properties = ["title": title, "artist": artist, "albumTitle": albumTitle, "albumArtist": albumArtist]
+        guard properties.values.allSatisfy({ $0.utf8.count <= 1024 }),
               duration.isFinite, duration >= 0, position.isFinite, position >= 0 else {
             throw SceneDrawingError.invalid("media snapshot")
         }
         self.playback = playback
-        self.title = title
-        self.artist = artist
+        self.properties = properties
         self.duration = duration
         self.position = position
     }

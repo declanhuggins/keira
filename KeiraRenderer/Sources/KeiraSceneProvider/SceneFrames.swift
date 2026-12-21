@@ -53,7 +53,8 @@ final class SceneFrames {
     struct Frame {
         let source: CIImage
         let inputSize: CGSize
-        let outputSize: CGSize
+        let viewport: CGRect
+        let presentation: CGAffineTransform
     }
 
     func image(at seconds: Double, bounds: CGRect, scale: Double, pointer: CGPoint?,
@@ -72,24 +73,39 @@ final class SceneFrames {
         let target = config.scaling == 2 || stretch ? bounds.size : fitted
         let extent = CGSize(width: max(1, (target.width * scale).rounded()),
                             height: max(1, (target.height * scale).rounded()))
+        let output = config.scaling == 1 ? target : bounds.size
+        let viewport = CGRect(x: (bounds.width - output.width) / 2, y: (bounds.height - output.height) / 2,
+                              width: output.width, height: output.height)
+        let presentation = config.session == nil || config.framePixels ? config.transform(in: bounds.size) : .identity
+        let localPointer = pointer.map { point in
+            // Host input is top-left normalized. Undo the bottom-left CI
+            // presentation first, then the fitted rectangle. Keep positions
+            // outside the artwork out of range so bars cannot trigger hits.
+            guard (0...1).contains(point.x), (0...1).contains(point.y),
+                  output != bounds.size || !presentation.isIdentity else { return point }
+            let pixel = CGPoint(x: point.x * bounds.width, y: (1 - point.y) * bounds.height)
+                .applying(presentation.inverted())
+            return CGPoint(x: (pixel.x - viewport.minX) / viewport.width,
+                           y: (viewport.maxY - pixel.y) / viewport.height)
+        }
         let image = try composition.frame(at: seconds, size: extent, pointer: pointer, spectrum: spectrum,
                                          screenSize: bounds.size, stretch: stretch, fitWorkingSet: true, pointerDown: pointerDown,
-                                         consumingQueue: consumingQueue)
-        return Frame(source: image, inputSize: image.extent.size, outputSize: config.scaling == 1 ? target : bounds.size)
+                                         hitPointer: localPointer, consumingQueue: consumingQueue)
+        return Frame(source: image, inputSize: image.extent.size, viewport: viewport, presentation: presentation)
     }
 
     /// Only the final full-viewport SDR copy and upscale can skip the CI graph.
     /// Native surfaces owned by the extension may already have host-side framing.
     func canPresentDirectly(_ frame: Frame, bounds: CGRect) -> Bool {
-        !composition.requiresLinearColor && frame.outputSize == bounds.size &&
+        !composition.requiresLinearColor && frame.viewport.size == bounds.size &&
             frame.source.extent == CGRect(origin: .zero, size: frame.inputSize) &&
-            filters.isEmpty && tint == nil &&
-            ((config.session != nil && !config.framePixels) || config.transform(in: bounds.size).isIdentity)
+            filters.isEmpty && tint == nil && frame.presentation.isIdentity
     }
 
     func image(for frame: Frame, bounds: CGRect) throws -> CIImage {
         var image = frame.source
-        let output = frame.outputSize, extent = frame.inputSize
+        let viewport = frame.viewport
+        let output = viewport.size, extent = frame.inputSize
         if output != extent {
             let sx = output.width / extent.width
             let sy = output.height / extent.height
@@ -97,8 +113,6 @@ final class SceneFrames {
                 .applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: sy, kCIInputAspectRatioKey: sx / sy])
                 .cropped(to: CGRect(origin: .zero, size: output))
         }
-        let viewport = CGRect(x: (bounds.width - output.width) / 2, y: (bounds.height - output.height) / 2,
-                              width: output.width, height: output.height)
         image = image.transformed(by: CGAffineTransform(translationX: viewport.minX, y: viewport.minY))
         if !filters.isEmpty {
             image = image.clampedToExtent()
@@ -109,9 +123,7 @@ final class SceneFrames {
             }
             image = image.cropped(to: viewport)
         }
-        if config.session == nil || config.framePixels {
-            image = image.transformed(by: config.transform(in: bounds.size))
-        }
+        if !frame.presentation.isIdentity { image = image.transformed(by: frame.presentation) }
         if let tint { image = tint.composited(over: image) }
         let background = config.preview && output != bounds.size ? CIColor.clear : .black
         return image.composited(over: CIImage(color: background)).cropped(to: bounds)

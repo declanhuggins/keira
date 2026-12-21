@@ -53,6 +53,7 @@ struct ParticleAttraction {
     private let offset: Vector
     private let strength: Double
     private let radius: Double
+    var followsPointer: Bool { anchor.followsPointer && strength != 0 && radius > 0 }
 
     init(_ item: Object, system: Object, bindings: Bindings) throws {
         guard let id = try Int(exactly: bindings.scalar(item, "controlpoint")) else {

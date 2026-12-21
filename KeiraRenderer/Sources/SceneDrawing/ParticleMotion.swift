@@ -202,7 +202,8 @@ struct ParticleTurbulence {
         try item.rejectActive(["audioresponse"])
     }
 
-    func displacement(from point: Vector, birth: Double, age: Double, random: inout ParticleRandom) -> Vector {
+    func sample(from point: Vector, birth: Double, age: Double, tangent: Bool,
+                random: inout ParticleRandom) -> (displacement: Vector, velocity: Vector) {
         let shift = phase.value(random.next())
         let magnitude = speed.value(random.next())
         func integral(_ spatial: Double, _ frequency: Double) -> Double {
@@ -211,10 +212,16 @@ struct ParticleTurbulence {
             return age * envelope * sin(spatial + shift + frequency * birth + half)
         }
         let x = point.x * noiseScale, y = point.y * noiseScale
-        let diagonal = integral(1.7 * (x + y), 1.37 * noiseSpeed)
-        let dx = 0.7 * integral(y, noiseSpeed) + 0.3 * diagonal
-        let dy = 0.7 * integral(.pi / 2 - x, noiseSpeed) - 0.3 * diagonal
-        return Vector(dx, dy, 0, 0) * mask * magnitude
+        func field(_ wave: (Double, Double) -> Double) -> Vector {
+            let diagonal = wave(1.7 * (x + y), 1.37 * noiseSpeed)
+            let dx = 0.7 * wave(y, noiseSpeed) + 0.3 * diagonal
+            let dy = 0.7 * wave(.pi / 2 - x, noiseSpeed) - 0.3 * diagonal
+            return Vector(dx, dy, 0, 0) * mask * magnitude
+        }
+        // Use the derivative of the same waves for direction and stretch.
+        // Ordinary sprites need only the displacement and consume the same RNG.
+        let velocity = tangent ? field { sin($0 + shift + $1 * (birth + age)) } : .zero
+        return (field(integral), velocity)
     }
 }
 

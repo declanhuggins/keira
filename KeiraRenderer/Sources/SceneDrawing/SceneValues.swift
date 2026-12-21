@@ -269,7 +269,7 @@ private struct SavedScriptBindings {
               case .binary("||", .binary("===", .unary("typeof", .variable(local)), .literal(.text("string"))),
                            .unary("instanceof String", .variable(local))) = test else { return false }
         return program.globals.contains {
-            if case .declare(queue, .literal(.text("")), false) = $0 { return true }
+            if case .declare(queue, .literal(.text("")), let kind) = $0 { return kind != .constant }
             return false
         }
     }
@@ -447,6 +447,7 @@ struct Bindings {
         self.scalarControls = scalarControls
         self.clock = clock
         overlay = sceneScriptEnabled ? SceneOverlay() : nil
+        overlay?.media = previous?.overlay?.media
         scripts = sceneScriptEnabled ? SceneScripts(properties: properties, previous: previous?.scripts) : nil
     }
 
@@ -468,7 +469,8 @@ struct Bindings {
             return
         }
         try scripts?.advance(time: time, canvas: canvas, size: size, pointer: pointer, spectrum: spectrum,
-                             clock: clock, cursorHits: cursorHits)
+                             clock: clock, cursorHits: cursorHits, mediaProperties: overlay?.media?.properties,
+                             pointerDown: pointerDown)
     }
 
     func validateScripts(in scene: Object) throws {

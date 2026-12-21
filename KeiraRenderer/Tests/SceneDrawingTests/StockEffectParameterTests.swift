@@ -15,6 +15,41 @@ final class StockEffectParameterTests: XCTestCase {
         return try SceneResources(SceneArchive(manifestURL: manifest))
     }
 
+    func testColorKeyPreservesAuthoredCoverageAndInvertsTheSelection() throws {
+        let source = try resources()
+        let context = CIContext(options: [.workingColorSpace: NSNull()])
+        let bounds = CGRect(x: 0, y: 0, width: 4, height: 4)
+        let green = CIColor(red: 0, green: 1, blue: 0, alpha: 0.5)
+        func draw(_ parameters: Object, flags: Object = [:], color: CIColor = .white) throws -> [UInt8] {
+            let pass: Object = ["constantshadervalues": parameters, "combos": flags]
+            let spec: Object = ["file": "effects/colorkey/effect.json", "passes": [pass]]
+            let effect = try XCTUnwrap(LayerEffect(spec, bindings: Bindings([:]), resources: source))
+            let image = CIImage(color: color).cropped(to: bounds)
+            let output = try effect.apply(to: image, time: 0, canvas: image)
+            var bytes = [UInt8](repeating: 0, count: 4)
+            context.render(output, toBitmap: &bytes, rowBytes: 4,
+                           bounds: CGRect(x: 1, y: 1, width: 1, height: 1), format: .RGBA8, colorSpace: nil)
+            return bytes
+        }
+        let key: Object = ["color": "0 1 0", "alpha": 0]
+        XCTAssertEqual(try draw([:]), [0, 0, 0, 0])
+        XCTAssertEqual(try draw(key, color: green), [0, 0, 0, 0])
+        XCTAssertEqual(try draw(key), [255, 255, 255, 255])
+        XCTAssertEqual(try draw(key, flags: ["INVERT": 1]), [0, 0, 0, 0])
+        XCTAssertEqual(try draw(key, flags: ["INVERT": 1], color: green), [0, 128, 0, 128])
+        for name in ["alpha", "Write alpha", "ui_editor_properties_write_alpha"] {
+            let half: Object = ["color": "0 1 0", name: 0.5]
+            XCTAssertEqual(try draw(half, color: green), [0, 64, 0, 64])
+            XCTAssertEqual(try draw(half, flags: ["FLATTEN": 1], color: green), [0, 16, 0, 64])
+        }
+        XCTAssertEqual(try draw(["alpha": 1, "Write alpha": 0]), [255, 255, 255, 255])
+        // A difference of 0.08 on each of two channels falls outside a 0.14 key.
+        XCTAssertEqual(try draw(["color": "0.92 0.92 1", "tolerance": 0.14])[3], 255)
+        let edge = try draw(["color": "0.92 0.92 1", "tolerance": 0.1, "fuzziness": 0.12])
+        XCTAssertGreaterThan(edge[3], 110)
+        XCTAssertLessThan(edge[3], 135)
+    }
+
     func testEditorControlsChooseTheSamePassAndPixelsAsCanonicalKeys() throws {
         let source = try resources()
         let context = CIContext()

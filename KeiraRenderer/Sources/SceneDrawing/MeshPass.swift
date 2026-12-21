@@ -857,6 +857,7 @@ final class MeshPass {
         // lobe. A scene without lights still uses the map on its own.
         bool baked = p.eye.w > 0 && p.maps.x > 0 && p.ambient.w > 0 && p.surface.w > 0;
         float3 result = p.surface.w > 0 ? base * (baked ? p.ambient.rgb + metalness : indirect) : base;
+        float3 ambientColor = result;
         for (int i = 0; i < int(p.ambient.w) && p.surface.w > 0; ++i) {
             Light light = lights[i];
             float3 direction = light.directionCone.xyz;
@@ -924,9 +925,10 @@ final class MeshPass {
         float3 glow = p.flags.y > 0 ? emission.sample(linearSampler, f.uv).rgb : base;
         glow *= p.emission.rgb * p.surface.z * controls.a;
         if (imageLight) {
-            // The emissive color uses the same authored values as base.
-            // Combine them before conversion to the linear render target.
-            result += glow;
+            // The packed emission mask sets a floor for direct illumination.
+            // Ambient is independent and contributes once to either result.
+            if (p.specular.w > 0 && p.flags.y == 0 && !baked) result = max(result, ambientColor + glow);
+            else result += glow;
             result = select(pow((max(result, 0.0f) + 0.055f) / 1.055f, float3(2.4f)),
                             result / 12.92f, result <= 0.04045f);
         }

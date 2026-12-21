@@ -11,7 +11,7 @@ final class SceneLightTests: XCTestCase {
     private let context = CIContext(options: [.workingColorSpace: NSNull(), .cacheIntermediates: false])
 
     private func render(_ kind: SurfaceEffect.Kind, _ input: CIImage, _ values: Object,
-                        combos: Object = [:], textures: [Any] = []) throws -> CIImage {
+                        combos: Object = [:], textures: [Any] = [], stock: Bool = false) throws -> CIImage {
         guard MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("Requires Metal") }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -27,7 +27,7 @@ final class SceneLightTests: XCTestCase {
             }
         }
         let pass: Object = ["constantshadervalues": values, "combos": combos, "textures": textures]
-        let effect = try SurfaceEffect(kind: kind, passes: [pass], bindings: Bindings([:]),
+        let effect = try SurfaceEffect(kind: kind, passes: stock ? [pass, [:], [:], [:], [:]] : [pass], bindings: Bindings([:]),
                                        resources: SceneResources(SceneArchive(manifestURL: scene)))
         return try effect.apply(to: input, time: 0, spectrum: [], pointer: .zero, previousLayers: [:])
     }
@@ -60,6 +60,45 @@ final class SceneLightTests: XCTestCase {
         let clear = try render(.godrays, input, values, textures: [NSNull(), NSNull(), "white.png"])
         XCTAssertEqual(pixel(blocked), pixel(input))
         XCTAssertEqual(Int(pixel(clear)[0]), 200, accuracy: 2)
+    }
+
+    func testStockRayColorIsTintedBeforeClippingAndNoiseGatesCoverage() throws {
+        let gray = CIImage(color: CIColor(red: 0.5, green: 0.5, blue: 0.5)).cropped(to: bounds)
+        let darkField: [Any] = [NSNull(), NSNull(), "black.png"]
+        for kind in [SurfaceEffect.Kind.shine, .godrays] {
+            let flags: Object = ["EDGES": 1]
+            // Four times the source times a 1/8 red tint leaves a quarter
+            // before the intermediate clamps. Late tinting would give 1/8.
+            var settings: Object = ["raythreshold": 0, "raylength": 0, "noiseamount": 0,
+                                    "rayintensity": 4.0 / 1.5, "color": "0.125 0 0"]
+            let bright = try render(kind, gray, settings, combos: flags, stock: true)
+            XCTAssertEqual(Int(pixel(bright)[0]), 192, accuracy: 3)
+            XCTAssertEqual(Int(pixel(bright)[1]), 128, accuracy: 2)
+            settings["noiseamount"] = 1
+            let dark = try render(kind, gray, settings, combos: flags, textures: darkField, stock: true)
+            XCTAssertEqual(pixel(dark), pixel(gray))
+        }
+        let clear = CIImage(color: CIColor(red: 0.5, green: 0.5, blue: 0.5, alpha: 0.5)).cropped(to: bounds)
+        let settings: Object = ["raythreshold": 0, "raylength": 0, "rayintensity": 0.5, "noiseamount": 0]
+        let rays = try render(.godrays, clear, settings, stock: true)
+        XCTAssertEqual(Int(pixel(rays)[3]), 223, accuracy: 2)
+        let solid = try render(.godrays, clear, settings, combos: ["NOISE": 0], stock: true)
+        XCTAssertEqual(pixel(solid)[3], 255)
+        let highlight = CIImage(color: CIColor(red: 0.8, green: 0.8, blue: 0.8)).cropped(to: bounds)
+        // 75% coverage between 80% gray and clipped white.
+        XCTAssertEqual(Int(pixel(try render(.godrays, highlight, settings, stock: true))[0]), 242, accuracy: 2)
+    }
+
+    func testPaintedWavesPreserveUnmaskedArtworkDetail() throws {
+        let renderer = try SurfaceRenderer()
+        let tile = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 4, height: 4))
+        let art = CIImage(color: .black).cropped(to: CGRect(x: 1, y: 1, width: 2, height: 2)).composited(over: tile)
+        var values = [SIMD4<Float>](repeating: .zero, count: 12)
+        values[0] = SIMD4(Float(SurfaceEffect.Kind.waterwaves.rawValue), 0, 1, 1)
+        let mask = CIImage(color: .black).cropped(to: tile.extent)
+        let target = CGRect(x: 0, y: 0, width: 1, height: 1)
+        let still = try renderer.apply([art, mask, nil, nil], uniforms: values, target: target)
+        XCTAssertEqual(pixel(still, 0, 0), [0, 0, 0, 255])
     }
 
     func testGodRayDirectionAndCenterUseAuthorCoordinates() throws {

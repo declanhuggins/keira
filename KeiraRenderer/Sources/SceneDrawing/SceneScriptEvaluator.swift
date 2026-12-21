@@ -12,7 +12,7 @@ struct ScriptState {
         let id: UInt64
         var deadline: Double
         let interval: Double?
-        let body: [SceneScriptProgram.Statement]
+        let body: SceneScriptProgram.Body
         var captured: [[String: ScriptVariable]]
     }
 
@@ -43,6 +43,7 @@ struct ScriptState {
     var initialized = false
     var alignment = [String: String]()
     var hover: ScriptCursor?
+    var pressedInside = false
     var globals = [String: ScriptVariable]()
 
     /// xorshift64* produces a repeatable sequence per binding. Staging the
@@ -63,6 +64,7 @@ final class ScriptEvaluator {
     let frame: ScriptFrame
     private var state: ScriptState
     private var scopes = [[String: ScriptVariable]]()
+    private var functionScope: Int?
 
     init(slot: SceneScriptBinding, frame: ScriptFrame, state: ScriptState) {
         self.slot = slot
@@ -117,7 +119,9 @@ final class ScriptEvaluator {
             if frame.time >= animation.start + animation.duration { state.animation = nil }
         }
         if !state.timers.isEmpty { try runTimers() }
-        if !state.initialized {
+        let initial = !state.initialized
+        if initial {
+            try hoist(slot.program.globalScope.variables, into: &state.globals)
             _ = try execute(slot.program.globals)
             try event(.initialize, argument: current, writesProperty: true)
             try event(.applyUserProperties, argument: .namespace(.changes))
@@ -125,6 +129,9 @@ final class ScriptEvaluator {
         } else {
             if !frame.changed.isEmpty { try event(.applyUserProperties, argument: .namespace(.changes)) }
             if frame.resized { try event(.resizeScreen, argument: .size(frame.size)) }
+        }
+        if initial ? frame.mediaProperties != nil : frame.mediaChanged {
+            try event(.mediaPropertiesChanged, argument: .namespace(.media))
         }
         if let layer = slot.cursorLayer {
             let hit = frame.cursorHits[layer]
@@ -136,6 +143,14 @@ final class ScriptEvaluator {
                 try event(.cursorLeave, argument: .cursor(hit ?? previous))
                 state.hover = nil
             }
+            if frame.pointerDown && !frame.wasPointerDown {
+                state.pressedInside = hit?.inside == true
+            } else if !frame.pointerDown && frame.wasPointerDown {
+                if state.pressedInside, let hit, hit.inside {
+                    try event(.cursorClick, argument: .cursor(hit))
+                }
+                state.pressedInside = false
+            }
         }
         try event(.update, argument: current, writesProperty: true)
         return state
@@ -145,10 +160,39 @@ final class ScriptEvaluator {
         guard let handler = slot.program.handlers[event] else { return }
         var scope = [String: ScriptVariable]()
         if let name = handler.parameters.first { scope[name] = ScriptVariable(value: argument, constant: false) }
-        scopes.append(scope)
-        defer { scopes.removeLast() }
-        if let result = try execute(handler.body), writesProperty, result != .undefined {
+        if let result = try executeFunction(handler.function, parameters: scope), writesProperty, result != .undefined {
             try publish(result)
+        }
+    }
+
+    private func hoist(_ names: Set<String>, into scope: inout [String: ScriptVariable]) throws {
+        for name in names where scope[name] == nil {
+            try frame.budget.step()
+            scope[name] = .init(value: .undefined, constant: false)
+        }
+    }
+
+    private func executeFunction(_ body: Program.Body, parameters: [String: ScriptVariable] = [:]) throws -> Value? {
+        var scope = parameters
+        try hoist(body.variables, into: &scope)
+        let parent = functionScope
+        functionScope = scopes.count
+        scopes.append(scope)
+        defer {
+            scopes.removeLast()
+            functionScope = parent
+        }
+        return try execute(body.statements)
+    }
+
+    // A var initializer writes to the function's binding (including an
+    // existing parameter). Never bypass a block-local or protected counter.
+    private func initializeVariable(_ name: String, to value: Value) throws {
+        if let functionScope {
+            guard local(name) == functionScope else { throw Value.invalid }
+            scopes[functionScope][name]?.value = value
+        } else {
+            state.globals[name]?.value = value
         }
     }
 
@@ -158,9 +202,13 @@ final class ScriptEvaluator {
         for statement in statements {
             try frame.budget.step()
             switch statement {
-            case .declare(let name, let expr, let constant):
+            case .declare(let name, let expr, let kind):
+                if kind == .function {
+                    if let expr { try initializeVariable(name, to: evaluate(expr)) }
+                    continue
+                }
                 let value = try expr.map { try evaluate($0) } ?? .undefined
-                let variable = ScriptVariable(value: value, constant: constant)
+                let variable = ScriptVariable(value: value, constant: kind == .constant)
                 if scopes.isEmpty {
                     guard state.globals.updateValue(variable, forKey: name) == nil else { throw Value.invalid }
                 } else {
@@ -195,12 +243,11 @@ final class ScriptEvaluator {
                     try frame.budget.step()
                     var scope = [item: ScriptVariable(value: .text(text), constant: false)]
                     if let index { scope[index] = ScriptVariable(value: .number(Double(offset)), constant: false) }
-                    scopes.append(scope)
-                    defer { scopes.removeLast() }
-                    _ = try execute(body)
+                    _ = try executeFunction(body, parameters: scope)
                 }
-            case .countedLoop(let name, let start, let condition, let delta, let body):
-                if let result = try loop(name, start: start, condition: condition, delta: delta, body: body) {
+            case .countedLoop(let name, let functionScoped, let start, let condition, let delta, let body):
+                if let result = try loop(name, functionScoped: functionScoped, start: start, condition: condition,
+                                         delta: delta, body: body) {
                     return result
                 }
             case .animate(let spec):
@@ -441,6 +488,7 @@ final class ScriptEvaluator {
         case .namespace(.controls): return slot.controls[field] ?? .undefined
         case .namespace(.user): return frame.properties[field] ?? .undefined
         case .namespace(.changes): return changes[field] ?? .undefined
+        case .namespace(.media): return .text(frame.mediaProperties?[field] ?? "")
         case .namespace(.layer):
             if field == slot.field { return current }
         case .layer(let index):
@@ -568,7 +616,7 @@ private extension ScriptEvaluator {
             }
             scopes = timer.captured
             defer { scopes.removeAll(keepingCapacity: true) }
-            _ = try executeBlock(timer.body)
+            _ = try executeFunction(timer.body)
             if let index = state.timers.firstIndex(where: { $0.id == timer.id }) {
                 state.timers[index].captured = scopes
             }
@@ -602,18 +650,19 @@ private extension ScriptEvaluator {
             }
             parameters[rest] = ScriptVariable(value: .arguments(tail), constant: false)
         }
-        scopes = [parameters]
+        scopes = []
         defer { scopes = caller }
-        return try execute(helper.body) ?? .undefined
+        return try executeFunction(helper.function, parameters: parameters) ?? .undefined
     }
 
-    func loop(_ name: String, start: Program.Expression, condition: Program.Expression, delta: Int,
+    func loop(_ name: String, functionScoped: Bool, start: Program.Expression, condition: Program.Expression, delta: Int,
               body: [Program.Statement]) throws -> Value? {
         let initial = try evaluate(start).scalar()
         guard abs(initial) <= 10_000_000, initial.rounded() == initial else { throw Value.invalid }
         for i in 0...128 {
             try frame.budget.step()
             let index = Value.number(initial + Double(delta * i))
+            if functionScoped { try initializeVariable(name, to: index) }
             scopes.append([name: ScriptVariable(value: index, constant: true)])
             defer { scopes.removeLast() }
             guard try evaluate(condition).truthy else { return nil }

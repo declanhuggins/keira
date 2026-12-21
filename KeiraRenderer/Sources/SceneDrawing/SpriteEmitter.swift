@@ -397,6 +397,7 @@ private struct SpriteEmitter {
     private var gusts = [ParticleGust]()
     private var fields = [ParticleTurbulence]()
     private var forces = [ParticleAttraction]()
+    private var forcePath: ParticleCursorPath?
     private var remaps = [ParticleRemap]()
     private var vortices = [ParticleVortex]()
     private var sequence: ParticleSequence?
@@ -548,7 +549,9 @@ private struct SpriteEmitter {
                 vortices.append(try ParticleVortex(item, system: spec, bindings: bindings))
             case "controlpointattract":
                 guard forces.count < 8 else { throw SceneDrawingError.budget("particle forces") }
-                forces.append(try ParticleAttraction(item, system: spec, bindings: bindings))
+                let force = try ParticleAttraction(item, system: spec, bindings: bindings)
+                if force.followsPointer, forcePath == nil { forcePath = ParticleCursorPath() }
+                forces.append(force)
             case "alphafade":
                 fadeIn = try bindings.scalar(item, "fadeintime", 0.5).clamped(to: 0...1)
                 fadeOut = try bindings.scalar(item, "fadeouttime", 0.5).clamped(to: 0...1)
@@ -692,6 +695,12 @@ private struct SpriteEmitter {
             elapsed = time * clockScale - delay
         }
         guard elapsed.isFinite, elapsed <= 1e12 else { throw SceneDrawingError.invalid("particle clock") }
+        // A child template can be drawn for several different parents in
+        // one frame. Only keep a path on emitters with their own clock.
+        let history = instance == 0 ? forcePath : nil
+        if let history {
+            _ = try history.record(pointer, at: elapsed, lifetime: min(maximumLifetime, 0.25), bounds: canvas.extent)
+        }
         if let cursor = rope?.cursor,
            try !cursor.record(pointer, at: elapsed, lifetime: maximumLifetime, bounds: canvas.extent) {
             return false
@@ -922,8 +931,12 @@ private struct SpriteEmitter {
                             remap.apply(to: &current, progress: phase, seed: key &+ UInt64(i))
                         }
                         var acceleration = gravity + wind
+                        // Integrate each interval against the pointer at that
+                        // time. A first frame or seek has only one observation.
+                        let sampleTime = start + age * ((Double(step) + 0.5) / Double(steps))
+                        let cursor = history?.position(at: sampleTime) ?? history?.earliestPosition ?? pointer
                         for force in forces {
-                            acceleration += force.acceleration(at: point, pointer: pointer, points: points)
+                            acceleration += force.acceleration(at: point, pointer: cursor, points: points)
                         }
                         point += current * travel.velocity + acceleration * travel.acceleration
                         current = current * travel.damping + acceleration * travel.velocity
@@ -934,8 +947,12 @@ private struct SpriteEmitter {
                     }
                     moving = hypot(current.x, current.y) > 1e-6
                     for (index, field) in fields.enumerated() {
-                        let delta = field.displacement(from: spawn, birth: start, age: age, random: &rng) * (speedMultiplier * fieldGain[index])
+                        let motion = field.sample(from: spawn, birth: start, age: age,
+                                                  tangent: trail != nil, random: &rng)
+                        let gain = speedMultiplier * fieldGain[index]
+                        let delta = motion.displacement * gain
                         point += delta
+                        if trail != nil { current += motion.velocity * gain }
                         moving = moving || hypot(delta.x, delta.y) > 1e-6
                     }
                 }

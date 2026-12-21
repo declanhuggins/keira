@@ -773,11 +773,12 @@ extension SceneDrawingTests {
         XCTAssertEqual(try sample(0, mask: "blue.png"), 255)
     }
 
-    func testMaskedPulseSamplesTimeAndSpectrum() throws {
+    func testMaskedAudioPulseReplacesTheOscillatorAndRespectsCoverage() throws {
         try requireMetal()
         func pulse(mask: String) throws -> SceneComposition {
-            let pass: Object = ["textures": [NSNull(), NSNull(), mask], "combos": ["AUDIOPROCESSING": 1],
-                                "constantshadervalues": ["amount": 0.5, "speed": 1, "audioamount": 1]]
+            let pass: Object = ["textures": [NSNull(), NSNull(), mask],
+                                "combos": ["AUDIOPROCESSING": 1, "PULSEALPHA": 1, "PULSECOLOR": 0],
+                                "constantshadervalues": ["amount": 3, "speed": 1, "audioamount": 1]]
             let effect: Object = ["file": "effects/pulse/effect.json", "passes": [pass]]
             return try composition([base, ["image": "red.png", "size": "100 80", "effects": [effect]]])
         }
@@ -788,10 +789,37 @@ extension SceneDrawingTests {
         let silent = try scene.frame(at: 0, size: size, pointer: nil)
         let loud = try scene.frame(at: 0, size: size, pointer: nil, spectrum: samples)
         let peak = try scene.frame(at: .pi / 2, size: size, pointer: nil, spectrum: samples)
-        XCTAssertGreaterThan(pixel(silent, 50, 40)[0], pixel(loud, 50, 40)[0])
-        XCTAssertEqual(pixel(peak, 50, 40), [255, 0, 0, 255])
-        let masked = try pulse(mask: "blue.png").frame(at: 0, size: size, pointer: nil, spectrum: samples)
+        XCTAssertEqual(pixel(silent, 50, 40), [0, 0, 255, 255])
+        XCTAssertEqual(pixel(loud, 50, 40), [255, 0, 0, 255])
+        XCTAssertEqual(pixel(peak, 50, 40), pixel(loud, 50, 40))
+        let masked = try pulse(mask: "blue.png").frame(at: 0, size: size, pointer: nil, spectrum: [])
         XCTAssertEqual(pixel(masked, 50, 40), [255, 0, 0, 255])
+    }
+
+    func testColorPulseUsesTheSelectedSignalBeforeApplyingItsBlend() throws {
+        try requireMetal()
+        let resources = try SceneResources(SceneArchive(manifestURL: write("scene.json", ["objects": [base]])))
+        let source = CIImage(color: .red).cropped(to: CGRect(origin: .zero, size: size))
+        func sample(_ combos: Object, _ spectrum: [Float], time: Double = 0) throws -> Int {
+            let controls: Object = ["tintlow": "0.25 0 0", "tinthigh": "0.375 0 0",
+                                    "audioamount": 1.5, "frequencymin": 3, "frequencymax": 5,
+                                    "speed": 1, "amount": 3, "noiseamount": 0.25, "power": 0.5]
+            let pass: Object = ["combos": combos, "constantshadervalues": controls,
+                                "textures": [NSNull(), "white.png", "white.png"]]
+            let pulse = try SurfaceEffect(kind: .pulse, passes: [pass], bindings: Bindings([:]), resources: resources)
+            let image = try pulse.apply(to: source, time: time, spectrum: spectrum, pointer: .zero, previousLayers: [:])
+            return Int(pixel(image, 50, 40)[0])
+        }
+        var samples = [Float](repeating: 0, count: 128)
+        for i in 12..<24 { samples[i] = 1; samples[64 + i] = 1 }
+        let audio: Object = ["AUDIOPROCESSING": 3]
+        XCTAssertEqual(try sample(audio, []), 64, accuracy: 2)
+        XCTAssertEqual(try sample(audio, samples), 207, accuracy: 2)
+        XCTAssertEqual(try sample(audio, samples, time: .pi), 207, accuracy: 2)
+        XCTAssertEqual(try sample(["AUDIOPROCESSING": 3, "BLENDMODE": 0], samples), 112, accuracy: 2)
+        // At the low point of the time envelope, the white field contributes
+        // 0.25 energy before the square root. The resulting blend is 50%.
+        XCTAssertEqual(try sample([:], []), 112, accuracy: 2)
     }
 
     func testLegacyPulseKeepsZeroAmountAndColorOnlyDoesNotDimWhite() throws {

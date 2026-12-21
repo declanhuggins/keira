@@ -39,10 +39,11 @@ final class OverlayEvaluator {
         if previous?.playback != media?.playback {
             _ = try invoke("mediaPlaybackChanged", [.event(["state": .number(Double(media?.playback.rawValue ?? 0))])])
         }
-        guard let media else { return }
-        if previous?.title != media.title || previous?.artist != media.artist {
-            _ = try invoke("mediaPropertiesChanged", [.event(["title": .text(media.title), "artist": .text(media.artist)])])
+        if previous?.properties != media?.properties {
+            let fields = media?.properties ?? SceneMediaState.emptyProperties
+            _ = try invoke("mediaPropertiesChanged", [.event(fields.mapValues(Value.text))])
         }
+        guard let media else { return }
         if previous?.duration != media.duration || previous?.position != media.position {
             _ = try invoke("mediaTimelineChanged", [.event(["duration": .number(media.duration),
                                                            "position": .number(media.position)])])

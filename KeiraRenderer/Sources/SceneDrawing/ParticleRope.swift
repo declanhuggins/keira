@@ -10,6 +10,11 @@ final class ParticleCursorPath {
     private var samples = [(time: Double, position: Vector)]()
     private var bounds = CGRect.null
 
+    /// Force operators add their own control-point offsets after sampling.
+    init() { offset = .zero }
+
+    var earliestPosition: Vector? { samples.first?.position }
+
     init(_ system: Object, bindings: Bindings) throws {
         let emitters = try system.objects("emitter", limit: 16)
         let points = try system.objects("controlpoint", limit: 32)

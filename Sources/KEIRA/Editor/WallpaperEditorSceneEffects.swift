@@ -266,7 +266,7 @@ struct EditorSceneEffects: Sendable, Equatable {
                                            "direction": Double.pi / 2, "offset": 0, "granularity": 1]),
             effect("Glitter", "glitter", ["speed": 1, "density": 0.5],
                    ["scale": 1, "alpha": 1, "color": "1 1 1"]),
-            effect("Color Key", "colorkey", ["color": "0 1 0", "tolerance": 0.1, "fuzziness": 0.05, "alpha": 1]),
+            effect("Color Key", "colorkey", ["color": "0 1 0", "tolerance": 0.1, "fuzziness": 0.05, "alpha": 0]),
             effect("Perspective", "perspective", ["point0": "0 0", "point1": "1 0", "point2": "0.9 1", "point3": "0.1 1"]),
             effect("VHS", "vhs", ["speed": 1, "strength": 1, "scale": 0.3, "distortionstrength": 1, "chromatic": 0.3]),
             effect("Film Grain", "filmgrain", ["speed": 1, "strength": 0.05, "scale": 1, "exponent": 0.5])

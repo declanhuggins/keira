@@ -128,6 +128,9 @@ final class WallpaperEditorSceneEffectsTests: XCTestCase {
             XCTAssertFalse(passes.isEmpty)
             XCTAssertEqual(EditorSceneEffects(object: layer).stack.first?.parameters, effect.parameters)
             switch file {
+            case "effects/colorkey/effect.json":
+                let values = try XCTUnwrap(passes.first?["constantshadervalues"] as? Object)
+                XCTAssertEqual(values["alpha"] as? Int, 0)
             case "effects/shake/effect.json":
                 let textures = try XCTUnwrap(passes[0]["textures"] as? [Any])
                 XCTAssertEqual(textures.last as? String, "util/white")

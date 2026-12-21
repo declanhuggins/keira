@@ -9,12 +9,13 @@ final class WorkshopEffectTests: XCTestCase {
     private let prefix = "workshop/example/effects/"
     private let path = "effects/workshop/example/custom/effect.json"
 
-    private func fixture(_ objects: [String: Object], images: [String: CIImage] = [:]) throws -> SceneResources {
+    private func fixture(_ objects: [String: Object], images: [String: CIImage] = [:],
+                         document: Object = [:]) throws -> SceneResources {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         addTeardownBlock { try FileManager.default.removeItem(at: root) }
         let scene = root.appendingPathComponent("scene.json")
         var files = objects
-        files["scene.json"] = [:]
+        files["scene.json"] = document
         for (key, object) in files {
             let file = root.appendingPathComponent(key)
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(),
@@ -144,10 +145,12 @@ final class WorkshopEffectTests: XCTestCase {
         let upper = try probe([:], count: 32, bin: 63)
         XCTAssertEqual(barAlpha(upper, 63, 61), 255)
         XCTAssertEqual(barAlpha(upper, 60, 61), 0)
-        // At 16 bands a peak in the first four bins spans one and a half bars.
+        // The second of 24 bars samples 2/3 of the way from band 0
+        // to band 1. Smooth interpolation leaves 7/27 of the peak.
         let low = try probe(["RESOLUTION": 16], count: 24, bin: 3)
         XCTAssertEqual(barAlpha(low, 1, 59), 255)
-        XCTAssertEqual(barAlpha(low, 4, 20), 255)
+        XCTAssertEqual(barAlpha(low, 4, 15), 255)
+        XCTAssertEqual(barAlpha(low, 4, 20), 0)
         XCTAssertEqual(barAlpha(low, 4, 44), 0)
         XCTAssertEqual(barAlpha(low, 7, 12), 0)
     }
@@ -164,17 +167,67 @@ final class WorkshopEffectTests: XCTestCase {
         }
         XCTAssertEqual(try alpha(1, 10, 52), 255)
         XCTAssertEqual(try alpha(1, 10, 10), 0)
-        XCTAssertEqual(try alpha(6, 32, 52), 255)
-        XCTAssertEqual(try alpha(6, 5, 12), 0)
+        // A left-only input extends from center to left or up. A
+        // vertical stereo pair instead starts at the upper/lower edges.
+        XCTAssertEqual(try alpha(6, 32, 52), 0)
+        XCTAssertEqual(try alpha(6, 5, 12), 255)
         XCTAssertEqual(try alpha(7, 5, 32), 255)
         XCTAssertEqual(try alpha(7, 32, 5), 0)
         XCTAssertEqual(try alpha(8, 10, 52), 255)
         XCTAssertEqual(try alpha(8, 52, 52), 0)
-        XCTAssertEqual(try alpha(9, 52, 10), 255)
-        XCTAssertEqual(try alpha(9, 52, 52), 0)
-        XCTAssertEqual(try alpha(9, 52, 10, mask: true), 0)
-        XCTAssertEqual(try alpha(9, 52, 10, mask: true, backdrop: true), 255)
-        XCTAssertEqual(try alpha(9, 10, 10, mask: true), 255)
+        XCTAssertEqual(try alpha(9, 52, 10), 0)
+        XCTAssertEqual(try alpha(9, 52, 52), 255)
+        XCTAssertEqual(try alpha(9, 52, 52, mask: true), 0)
+        XCTAssertEqual(try alpha(9, 52, 52, mask: true, backdrop: true), 255)
+        XCTAssertEqual(try alpha(9, 10, 52, mask: true), 255)
+    }
+
+    func testSolidBarGeneratorKeepsItsBaselineAndGapsWithoutAudioCapture() throws {
+        let material = "materials/" + prefix + "simple_audio_bars.json"
+        let files: [String: Object] = [
+            path: ["passes": [["material": material]]],
+            material: ["passes": [["shader": prefix + "simple_audio_bars"]]],
+            "solid.json": ["solidlayer": true, "passes": [["shader": "flat"]]]
+        ]
+        let values: Object = ["Bar Color": "1 1 1", "Bar Count": 4, "Bar Spacing": 0.5,
+                              "Lower/Upper Bar Bounds": "0.25 0.75"]
+        let pass: Object = ["combos": ["SHAPE": 6], "constantshadervalues": values]
+        let effect: Object = ["file": path, "passes": [pass]]
+        let layer: Object = ["image": "solid.json", "size": "64 64", "effects": [effect]]
+        let general: Object = ["orthogonalprojection": ["width": 64, "height": 64], "clearcolor": "0 0 0"]
+        let resources = try fixture(files, document: ["objects": [layer], "general": general])
+        let scene = try SceneComposition(archive: resources.archive)
+        func render(_ spectrum: [Float], at time: Double) throws -> [UInt8] {
+            try pixels(scene.frame(at: time, size: filterBox.size, pointer: nil, spectrum: spectrum))
+        }
+        let idle = try render([], at: 0)
+        XCTAssertEqual(idle, try render(Array(repeating: 0, count: 128), at: 1))
+        XCTAssertGreaterThan(idle[(8 * 64 + 32) * 4], 240)
+        XCTAssertLessThan(idle[(16 * 64 + 32) * 4], 10)
+        XCTAssertLessThan(idle[(8 * 64 + 16) * 4], 10)
+        let loud = try render(Array(repeating: 1, count: 128), at: 2)
+        XCTAssertGreaterThan(loud[(8 * 64 + 16) * 4], 240)
+        let clipped: Object = ["combos": ["SHAPE": 6, "CLIP_LOW": 1], "constantshadervalues": values]
+        let bars = try WorkshopAudioBars(passes: [clipped], bindings: Bindings([:]))
+        let input = CIImage(color: .white).cropped(to: filterBox)
+        XCTAssertEqual(barAlpha(try bars.apply(to: input, time: 0, spectrum: []), 32, 8), 0)
+    }
+
+    func testFractionalBarPitchAndContinuousCurve() throws {
+        let input = CIImage(color: .white).cropped(to: filterBox)
+        let spectrum = [Float](repeating: 1, count: 128)
+        let values: Object = ["Bar Count": 2.5, "Bar Spacing": 0.5]
+        func probe(_ flags: Object) throws -> CIImage {
+            let pass: Object = ["combos": flags, "constantshadervalues": values]
+            let bars = try WorkshopAudioBars(passes: [pass], bindings: Bindings([:]))
+            return try bars.apply(to: input, time: 0, spectrum: spectrum)
+        }
+        let bars = try probe([:])
+        // 25.6 pixels of pitch puts the last partial bar at the right edge.
+        XCTAssertEqual(barAlpha(bars, 53, 10), 0)
+        XCTAssertEqual(barAlpha(bars, 62, 10), 255)
+        let continuous = try probe(["A_SMOOTH_CURVE": 1, "ANTIALIAS": 1])
+        XCTAssertGreaterThan(barAlpha(continuous, 53, 10), 250)
     }
 
     func testLayerRequestsSpectrumAndRadialBarsRemainBounded() throws {

@@ -108,6 +108,38 @@ final class SpriteTrailTests: XCTestCase {
         XCTAssertThrowsError(try sample(0.1, instance: 1, cache: cache, budget: noPixels))
     }
 
+    func testAttractionRemembersDifferentPathsEndingAtTheSamePoint() throws {
+        let left = try fixture(renderer: ["name": "sprite"], attraction: 40)
+        let right = try fixture(renderer: ["name": "sprite"], attraction: 40)
+        for frame in 0..<5 {
+            let time = Double(frame) * 0.2
+            _ = try render(left, time: time, pointer: CGPoint(x: 20, y: 40))
+            _ = try render(right, time: time, pointer: CGPoint(x: 60, y: 40))
+        }
+        let end = CGPoint(x: 40, y: 40)
+        let a = try render(left, time: 1, pointer: end)
+        let b = try render(right, time: 1, pointer: end)
+        XCTAssertNotEqual(a, b)
+        XCTAssertEqual(try render(left, time: 1, pointer: end), a)
+        XCTAssertEqual(try render(left, time: 0.1, pointer: end), try render(right, time: 0.1, pointer: end))
+    }
+
+    func testTurbulenceTangentMatchesMotionWithoutChangingSpawnRandomness() throws {
+        let field = try ParticleTurbulence(["speedmin": 4, "speedmax": 20, "phasemax": 2,
+                                            "noisespeed": 1.4, "noisescale": 0.15], bindings: Bindings([:]))
+        func sample(_ t: Double, tangent: Bool = false) -> (Vector, Vector, Double) {
+            var rng = ParticleRandom(state: 123)
+            let motion = field.sample(from: Vector(2, 4, 0, 0), birth: 1.5, age: t, tangent: tangent, random: &rng)
+            return (motion.displacement, motion.velocity, rng.next())
+        }
+        let trail = sample(2, tangent: true)
+        XCTAssertEqual(trail.0, sample(2).0)
+        XCTAssertEqual(trail.2, sample(2).2)
+        let observed = (sample(2.0001).0 - sample(1.9999).0) / 0.0002
+        XCTAssertEqual(trail.1.x, observed.x, accuracy: 0.00001)
+        XCTAssertEqual(trail.1.y, observed.y, accuracy: 0.00001)
+    }
+
     func testRepulsionAndInvalidPointReferences() throws {
         let bindings = try Bindings([:])
         let spec: Object = ["controlpoint": [["id": 3, "offset": "25 0 0"] as Object]]

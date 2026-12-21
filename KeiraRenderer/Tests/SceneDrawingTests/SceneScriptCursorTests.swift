@@ -30,9 +30,10 @@ final class SceneScriptCursorTests: XCTestCase {
                                     useSavedScriptValues: saved)
     }
 
-    private func sample(_ graph: SceneComposition, _ time: Double, x: CGFloat?, y: CGFloat = 36) throws -> [Int] {
+    private func sample(_ graph: SceneComposition, _ time: Double, x: CGFloat?, y: CGFloat = 36,
+                        down: Bool = false) throws -> [Int] {
         let pointer = x.map { CGPoint(x: $0 / size.width, y: 1 - y / size.height) }
-        let image = try graph.frame(at: time, size: size, pointer: pointer)
+        let image = try graph.frame(at: time, size: size, pointer: pointer, pointerDown: down)
         var pixel = [UInt8](repeating: 0, count: 4)
         context.render(image, toBitmap: &pixel, rowBytes: 4, bounds: CGRect(x: 56, y: 32, width: 1, height: 1),
                        format: .RGBA8, colorSpace: nil)
@@ -73,13 +74,42 @@ final class SceneScriptCursorTests: XCTestCase {
         XCTAssertEqual(try sample(graph, 0, x: 44), [51, 51, 0])
     }
 
+    func testClickRequiresPressAndReleaseOnTheSameLayerAndUsesReleasePosition() throws {
+        let source = """
+            let count = 0;
+            export function cursorClick(e) {
+                count++;
+                thisLayer.color = new Vec3(count / 5, e.localPosition.x / 10, 0);
+            }
+            """
+        let graph = try scene(source, saved: true)
+        XCTAssertEqual(graph.disabledScriptCount, 0)
+        XCTAssertEqual(try sample(graph, 0, x: 28, down: true), [0, 0, 0])
+        XCTAssertEqual(try sample(graph, 1, x: 44, down: true), [0, 0, 0])
+        XCTAssertEqual(try sample(graph, 2, x: 44), [0, 0, 0])
+        XCTAssertEqual(try sample(graph, 3, x: 44, down: true), [0, 0, 0])
+        XCTAssertEqual(try sample(graph, 4, x: 76), [0, 0, 0])
+        XCTAssertEqual(try sample(graph, 5, x: 44, down: true), [0, 0, 0])
+        XCTAssertEqual(try sample(graph, 6, x: 50), [51, 128, 0])
+        XCTAssertEqual(try sample(graph, 7, x: 50), [51, 128, 0])
+        // Edges must survive a paused preview at fixed position and time.
+        XCTAssertEqual(try sample(graph, 7, x: 50, down: true), [51, 128, 0])
+        XCTAssertEqual(try sample(graph, 7, x: 50), [102, 128, 0])
+        XCTAssertEqual(try sample(graph, 8, x: 50, down: true), [102, 128, 0])
+        XCTAssertEqual(try sample(graph, 0, x: 50), [0, 0, 0])
+        for blocked in [try scene(source, solid: false), try scene(source, enabled: false, saved: true)] {
+            XCTAssertEqual(try sample(blocked, 0, x: 44, down: true), [0, 0, 0])
+            XCTAssertEqual(try sample(blocked, 1, x: 44), [0, 0, 0])
+        }
+    }
+
     func testDisabledAndMixedButtonHandlersKeepSavedValues() throws {
         let move = "export function cursorMove() { thisLayer.color = new Vec3(1, 0, 0); }"
         XCTAssertThrowsError(try scene(move, enabled: false))
         let disabled = try scene(move, enabled: false, saved: true)
         XCTAssertEqual(disabled.disabledScriptCount, 1)
         XCTAssertEqual(try sample(disabled, 0, x: 44), [0, 0, 0])
-        let mixed = try scene(move + " export function cursorClick() {}", saved: true)
+        let mixed = try scene(move + " export function cursorDown() {}", saved: true)
         XCTAssertEqual(mixed.disabledScriptCount, 1)
         XCTAssertEqual(try sample(mixed, 0, x: 44), [0, 0, 0])
         let drag = try scene("export function cursorMove(e) { if (input.cursorLeftDown) { shared.drag = 1; } }",

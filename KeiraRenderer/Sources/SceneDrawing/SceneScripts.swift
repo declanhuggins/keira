@@ -104,7 +104,9 @@ final class SceneScripts {
     private var lastTime: Double?
     private var lastSize: CGSize?
     private var lastPointer: CGPoint?
+    private var lastPointerDown = false
     private var lastSpectrum = [Float]()
+    private var lastMediaProperties: [String: String]?
     private var shared: ScriptShared
     private var canHoldFrame = false
 
@@ -117,6 +119,7 @@ final class SceneScripts {
         if let previousLayers, !self.layers.matchesLayout(of: previousLayers) {
             textures = ScriptTextureAnimations()
             for slot in bindings where slot.program.referencesLayers { slot.state = slot.initialState }
+            for slot in bindings where slot.cursorLayer != nil { slot.state.pressedInside = false }
         }
     }
 
@@ -144,6 +147,8 @@ final class SceneScripts {
         textures = ScriptTextureAnimations(previous?.textures)
         lastTime = previous?.lastTime
         lastSize = previous?.lastSize
+        lastPointerDown = previous?.lastPointerDown ?? false
+        lastMediaProperties = previous?.lastMediaProperties
         applied = previous?.applied ?? [:]
         self.properties = properties.mapValues(ScriptValue.property)
         let before = applied
@@ -200,12 +205,16 @@ final class SceneScripts {
     }
 
     func advance(time: Double, canvas: CGSize, size: CGSize, pointer: CGPoint?, spectrum: [Float],
-                 clock: SceneWallClock, budget: ScriptBudget? = nil, cursorHits: [Int: ScriptCursor] = [:]) throws {
+                 clock: SceneWallClock, budget: ScriptBudget? = nil, cursorHits: [Int: ScriptCursor] = [:],
+                 mediaProperties: [String: String]? = nil, pointerDown: Bool = false) throws {
         guard !bindings.isEmpty else { return }
         guard spectrum.isEmpty || (spectrum.count == 128 && spectrum.allSatisfy(\.isFinite)) else {
             throw SceneDrawingError.invalid("SceneScript spectrum")
         }
-        if time == lastTime, size == lastSize, pointer == lastPointer, spectrum == lastSpectrum, changed.isEmpty {
+        let mediaChanged = mediaProperties != lastMediaProperties
+        let down = pointerDown && pointer != nil && !cursorLayers.isEmpty
+        if time == lastTime, size == lastSize, pointer == lastPointer, down == lastPointerDown,
+           spectrum == lastSpectrum, !mediaChanged, changed.isEmpty {
             return
         }
         let budget = budget ?? ScriptBudget()
@@ -214,6 +223,8 @@ final class SceneScripts {
                                 size: size, pointer: pointer, spectrum: spectrum, properties: properties,
                                 changed: rewind ? properties : changed, resized: lastSize != nil && lastSize != size,
                                 clock: clock, shared: ScriptShared(rewind ? nil : shared), budget: budget,
+                                mediaProperties: mediaProperties, mediaChanged: mediaChanged,
+                                pointerDown: down, wasPointerDown: !rewind && lastPointerDown,
                                 cursorHits: cursorHits, layers: layers, rewind: rewind,
                                 textures: ScriptTextureAnimations(rewind ? nil : textures))
         // Publish all outputs together. Repeated track reads in the same draw
@@ -248,7 +259,9 @@ final class SceneScripts {
         lastTime = time
         lastSize = size
         lastPointer = pointer
+        lastPointerDown = down
         lastSpectrum = spectrum
+        lastMediaProperties = mediaProperties
         changed = [:]
         applied = properties
     }
@@ -294,6 +307,10 @@ struct ScriptFrame {
     let clock: SceneWallClock
     let shared: ScriptShared
     let budget: ScriptBudget
+    var mediaProperties: [String: String]?
+    var mediaChanged = false
+    var pointerDown = false
+    var wasPointerDown = false
     var cursorHits: [Int: ScriptCursor] = [:]
     var layers = ScriptLayers()
     var rewind = false
