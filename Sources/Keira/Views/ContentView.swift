@@ -72,6 +72,7 @@ struct ContentView: View {
   @State private var commandDialogs = WallpaperActionDialogs()
   @State private var isToolbarSearchExpanded = false
   @State private var searchGeometry = ToolbarSearchGeometry()
+  @State private var toolbarTitleWidth: CGFloat = 0
   @State private var toolbarLayout = LibraryShellMetrics.NativeToolbarLayout(showsActions: true, titleClearance: .infinity)
   @State private var modernInspectorWidthCache = ModernInspectorWidthCache()
   @State private var frozenModernInspectorWidth: CGFloat?
@@ -357,8 +358,11 @@ struct ContentView: View {
       )
       .clipped()
       .overlay(alignment: .top) {
-        NoticeOverlay(notice: store.notice, dismiss: store.dismissNotice)
-          .padding(.top, LibraryShellMetrics.unifiedToolbarHeight)
+        NoticeOverlay(
+          notice: store.notice,
+          dismiss: store.dismissNotice,
+          toolbarRoom: noticeToolbarRoom(windowWidth: geometry.size.width)
+        )
       }
       .onAppear {
         recordViewportWidth(geometry.size.width)
@@ -373,6 +377,22 @@ struct ContentView: View {
     // continue through the transparent titlebar instead of placing a separate
     // toolbar strip over the sidebar.
     .ignoresSafeArea(.container, edges: .top)
+  }
+
+  private func noticeToolbarRoom(windowWidth: CGFloat) -> CGFloat {
+    guard #available(macOS 26, *), store.notice?.automaticDismissalDelay != nil,
+      showsFullModernToolbar, !isLibraryLayoutTransitioning, !isToolbarSearchExpanded,
+      toolbarTitleWidth > 0
+    else { return 0 }
+
+    let metrics = LibraryShellMetrics.self
+    let leading = max(modernTitlebarContentLeadingEdge ?? 0,
+                      metrics.sidebarButtonLeadingEdge + metrics.unifiedToolbarControlDiameter)
+    let history = showsWorkshopDiscovery ? 2 * (metrics.unifiedToolbarControlDiameter + metrics.unifiedToolbarControlSpacing) : 0
+    return metrics.centeredNoticeWidth(
+      windowWidth: windowWidth, titleEnd: leading + history + toolbarTitleWidth,
+      showsActions: toolbarLayout.showsActions
+    )
   }
 
   private var modernExpandedPresentationLayer: some View {
@@ -614,6 +634,7 @@ struct ContentView: View {
             title: libraryTitle, subtitle: librarySubtitle, leading: showsWorkshopDiscovery ? 8 : 18,
             layout: toolbarLayout, search: searchGeometry
           )
+          .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { toolbarTitleWidth = $0 }
         }
         .sharedBackgroundVisibility(.hidden)
       }

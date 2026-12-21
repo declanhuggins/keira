@@ -4,11 +4,12 @@ struct NoticeOverlay: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   let notice: UserNotice?
   let dismiss: () -> Void
+  var toolbarRoom: CGFloat = 0
 
   var body: some View {
     ZStack {
       if let notice {
-        NoticeToast(notice: notice, dismiss: dismiss)
+        NoticeToast(notice: notice, dismiss: dismiss, toolbarRoom: toolbarRoom)
           .id(notice.message)
           .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: -6)))
           .onAppear {
@@ -17,7 +18,7 @@ struct NoticeOverlay: View {
       }
     }
     .padding(.horizontal, 12)
-    .padding(.top, 12)
+    .padding(.top, LibraryShellMetrics.unifiedToolbarHeight + 12)
     .animation(.easeOut(duration: reduceMotion ? 0.1 : 0.18), value: notice)
   }
 }
@@ -25,6 +26,7 @@ struct NoticeOverlay: View {
 struct NoticeToast: View {
   let notice: UserNotice
   let dismiss: () -> Void
+  var toolbarRoom: CGFloat = 0
 
   private var persistent: Bool { notice.automaticDismissalDelay == nil }
 
@@ -72,9 +74,20 @@ struct NoticeToast: View {
     .padding(.vertical, persistent ? 12 : 9)
     .keiraGlassSurface(cornerRadius: persistent ? 16 : 19)
     .shadow(color: .black.opacity(0.14), radius: 9, y: 3)
+    // Measure the actual glass before the outer width cap. Moving the same
+    // toast keeps its dismissal timer and accessibility announcement intact.
+    .visualEffect { content, geometry in
+      content.offset(y: Self.toolbarOffset(size: geometry.size, room: toolbarRoom))
+    }
     // Constrain the proposal outside the glass so a short message hugs its text.
     .frame(maxWidth: persistent ? 390 : 420)
     .allowsHitTesting(persistent)
+  }
+
+  nonisolated static func toolbarOffset(size: CGSize, room: CGFloat) -> CGFloat {
+    let height = LibraryShellMetrics.unifiedToolbarHeight
+    guard size.width <= room, size.height <= height - 8 else { return 0 }
+    return (height - size.height) / 2 - (height + 12)
   }
 
   private var details: some View {

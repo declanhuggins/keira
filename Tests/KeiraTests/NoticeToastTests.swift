@@ -9,6 +9,18 @@ final class NoticeToastTests: XCTestCase {
         return NSHostingView(rootView: toast.frame(width: width)).fittingSize
     }
 
+    func testNoticeCentersInToolbarOnlyWhenItClearsBothEnds() {
+        let room = LibraryShellMetrics.centeredNoticeWidth(windowWidth: 1240, titleEnd: 380, showsActions: true)
+        let toast = CGSize(width: 200, height: 38)
+        XCTAssertEqual(NoticeToast.toolbarOffset(size: toast, room: room), -57)
+        let narrow = LibraryShellMetrics.centeredNoticeWidth(windowWidth: 880, titleEnd: 380, showsActions: true)
+        XCTAssertEqual(NoticeToast.toolbarOffset(size: toast, room: narrow), 0)
+        let actions = LibraryShellMetrics.centeredNoticeWidth(windowWidth: 700, titleEnd: 180, showsActions: true)
+        XCTAssertEqual(NoticeToast.toolbarOffset(size: toast, room: actions), 0)
+        XCTAssertEqual(NoticeToast.toolbarOffset(size: CGSize(width: 200, height: 62), room: room), 0)
+        XCTAssertEqual(NoticeToast.toolbarOffset(size: toast, room: 0), 0)
+    }
+
     func testConfirmationWrapsInCompactMode() {
         let message = "Added three wallpapers to the Evening Landscapes playlist."
         let short = size("Copied.", style: .success, width: 280)
