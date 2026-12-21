@@ -300,7 +300,9 @@ final class WallpaperStoreRefreshPublicationTests: XCTestCase {
     private func makeStore(root: URL, library: URL, startsAutomatically: Bool = true) throws -> WallpaperStore {
         let suiteName = "Keira.RefreshPublicationTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defaults.removePersistentDomain(forName: suiteName)
+        addTeardownBlock {
+            UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName)
+        }
         let settings = UserSettings(defaults: defaults)
         settings.automaticallyRefresh = false
         settings.addLibraryRoot(library)

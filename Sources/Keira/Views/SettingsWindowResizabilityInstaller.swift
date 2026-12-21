@@ -31,8 +31,6 @@ struct SettingsWindowResizabilityInstaller: NSViewRepresentable {
 
     final class InstallingView: NSView {
         var minimumContentSize: NSSize
-        private weak var observedWindow: NSWindow?
-        private var windowObservationTokens: [NSObjectProtocol] = []
 
         init(minimumContentSize: NSSize) {
             self.minimumContentSize = minimumContentSize
@@ -44,58 +42,29 @@ struct SettingsWindowResizabilityInstaller: NSViewRepresentable {
             fatalError("init(coder:) has not been implemented")
         }
 
-        deinit {
-            stopObservingWindow()
-        }
-
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            observeAttachedWindow()
+            // AppKit posts these synchronously on the main thread. Selector
+            // observers do not retain the view or need cleanup in deinit.
+            let center = NotificationCenter.default
+            for name in [NSWindow.didBecomeKeyNotification, NSWindow.didUpdateNotification] {
+                center.removeObserver(self, name: name, object: nil)
+                if let window {
+                    center.addObserver(self, selector: #selector(windowChanged(_:)), name: name, object: window)
+                }
+            }
             installResizeBehavior()
         }
 
         func installResizeBehavior() {
             guard let window else { return }
 
-            Self.configure(window, minimumContentSize: minimumContentSize)
+            SettingsWindowResizabilityInstaller.configure(window, minimumContentSize: minimumContentSize)
         }
 
-        private func observeAttachedWindow() {
-            guard observedWindow !== window else { return }
-            stopObservingWindow()
-            guard let window else { return }
-            observedWindow = window
-
-            let notifications: [Notification.Name] = [
-                NSWindow.didBecomeKeyNotification,
-                NSWindow.didUpdateNotification,
-            ]
-            windowObservationTokens = notifications.map { name in
-                NotificationCenter.default.addObserver(
-                    forName: name,
-                    object: window,
-                    queue: .main
-                ) { [weak self, weak window] _ in
-                    guard let self, let window, self.window === window else { return }
-                    self.installResizeBehavior()
-                }
-            }
-        }
-
-        private func stopObservingWindow() {
-            for token in windowObservationTokens {
-                NotificationCenter.default.removeObserver(token)
-            }
-            windowObservationTokens.removeAll()
-            observedWindow = nil
-        }
-
-        @MainActor
-        private static func configure(_ window: NSWindow, minimumContentSize: NSSize) {
-            SettingsWindowResizabilityInstaller.configure(
-                window,
-                minimumContentSize: minimumContentSize
-            )
+        @objc private func windowChanged(_ notification: Notification) {
+            guard let window, notification.object as? NSWindow === window else { return }
+            installResizeBehavior()
         }
     }
 }

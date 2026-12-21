@@ -54,7 +54,9 @@ final class GlobalHotkeyPreferencesTests: XCTestCase {
   private func makeDefaults() -> UserDefaults {
     let suite = "Keira.GlobalHotkeyPreferencesTests.\(UUID().uuidString)"
     let defaults = UserDefaults(suiteName: suite)!
-    defaults.removePersistentDomain(forName: suite)
+    addTeardownBlock {
+      UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
+    }
     return defaults
   }
 }
