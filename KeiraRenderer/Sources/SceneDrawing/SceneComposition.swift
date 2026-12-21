@@ -868,7 +868,7 @@ private struct Graph {
                 }
                 return try stage.element.apply(to: source, time: time, canvas: canvas, spectrum: spectrum,
                                         implicitBarBackdrop: stage.offset == 0 && layer.implicitBarBackdrop,
-                                        pointer: hit ?? .zero, pointerActive: hit != nil,
+                                        pointer: hit ?? .zero, pointerActive: hit != nil, pointerDown: pointerDown,
                                         parallaxPointer: CGPoint(x: 0.5 - offset.x, y: 0.5 - offset.y),
                                         previousLayers: inputs, target: stage.offset == 0 ? target : nil,
                                         pointScroll: pointScroll, artwork: stage.offset == 0 ? original : nil,
@@ -1338,7 +1338,8 @@ private struct Layer {
         }
         effects = LayerEffect.coalesce(authoredEffects)
         if let path = (object["particle"] ?? object["particlesystem"]) as? String {
-            particles = try SpriteSystem(path, layer: object, resources: resources, bindings: bindings, stream: particleStream)
+            particles = try SpriteSystem(path, layer: object, resources: resources, bindings: bindings,
+                                         stream: particleStream, exported: exported)
         } else {
             particles = nil
         }

@@ -109,7 +109,8 @@ struct WorkshopFilter {
         self.flags = flags
         tintRamp = kind == .tintwave ? Self.hueRamp() : nil
         ripple = kind == .cursorripple
-            ? try WorkshopRipple(renderer: resources.surfaceRenderer(), reflect: flags["REFLECTION"] != 0) : nil
+            ? try WorkshopRipple(renderer: resources.surfaceRenderer(), reflect: flags["REFLECTION"] != 0,
+                                 shading: (flags["SHADING"] ?? 0) != 0) : nil
         noise = ([.crtscanline, .crtscreen, .proceduralnoise, .distortionglitch].contains(kind)
                  || (map == nil && [.nitro, .contrastbasedsharpness, .cloudmotion, .dotmatrixmobilefix].contains(kind)))
             ? Self.noiseImage() : nil
@@ -118,7 +119,8 @@ struct WorkshopFilter {
             let width: Int
             switch key {
             case "color", "outlinecolor", "outlinecolorbg", "colorstart", "colorend", "compositecolor", "tint",
-                 "colorhigh", "colorlow", "framecolor", "incolor", "outcolor", "fillcolor":
+                 "colorhigh", "colorlow", "framecolor", "incolor", "outcolor", "fillcolor",
+                 "shadingtinthigh", "shadingtintlow":
                 width = 3
             case "speed" where kind == .nitro: width = 4
             case "scale" where [.audioresponsiveoscilloscope, .audioline, .dotmatrixmobilefix].contains(kind): width = 1
@@ -136,7 +138,8 @@ struct WorkshopFilter {
         self.tracks = tracks
     }
 
-    func apply(to input: CIImage, time: Double, pointer: CGPoint, pointerActive: Bool = true, spectrum: [Float],
+    func apply(to input: CIImage, time: Double, pointer: CGPoint, pointerActive: Bool = true,
+               pointerDown: Bool = false, spectrum: [Float],
                canvas: CIImage, previousLayers: [Int: CIImage] = [:], renderer: SurfaceRenderer? = nil) throws -> CIImage {
         let box = input.extent
         guard (1...16_384).contains(box.width), (1...16_384).contains(box.height),
@@ -148,7 +151,7 @@ struct WorkshopFilter {
                                   time: time.truncatingRemainder(dividingBy: 432_000),
                                   pointer: CGPoint(x: Double(pointer.x).clamped(to: 0...1), y: Double(pointer.y).clamped(to: 0...1)))
         if let ripple {
-            return try ripple.apply(input, frame: frame, active: pointerActive, collision: mask)
+            return try ripple.apply(input, frame: frame, active: pointerActive, pressed: pointerDown, collision: mask)
         }
         if kind == .nitro, let renderer, renderer.texture(for: input) != nil, let noise, map == nil,
            referenceID == nil, box.origin == .zero, box == box.integral {

@@ -215,8 +215,10 @@ bokeh layouts use different effective radii, both approximations.
 In exported 2D scenes the camera preserves signed mouse influence through
 ±4. Long delays use an estimated settling time. Cursor ripple projects the
 pointer into the local image and propagates wakes on a 60 Hz Metal grid
-with at most eight steps per frame. Painted obstacles can reflect waves.
-Click-only input and exact desktop damping remain incomplete. Transparent solid layers
+with at most eight steps per frame. Motion sweeps a stroke between samples.
+A press can also create a wake without movement. Four directional channels
+carry the wave and painted obstacles can reflect it. Exact desktop damping
+and four-corner projection for cursor ripples remain incomplete. Transparent solid layers
 can serve as pivots while ancestor fades and visibility still apply.
 Unkeyed bones on a sparse puppet track retain the underlying pose.
 
@@ -247,7 +249,13 @@ up to four million additional samples from the optional sampling budget
 to limit repeated interpolation.
 
 Water ripples accept either sampler order when the built-in normal map is
-identified. The legacy ripple scale setting also works. VHS uses a separate
+identified. Two normal samples move in opposite directions over a common
+drift. The effect supports the legacy scale property, perspective and an
+optional specular highlight. Without a normal map Keira estimates the wave.
+Water flow alternates between two displaced samples with adjustable feather.
+A phase texture can mix in another pair offset by a quarter cycle.
+
+VHS uses a separate
 noise texture and mask, with correlated midtone noise in both single and
 combined passes. Its exact tracking artifacts and noise pattern can differ.
 
@@ -298,11 +306,15 @@ independently of a 3D camera. Emitters use separate deterministic streams
 for repeated instances of a preset. The lowest authored identifier keeps
 the original phase. Selectable scenes always isolate streams so toggling
 a sibling cannot change the surviving emitter. Exported sprites use
-clockwise radian rotation. Trail orientation follows velocity. Two-axis
+clockwise radian rotation, including presets without emitter IDs.
+Trail orientation follows velocity. Two-axis
 position oscillation offsets Y by a quarter turn. An animated opacity
 and explicit color picker can replace a random spawn tint without
-changing subsequent random samples. Random
-lifetimes may need an extra pool of earlier births. These births spend
+changing subsequent random samples. Continuous emitters with a fixed playback
+rate sample the instance opacity timeline when each particle is born.
+Prewarmed particles use frame zero. Bursts, live controls and scripted
+rates retain current opacity. Random lifetimes may need an extra pool of
+earlier births. These births spend
 the same frame allowance. Velocity alignment does not change atlas age.
 
 Particle draws submit up to 4,096 instances at a time. The shared per-frame
@@ -310,6 +322,9 @@ limits are 65,536 simulated births, 2,097,152 simulation operations, 256
 draw runs and 134,217,728 pixels of sprite coverage. Animated emission
 uses sampled timing. Upright single-page sprite sheets select cells per
 particle, using seeded random selection or a lifetime-relative sequence.
+Animated cells of equal size blend at fractional frame times unless the
+asset disables [frame blending](https://docs.wallpaperengine.io/en/scene/particles/component/general.html).
+Random frame selection stays discrete.
 Rope trails sample each particle's trajectory in seconds and map one
 texture across the path. Neighboring sections share their edges. The
 viewport scales trail width independently of the emitter transform.

@@ -149,7 +149,8 @@ extension ResettableSliderTests {
                     try checkFrame(visible)
                     // A repeat layout must not subtract the previous pan.
                     try checkFrame(visible)
-                    let frame = try XCTUnwrap(renderer.view.superview?.layer?.frame)
+                    let canvas = try XCTUnwrap(renderer.view.layer)
+                    let frame = try XCTUnwrap(viewport.layer).convert(canvas.bounds, from: canvas)
                     XCTAssertEqual(frame.minX, CGFloat(shift), accuracy: 0.001)
                     XCTAssertEqual(frame.maxX, CGFloat(200 + shift), accuracy: 0.001)
                 }

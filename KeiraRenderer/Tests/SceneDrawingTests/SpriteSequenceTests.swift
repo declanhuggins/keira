@@ -41,6 +41,27 @@ final class SpriteSequenceTests: XCTestCase {
         }
     }
 
+    func testMinifiedAdditiveSpriteRetainsItsBrightCenter() throws {
+        let pass = try SpritePass()
+        let view = CGRect(x: 0, y: 0, width: 10, height: 5)
+        let canvas = CIImage(color: .black).cropped(to: view)
+        let extent = CGRect(x: 0, y: 0, width: 32, height: 32)
+        let texture = CIImage(color: .white).cropped(to: extent.insetBy(dx: 12, dy: 12))
+            .composited(over: CIImage(color: .clear).cropped(to: extent))
+        let batch = pass.batch(view, over: canvas, normalMap: nil, refraction: 0, budget: ParticleFrameBudget())
+        batch.immutableSource = texture
+        let scale = CGAffineTransform(translationX: 0.5, y: 0.5).scaledBy(x: 0.125, y: 0.125)
+        try batch.append(texture, scale, .white, 1, .normal)
+        try batch.append(texture, scale.translatedBy(x: 40, y: 0), .white, 1, .filter("CIAdditionCompositing"))
+        let image = try pass.draw(batch, over: canvas, normalMap: nil, refraction: 0)
+        var pixels = [UInt8](repeating: 0, count: 200)
+        CIContext().render(image, toBitmap: &pixels, rowBytes: 40, bounds: view, format: .RGBA8,
+                           colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+        XCTAssertEqual(Int(pixels[(20 + 2) * 4]), 64, accuracy: 1)
+        XCTAssertEqual(Int(pixels[(20 + 7) * 4]), 255, accuracy: 1)
+        XCTAssertEqual(pixels[(20 + 8) * 4], 0)
+    }
+
     func testLifetimeAndTimedSequencesKeepFrameDelaysAndLoop() throws {
         let bindings = try Bindings([:])
         let life = try XCTUnwrap(SpriteSequence(frames(), spec: [:], bindings: bindings))
@@ -61,6 +82,36 @@ final class SpriteSequenceTests: XCTestCase {
         let early = seeds.map { sequence.tile(progress: 0, seed: $0).x }
         XCTAssertEqual(Set(early), [0, 0.5])
         XCTAssertEqual(early, seeds.map { sequence.tile(progress: 0.8, seed: $0).x })
+    }
+
+    func testTimedAtlasBlendsWithinOneDrawAndCanHoldDiscreteFrames() throws {
+        let frames = frames()
+        let pass = try SpritePass()
+        let view = CGRect(x: 0, y: 0, width: 4, height: 1)
+        let canvas = CIImage(color: .blue).cropped(to: view)
+        let bindings = try Bindings([:])
+        let batch = pass.batch(view, over: canvas, normalMap: nil, refraction: 0, budget: ParticleFrameBudget())
+        batch.immutableSource = frames[0].source
+        func draw(_ spec: Object, _ progress: Double, _ x: CGFloat) throws {
+            let sequence = try XCTUnwrap(SpriteSequence(frames, spec: spec, bindings: bindings, coverage: true))
+            let sheet = SpriteSequence.Draw(sequence: sequence, batch: batch, tint: .white, opacity: 1)
+            try sheet.append(frames[0].image, CGAffineTransform(translationX: x, y: 0), .white, 1,
+                             .normal, progress: progress, seed: 0)
+        }
+        // The first cell lasts one quarter of the normalized timeline.
+        try draw([:], 0.125, 0)
+        try draw(["noframeblending": true], 0.125, 1)
+        try draw(["sequencemultiplier": 2], 0.3125, 2)
+        try draw(["sequencemultiplier": 2], 0.8125, 3)
+        XCTAssertEqual(batch.runs.count, 1)
+        let image = try pass.draw(batch, over: canvas, normalMap: nil, refraction: 0)
+        var pixels = [UInt8](repeating: 0, count: 16)
+        CIContext().render(image, toBitmap: &pixels, rowBytes: 16, bounds: view, format: .RGBA8,
+                           colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+        for (i, expected) in [128, 0, 128, 255].enumerated() {
+            XCTAssertEqual(Int(pixels[i * 4]), expected, accuracy: 1)
+            XCTAssertEqual(pixels[i * 4 + 2], 255)
+        }
     }
 
     func testConsecutiveSpriteLayersRespectImageAndBlendOrder() throws {

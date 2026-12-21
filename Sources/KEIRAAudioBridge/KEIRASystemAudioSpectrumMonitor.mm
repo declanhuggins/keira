@@ -1,4 +1,5 @@
 #import "KEIRASystemAudioSpectrumMonitor.h"
+#import "KEIRASceneSpectrumAnalyzer.h"
 
 #import <Accelerate/Accelerate.h>
 #import <CoreAudio/AudioHardware.h>
@@ -115,6 +116,10 @@ static OSStatus KEIRASystemAudioIOProc(AudioObjectID,
     double _lastSampleTime;
     double _lastSpectrumTime;
     std::array<float, 128> _latestSpectrum;
+    std::mutex _sceneMutex;
+    KEIRASceneSpectrumAnalyzer* _sceneAnalyzer;
+    std::array<float, 128> _sceneSpectrum;
+    double _lastSceneTime;
     std::array<float, kFFTSize> _window;
     FFTSetup _fftSetup;
     AudioStreamBasicDescription _tapFormat;
@@ -302,6 +307,8 @@ static OSStatus KEIRASystemAudioIOProc(AudioObjectID,
     AudioObjectID aggregateID = kAudioObjectUnknown;
     AudioDeviceIOProcID ioProcID = nullptr;
     {
+        std::lock_guard<std::mutex> sceneLock(_sceneMutex);
+        _sceneAnalyzer = nil;
         std::lock_guard<std::mutex> lock(_mutex);
         tapID = _tapID;
         aggregateID = _aggregateID;
@@ -407,6 +414,49 @@ static OSStatus KEIRASystemAudioIOProc(AudioObjectID,
         }
     }
     _lastSampleTime = monotonicSeconds();
+}
+
+- (BOOL)copyLatestSceneSpectrum:(float*)values count:(NSUInteger)count {
+    if (!values || count < 128) return NO;
+    // Serialize multiple displays, keeping all DSP off the tap callback
+    // and outside the ring-buffer lock. The Web cache remains independent.
+    std::lock_guard<std::mutex> sceneLock(_sceneMutex);
+    const double now = monotonicSeconds();
+    std::array<float, 2048> left, right;
+    double sampleRate;
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        if (!_active || _sampleCount < left.size() || now - _lastSampleTime > 0.75) {
+            _sceneAnalyzer = nil;
+            std::fill(values, values + 128, 0.0f);
+            return _active;
+        }
+        // Scene delivery polls at 33 ms. Do not miss every other update
+        // when a poll lands just before a 1/30 second boundary.
+        if (_sceneAnalyzer && now - _lastSceneTime < 0.033) {
+            std::copy(_sceneSpectrum.begin(), _sceneSpectrum.end(), values);
+            return YES;
+        }
+        sampleRate = _tapFormat.mSampleRate;
+        const size_t start = (_writeIndex + kRingCapacity - left.size()) % kRingCapacity;
+        const size_t span = std::min(left.size(), kRingCapacity - start);
+        std::copy_n(_leftRing.data() + start, span, left.data());
+        std::copy_n(_rightRing.data() + start, span, right.data());
+        std::copy_n(_leftRing.data(), left.size() - span, left.data() + span);
+        std::copy_n(_rightRing.data(), right.size() - span, right.data() + span);
+    }
+    if (!_sceneAnalyzer || now - _lastSceneTime > 0.75) {
+        _sceneAnalyzer = [[KEIRASceneSpectrumAnalyzer alloc] init];
+    }
+    if (![_sceneAnalyzer analyzeLeft:left.data() right:right.data() frames:left.size()
+                          sampleRate:sampleRate values:_sceneSpectrum.data() count:_sceneSpectrum.size()]) {
+        _sceneAnalyzer = nil;
+        std::fill(values, values + 128, 0.0f);
+        return NO;
+    }
+    _lastSceneTime = now;
+    std::copy(_sceneSpectrum.begin(), _sceneSpectrum.end(), values);
+    return YES;
 }
 
 - (BOOL)copyLatestSpectrum:(float*)values count:(NSUInteger)count {

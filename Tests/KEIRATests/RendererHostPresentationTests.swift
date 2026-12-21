@@ -4,6 +4,47 @@ import XCTest
 
 @MainActor
 final class RendererHostPresentationTests: XCTestCase {
+    func testSavedFramingSurvivesWindowAttachmentAndLayout() throws {
+        let rect = NSRect(x: 0, y: 0, width: 900, height: 580)
+        let window = NSWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = RendererHostView(frame: .zero)
+        window.contentView = host
+        let renderer = PresentationTestRenderer()
+        let saved = WallpaperPresentation(scaling: .free, audioVolume: 0.4, playbackRate: 1.25,
+                                          verticalPosition: -0.232, zoom: 2.253, imageFilter: .beach)
+        host.install(renderer, playing: true, presentation: saved)
+        let layer = try XCTUnwrap(renderer.view.superview?.layer)
+        func check(_ step: String) {
+            window.displayIfNeeded()
+            host.layoutSubtreeIfNeeded()
+            CATransaction.flush()
+            let transform = CATransform3DGetAffineTransform(layer.sublayerTransform)
+            let center = CGPoint(x: host.bounds.midX, y: host.bounds.midY)
+            XCTAssertEqual(transform.d, saved.zoom, accuracy: 0.0001, step)
+            XCTAssertEqual(center.applying(transform).y, center.y + saved.verticalPosition * host.bounds.height,
+                           accuracy: 0.001, step)
+            XCTAssertEqual(layer.filters?.count, 1, step)
+            if let child = renderer.view.layer, let root = host.layer {
+                let point = root.convert(center, from: child)
+                XCTAssertEqual(point.x, center.x, accuracy: 0.001, step)
+                XCTAssertEqual(point.y, center.y + saved.verticalPosition * host.bounds.height,
+                               accuracy: 0.001, step)
+            } else {
+                XCTFail("Missing renderer layer")
+            }
+        }
+        check("installed")
+        window.setContentSize(CGSize(width: 1200, height: 765))
+        check("resized")
+        host.applyPresentation(saved)
+        check("reapplied")
+        XCTAssertEqual(renderer.volume, saved.audioVolume)
+        XCTAssertEqual(renderer.scaling, saved.scaling)
+        XCTAssertEqual(renderer.playbackRate, saved.playbackRate)
+    }
+
     func testInstallLaysOutRendererBeforeStartingPlayback() throws {
         let host = RendererHostView(frame: CGRect(x: 0, y: 0, width: 800, height: 600))
         let renderer = PresentationTestRenderer()
@@ -48,7 +89,7 @@ final class RendererHostPresentationTests: XCTestCase {
         XCTAssertEqual(renderer.volume, 0.4)
         XCTAssertEqual(renderer.playbackRate, 1.25)
 
-        let transform = try XCTUnwrap(wrapper.layer?.affineTransform())
+        let transform = CATransform3DGetAffineTransform(try XCTUnwrap(wrapper.layer).sublayerTransform)
         XCTAssertEqual(transform.a, -1.5, accuracy: 0.0001)
         XCTAssertEqual(transform.d, 1.5, accuracy: 0.0001)
         XCTAssertEqual(transform.tx, 1_200, accuracy: 0.0001)
@@ -73,7 +114,7 @@ final class RendererHostPresentationTests: XCTestCase {
         host.applyPresentation(presentation)
 
         let layer = try XCTUnwrap(renderer.view.superview?.layer)
-        XCTAssertEqual(layer.affineTransform().tx, -500, accuracy: 0.0001)
+        XCTAssertEqual(CATransform3DGetAffineTransform(layer.sublayerTransform).tx, -500, accuracy: 0.0001)
         XCTAssertEqual(layer.filters?.count, 1)
     }
 
@@ -104,7 +145,7 @@ final class RendererHostPresentationTests: XCTestCase {
         presentation.isFlippedHorizontally = true
         host.applyPresentation(presentation)
 
-        let transform = try XCTUnwrap(renderer.view.superview?.layer?.affineTransform())
+        let transform = CATransform3DGetAffineTransform(try XCTUnwrap(renderer.view.superview?.layer).sublayerTransform)
         XCTAssertEqual(transform.a, -1, accuracy: 0.0001)
         XCTAssertEqual(transform.d, 1, accuracy: 0.0001)
         XCTAssertEqual(transform.tx, 800, accuracy: 0.0001)
@@ -127,7 +168,7 @@ private final class PresentationTestRenderer: WallpaperRenderer {
     var transformAtStart: CGAffineTransform?
     func play() {
         boundsObservedWhenPlaybackStarted = view.bounds
-        transformAtStart = view.superview?.layer?.affineTransform()
+        transformAtStart = view.superview?.layer.map { CATransform3DGetAffineTransform($0.sublayerTransform) }
     }
     func pause() {}
     func stopAndRelease() {}

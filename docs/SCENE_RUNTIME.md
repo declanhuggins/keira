@@ -368,7 +368,7 @@ An omitted event child probability defaults to one. Explicit zero disables it.
 
 Audio-reactive particle emitters vary the continuous spawn rate with the
 mean of their selected 64-band spectrum range and the authored response
-bounds. This approximates the Windows response with a shared mono spectrum.
+bounds. The emitter selects the left channel, right channel or stereo mean.
 The simulation keeps fractional births across frames and leaves already
 emitted particles on their normal lifetime clock.
 
@@ -534,15 +534,19 @@ That shared pose is applied once so packed rigs stay assembled. A raw puppet tex
 final skinned draw. Particle instance exposure follows the same standard
 and HDR post-processing selection as image exposure.
 
-Live and file-backed audio analysis use overlapping 2048-sample rectangular
-windows with DC removal. A square-root amplitude response retains low-level
-movement. The bounded gain follows the strongest band, holds in silence,
-and leaves fixed and synthetic diagnostic inputs unscaled. The default
-attack and release are 12 and 20 ms. Measured bands update on a 30 Hz
-scene clock independently of display refresh. The lower bands use individual bins
-at 48 kHz. Higher bands pool wider ranges. The 16- and 32-band outputs
-preserve the strongest input in each group. Gain and timing approximate
-controlled tone captures. The analyzer still mixes channels to mono.
+For opted-in scenes, the host analyzes the latest 2048 samples per channel
+at about 30 Hz, independently of display refresh. It removes DC and applies a
+rectangular FFT window. At 48 kHz the first 32 bands use individual bins.
+Higher bands retain peaks over progressively wider frequency ranges.
+The mapping accounts for the output device's sample rate.
+
+A square-root amplitude response preserves low-level movement. Both stereo
+channels share a bounded gain that follows the strongest band and holds in
+silence. The 12 ms attack and 20 ms release approximate controlled tone
+captures. SceneScript's 16- and 32-band buffers retain each channel's peak
+in each group before calculating the stereo mean. Fixed diagnostic spectra
+bypass host analysis. Web wallpapers keep their own spectrum analysis on
+the shared capture lease.
 
 Direct text links accept text input and string choices. A slider or checkbox
 linked to the text itself keeps the authored fallback. The same slider can

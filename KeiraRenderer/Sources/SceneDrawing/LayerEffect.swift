@@ -339,7 +339,8 @@ struct LayerEffect {
 
     func apply(to input: CIImage, time: Double, canvas: CIImage, spectrum: [Float] = [],
                implicitBarBackdrop: Bool = false,
-               pointer: CGPoint = CGPoint(x: 0.5, y: 0.5), pointerActive: Bool = true, parallaxPointer: CGPoint? = nil,
+               pointer: CGPoint = CGPoint(x: 0.5, y: 0.5), pointerActive: Bool = true, pointerDown: Bool = false,
+               parallaxPointer: CGPoint? = nil,
                previousLayers: [Int: CIImage] = [:], target: CGRect? = nil, pointScroll: Bool = false,
                artwork: CIImage? = nil, filtered: Bool = false, sourceTint: Vector = .white,
                normalized: Bool = false, canvasScale: Double = 1, magnification: CGSize = CGSize(width: 1, height: 1),
@@ -347,7 +348,7 @@ struct LayerEffect {
         guard visible.at(time).x != 0 else { return input }
         if let filter {
             return try filter.apply(to: input, time: time, pointer: pointer, pointerActive: pointerActive,
-                                    spectrum: spectrum, canvas: canvas,
+                                    pointerDown: pointerDown, spectrum: spectrum, canvas: canvas,
                                     previousLayers: previousLayers, renderer: renderer)
         }
         if let coarseBlur { return try coarseBlur.apply(input, time: time, magnification: magnification) }

@@ -4,7 +4,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// Captures the macOS system output mix and exposes Wallpaper Engine's
 /// 64-left + 64-right frequency layout. Capture starts only while at least one
-/// Web wallpaper has registered an audio listener.
+/// opted-in wallpaper has registered an audio listener.
 @interface KEIRASystemAudioSpectrumMonitor : NSObject
 
 + (instancetype)sharedMonitor;
@@ -17,6 +17,9 @@ NS_ASSUME_NONNULL_BEGIN
 /// Writes exactly 128 normalized spectrum values when count permits. The
 /// first 64 are the left channel; the second 64 are the right channel.
 - (BOOL)copyLatestSpectrum:(float*)values count:(NSUInteger)count;
+
+/// Uses the same lease and channel layout with scene-specific analysis.
+- (BOOL)copyLatestSceneSpectrum:(float*)values count:(NSUInteger)count;
 
 @property(nonatomic, readonly, nullable) NSString* lastError;
 

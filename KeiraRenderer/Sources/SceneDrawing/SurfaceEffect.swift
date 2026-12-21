@@ -172,7 +172,7 @@ struct SurfaceEffect {
         } else { audio = nil }
         frequencies = try (bindings.scalar(parameters, "frequencymin", 0).clamped(to: 0...1),
                            bindings.scalar(parameters, "frequencymax", 1).clamped(to: 0...1))
-        if kind == .waterwaves || kind == .reflection || kind == .watercaustics,
+        if [.waterwaves, .waterripple, .reflection, .watercaustics].contains(kind),
            try bindings.scalar(combos, "PERSPECTIVE") == 1 {
             projectionCorners = try [track("point0", 0, 0), track("point1", 1, 0),
                                      track("point2", 1, 1), track("point3", 0, 1)]
@@ -194,9 +194,11 @@ struct SurfaceEffect {
         case .waterripple:
             let scale = parameters["scale"] == nil ? "ripplescale" : "scale"
             inputs = try [track("animationspeed", 0.15), track("ripplestrength", 0.1), track(scale, 1),
-                          track("scrolldirection", 0), track("scrollspeed", 0), track("ratio", 1)]
+                          track("scrolldirection", 0), track("scrollspeed", 0), track("ratio", 1),
+                          flag("SPECULAR", 0), track("ripplespecularpower", 1),
+                          track("ripplespecularstrength", 1), track("ripplespecularcolor", 1, 1, 1)]
         case .waterflow:
-            inputs = try [track("speed", 0.1), track("strength", 1), track("phasescale", 2)]
+            inputs = try [track("speed", 1), track("strength", 1), track("phasescale", 2), track("feather", 0.4)]
         case .pulse:
             let hasTint = parameters["tinthigh"] != nil || parameters["tintlow"] != nil
             inputs = try [track("speed", 3), track("amount", 1), track("bounds", 0, 1),
@@ -311,6 +313,7 @@ struct SurfaceEffect {
     var canFuse: Bool {
         // A displaced coverage matte blends two colors, not two coordinates.
         if operation == .shake && directionMask != nil { return false }
+        if operation == .waterripple, !inputs[6].isConstant || inputs[6].at(0).x != 0 { return false }
         return switch operation {
         case .shake, .waterwaves, .foliagesway, .waterripple, .pulse, .paint,
              .twirl, .iris, .colorkey, .depthparallax, .filmgrain: true
@@ -404,7 +407,9 @@ struct SurfaceEffect {
         for (i, track) in inputs.enumerated() {
             uniforms[i + 1] = SIMD4<Float>(track.at(time))
         }
-        if operation == .waterwaves || operation == .reflection || operation == .watercaustics {
+        if operation == .waterflow { SurfaceWater.flow(into: &uniforms) }
+        if operation == .waterripple { SurfaceWater.ripple(into: &uniforms) }
+        if [.waterwaves, .waterripple, .reflection, .watercaustics].contains(operation) {
             SurfaceMotion.project(projectionCorners?.map { $0.at(time) }, into: &uniforms)
         }
         if let causticStyle {
@@ -664,9 +669,10 @@ final class SurfaceRenderer {
         let motionOnly = stride(from: paintFirst ? 12 : 0, to: uniforms.count, by: 12).allSatisfy { offset in
             let op = uniforms[offset].x
             switch op {
+            case Float(SurfaceEffect.Kind.waterripple.rawValue): return uniforms[offset + 7].x == 0
             case Float(SurfaceEffect.Kind.shake.rawValue): return images[offset / 4 + 3] == nil
             case Float(SurfaceEffect.Kind.waterwaves.rawValue), Float(SurfaceEffect.Kind.foliagesway.rawValue),
-                 Float(SurfaceEffect.Kind.waterripple.rawValue), Float(SurfaceEffect.Kind.iris.rawValue),
+                 Float(SurfaceEffect.Kind.iris.rawValue),
                  Float(SurfaceEffect.Kind.twirl.rawValue), Float(SurfaceEffect.Kind.depthparallax.rawValue): return true
             default: return false
             }
@@ -960,6 +966,7 @@ final class SurfaceRenderer {
     }
 
     \(SurfaceMotion.source)
+    \(SurfaceWater.source)
 
     bool isWarp(int mode) { return mode <= 4 || mode == 10 || mode == 11 || mode == 21; }
 
@@ -978,11 +985,14 @@ final class SurfaceRenderer {
             shift = paintedMotion(uv, extent, u, mask, map, v, strength);
             if (mode == 1) weight = 1;
         } else if (mode == 4) {
-            float2 p = uv * float2(1,u[6].x) * u[3].x;
-            float2 speed = v * u[5].x * u[0].y;
-            float2 d = (flags & 2) ? (map.sample(tile,p+speed+float2(t,0)).rg +
-                        map.sample(tile,p-speed-float2(0,t)).gr - 1) : sin(p * 40 + t);
-            shift = d * strength * aspect * 0.035;
+            if ((flags & 2) != 0) {
+                float2 normal = waterNormal(uv,extent,u,map).xy;
+                shift = float2(normal.x,-normal.y) * (strength * strength);
+            } else {
+                // A loose scene may not include the normal field.
+                float2 p = uv * float2(1,u[6].x) * u[3].x;
+                shift = sin(p * 40 + t) * strength * aspect * 0.035f;
+            }
         } else if (mode == 11) {
             shift = u[6].xy;
         } else if (mode == 10) {
@@ -1148,11 +1158,13 @@ final class SurfaceRenderer {
         if (mode == 5) {
             // Like shake, the painted vector uses an upper-left origin.
             float2 flow = (flags & 1) ? (surfaceVector(matte, flags) - 0.498f) * float2(2,-2) : float2(0);
-            float phase = (flags & 2) ? map.sample(tile, uv * u[3].x).r : 0;
-            float a = fract(t + phase), b = fract(a + 0.5);
-            float2 travel = flow * strength * 0.05;
-            result = mix(source.sample(edge,uv - (b-0.5)*travel),
-                         source.sample(edge,uv - (a-0.5)*travel),1 - abs(a*2-1));
+            float2 travel = flow * (0.1f * strength);
+            result = flowPair(source,uv,travel,u[5].xyz);
+            if (flags & 2) {
+                float2 noiseUV = float2(uv.x,uv.y - 1) * u[3].x;
+                float amount = smoothstep(0.2f,0.8f,map.sample(tile,noiseUV).r);
+                result = mix(result,flowPair(source,uv,travel,u[6].xyz),amount);
+            }
             weight = saturate(length(flow));
         } else {
             // Corners define the destination quad in top-origin editor UVs.
@@ -1544,6 +1556,10 @@ final class SurfaceRenderer {
         if (isWarp(mode)) {
             float2 position = warpUV(uv, extent, u, mask, map, direction);
             result = source.sample(edge,position);
+            if (mode == 4 && (flags & 2) && u[7].x != 0) {
+                float2 normal = waterNormal(uv,extent,u,map).xy;
+                result.rgb += result.a * waterHighlight(uv,normal,u);
+            }
             weight = mode == 1 && (flags & 4) ? direction.sample(edge,position).r : 1;
         } else if (mode == 6 || mode == 20 || mode == 26) {
             result = pointColor(uv, extent, base, u, mask, map);

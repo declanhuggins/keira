@@ -318,17 +318,26 @@ struct ScriptFrame {
         guard let bin = Int(exactly: index), (0..<resolution).contains(bin) else {
             throw SceneDrawingError.invalid("SceneScript audio index")
         }
-        guard !spectrum.isEmpty else { return .number(0) }
-        let count = 64 / resolution
-        var level = 0.0
-        for i in (bin * count)..<((bin + 1) * count) {
-            let left = Double(spectrum[i]), right = Double(spectrum[64 + i])
-            switch channel {
-            case .left: level += left
-            case .right: level += right
-            case .average: level += (left + right) / 2
-            }
+        return .number(channel.level(in: spectrum, resolution: resolution, bin: bin))
+    }
+}
+
+extension ScriptValue.Channel {
+    /// Coarser buffers retain the peak of each frequency group. Combine
+    /// stereo channels after pooling so a narrow tone retains its level.
+    func level(in spectrum: [Float], resolution: Int, bin: Int) -> Double {
+        guard spectrum.count == 128, resolution == 16 || resolution == 32 || resolution == 64,
+              (0..<resolution).contains(bin) else { return 0 }
+        let width = 64 / resolution
+        var left: Float = 0, right: Float = 0
+        for index in (bin * width)..<((bin + 1) * width) {
+            left = max(left, spectrum[index])
+            right = max(right, spectrum[index + 64])
         }
-        return .number(level / Double(count))
+        switch self {
+        case .left: return Double(left)
+        case .right: return Double(right)
+        case .average: return (Double(left) + Double(right)) / 2
+        }
     }
 }

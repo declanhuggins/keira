@@ -715,18 +715,75 @@ extension WorkshopEffectTests {
         XCTAssertNil(projected(0.6, 0.9))
     }
 
+    // A narrow stroke must cross visible detail. A single vertical colour
+    // boundary far from the cursor cannot reveal local refraction.
+    private var rippleProbe: CIImage {
+        var pixels = [UInt8]()
+        for y in 0..<64 {
+            for x in 0..<64 {
+                pixels.append(contentsOf: [x % 2 == 0 ? 0 : 255, y % 2 == 0 ? 0 : 255, 64, 255])
+            }
+        }
+        return CIImage(bitmapData: Data(pixels), bytesPerRow: 256, size: filterBox.size,
+                       format: .RGBA8, colorSpace: nil)
+    }
+
+    func testCursorRippleClickSurvivesShortFrameAndDisconnectedPointer() throws {
+        let input = rippleProbe
+        let base = pixels(input)
+        let effect = try WorkshopFilter(name: "cursorripple", passes: [[:], [:], [:]],
+                                        bindings: Bindings([:]), resources: fixture([:]))
+        func frame(_ time: Double, _ x: Double, active: Bool = true, pressed: Bool = false) throws -> [UInt8] {
+            try pixels(effect.apply(to: input, time: time, pointer: CGPoint(x: x, y: 0.5),
+                                    pointerActive: active, pointerDown: pressed, spectrum: [], canvas: input))
+        }
+        XCTAssertTrue(try frame(0, 0.25) == base)
+        XCTAssertTrue(try frame(1.0 / 120, 0.25, pressed: true) == base)
+        let click = try frame(1.0 / 60, 0.25)
+        XCTAssertTrue(click != base)
+        XCTAssertTrue(try frame(1.0 / 60, 0.25) == click)
+        // Re-entry across the surface cannot draw a line from the last hit.
+        _ = try frame(0, 0.2)
+        _ = try frame(0.02, 0, active: false)
+        XCTAssertTrue(try frame(0.04, 0.8) == base)
+    }
+
+    func testCursorRippleSweepsTheSegmentAndCombinesLinearStrength() throws {
+        let input = rippleProbe
+        let base = pixels(input)
+        func render(_ strength: Double) throws -> [UInt8] {
+            let passes: [Object] = [[:], ["constantshadervalues": ["ripplespeed": 0]],
+                                    ["constantshadervalues": ["ripplestrength": strength]]]
+            let filter = try WorkshopFilter(name: "cursorripple", passes: passes,
+                                            bindings: Bindings([:]), resources: fixture([:]))
+            _ = try filter.apply(to: input, time: 0, pointer: CGPoint(x: 0.25, y: 0.5), spectrum: [], canvas: input)
+            return try pixels(filter.apply(to: input, time: 1.0 / 60, pointer: CGPoint(x: 0.75, y: 0.5),
+                                           spectrum: [], canvas: input))
+        }
+        let weaker = try render(0.04)
+        let stronger = try render(0.08)
+        let center = 4 * (31 * 64 + 32) + 1
+        let delta = abs(Int(weaker[center]) - Int(base[center]))
+        XCTAssertGreaterThan(delta, 12)
+        XCTAssertEqual(abs(Int(stronger[center]) - Int(base[center])), 2 * delta, accuracy: 2)
+        let away = 4 * (20 * 64 + 32)
+        XCTAssertEqual(stronger[away], base[away])
+        XCTAssertEqual(stronger[away + 1], base[away + 1])
+        XCTAssertTrue(try render(0) == base)
+    }
+
     func testCursorRippleWakeIsStableAcrossRefreshRatesAndStopsAfterDecay() throws {
         let resources = try fixture([:])
         let passes: [Object] = [["constantshadervalues": ["ripplescale": 1]],
                                 ["constantshadervalues": ["ripplespeed": 0.6, "rippledecay": 1]],
                                 ["constantshadervalues": ["ripplestrength": 1]]]
-        let base = pixels(splitImage)
+        let base = pixels(rippleProbe)
         func stroke(_ rate: Int) throws -> [UInt8] {
             let effect = try WorkshopFilter(name: "cursorripple", passes: passes,
                                             bindings: Bindings([:]), resources: resources)
             func render(_ t: Double, _ x: Double) throws -> CIImage {
-                try effect.apply(to: splitImage, time: t, pointer: CGPoint(x: x, y: 0.5),
-                                 spectrum: [], canvas: splitImage)
+                try effect.apply(to: rippleProbe, time: t, pointer: CGPoint(x: x, y: 0.5),
+                                 spectrum: [], canvas: rippleProbe)
             }
             for i in 0...(rate / 5) {
                 let t = Double(i) / Double(rate)
@@ -752,10 +809,10 @@ extension WorkshopEffectTests {
         let spec: Object = ["file": "effects/cursorripple/effect.json", "passes": passes]
         let layer = try XCTUnwrap(LayerEffect(spec, bindings: Bindings([:]), resources: fixture([:])))
         func frame(_ time: Double, _ x: Double) throws -> [UInt8] {
-            let image = try layer.apply(to: splitImage, time: time, canvas: splitImage, pointer: CGPoint(x: x, y: 0.5))
+            let image = try layer.apply(to: rippleProbe, time: time, canvas: rippleProbe, pointer: CGPoint(x: x, y: 0.5))
             return pixels(image)
         }
-        let base = pixels(splitImage)
+        let base = pixels(rippleProbe)
         XCTAssertTrue(try frame(0, 0.1) == base)
         XCTAssertFalse(try frame(0.1, 0.34) == base)
         XCTAssertTrue(try frame(0, 0.34) == base)
@@ -770,11 +827,11 @@ extension WorkshopEffectTests {
                                 ["constantshadervalues": ["ripplestrength": 1]]]
         let filter = try WorkshopFilter(name: "cursorripple", passes: passes, bindings: Bindings([:]), resources: resources)
         func frame(_ time: Double, _ x: CGFloat, _ y: CGFloat) throws -> [UInt8] {
-            let image = try filter.apply(to: splitImage, time: time, pointer: CGPoint(x: x, y: y),
-                                         spectrum: [], canvas: splitImage)
+            let image = try filter.apply(to: rippleProbe, time: time, pointer: CGPoint(x: x, y: y),
+                                         spectrum: [], canvas: rippleProbe)
             return pixels(image)
         }
-        let original = pixels(splitImage)
+        let original = pixels(rippleProbe)
         _ = try frame(0, 0.1, 0.55)
         // A ring centered just above the water would otherwise leak into it.
         let dry = try frame(0.1, 0.34, 0.55)

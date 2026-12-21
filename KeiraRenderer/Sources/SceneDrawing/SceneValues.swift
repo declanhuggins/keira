@@ -672,6 +672,7 @@ struct Track {
     private var relative = false
 
     var isConstant: Bool { keys.isEmpty && channels.isEmpty && script == nil && overlay == nil }
+    var usesSceneTimeline: Bool { mode != .timeOfDay && (!channels.isEmpty || !keys.isEmpty) }
     var particleClock: ParticlePlaybackClock? { script?.particleClock }
 
     init(_ value: Vector, script: SceneScriptBinding? = nil, overlay: OverlayChannel? = nil) {

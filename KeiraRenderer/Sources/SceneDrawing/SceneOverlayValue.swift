@@ -154,14 +154,8 @@ final class OverlayFrame {
     }
 
     func audio(_ channel: String, _ count: Int, _ bin: Int) -> Value {
-        guard spectrum.count == 128, (0..<count).contains(bin) else { return .number(0) }
-        let group = 64 / count
-        var sum = 0.0
-        for i in (bin * group)..<((bin + 1) * group) {
-            let a = Double(spectrum[i]), b = Double(spectrum[i + 64])
-            sum += channel == "left" ? a : channel == "right" ? b : (a + b) / 2
-        }
-        return .number(sum / Double(group))
+        let source = ScriptValue.Channel(rawValue: channel) ?? .average
+        return .number(source.level(in: spectrum, resolution: count, bin: bin))
     }
 
     func calendarDate(_ args: [Value]) throws -> Value {

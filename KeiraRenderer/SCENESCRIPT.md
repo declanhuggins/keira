@@ -192,7 +192,8 @@ fail the frame before publishing any of that frame’s script values.
   [audio bands](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/AudioBuffers.html).
   The interpreter only receives host-provided values. Without separate audio
   permission the bands are silent. The host supplies 64 bands per channel,
-  left followed by right. Adjacent bins are averaged for 16 or 32 bands.
+  left followed by right. For 16 or 32 bands each channel takes the peak of
+  each group of adjacent bins. The average channel then mixes left and right.
 
 ## Functions, loops and values
 

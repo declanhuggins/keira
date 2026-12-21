@@ -12,9 +12,10 @@ struct SpriteSequence {
 
         func append(_ source: CIImage, _ transform: CGAffineTransform, _ color: Vector,
                     _ alpha: Double, _ blend: Blend, progress: Double, seed: UInt64) throws {
+            let sample = sequence.sample(progress: progress, seed: seed)
             try batch.appendTile(source, transform, color * tint, alpha * opacity, blend,
-                                 page: sequence.page, tile: sequence.tile(progress: progress, seed: seed),
-                                 edges: sequence.coverage ? SIMD2(-1, 0) : .zero)
+                                 page: sequence.page, tile: sample.tile,
+                                 edges: sequence.coverage ? SIMD2(-1, 0) : .zero, transition: sample.transition)
         }
     }
 
@@ -23,6 +24,7 @@ struct SpriteSequence {
     private let tiles: [(end: Double, uv: SIMD4<Float>)]
     private let multiplier: Double
     private let random: Bool
+    private let interpolate: Bool
 
     init?(_ frames: [Texture.Frame], spec: Object, bindings: Bindings, coverage: Bool = false) throws {
         guard frames.count > 1, let first = frames.first, let last = frames.last, last.end > 0,
@@ -31,6 +33,8 @@ struct SpriteSequence {
         let mode = (spec["animationmode"] as? String)?.lowercased() ?? "sequence"
         guard mode == "sequence" || mode == "randomframe" else { return nil }
         random = mode == "randomframe"
+        interpolate = try bindings.scalar(spec, "noframeblending") == 0 &&
+            frames.allSatisfy { $0.bounds.size == first.bounds.size }
         multiplier = try bindings.scalar(spec, "sequencemultiplier", 1).clamped(to: 0...10_000)
         page = first.source
         self.coverage = coverage
@@ -43,18 +47,34 @@ struct SpriteSequence {
     }
 
     func tile(progress: Double, seed: UInt64) -> SIMD4<Float> {
+        sample(progress: progress, seed: seed).tile
+    }
+
+    private func sample(progress: Double, seed: UInt64) -> (tile: SIMD4<Float>, transition: SIMD3<Float>) {
         if random {
             var rng = ParticleRandom(state: (seed &* 0xD6E8FEB86659FD93) ^ 0xD1B54A32D192ED03)
-            return tiles[min(tiles.count - 1, Int(rng.next() * Double(tiles.count)))].uv
+            return (tiles[min(tiles.count - 1, Int(rng.next() * Double(tiles.count)))].uv, .zero)
         }
         // The multiplier counts cycles over a particle's lifetime. Each
         // frame retains its relative share of the original timeline.
-        let time = (progress * multiplier).truncatingRemainder(dividingBy: 1)
+        let cycles = progress * multiplier
+        let time = cycles.truncatingRemainder(dividingBy: 1)
         var lo = 0, hi = tiles.count - 1
         while lo < hi {
             let middle = (lo + hi) / 2
             if time < tiles[middle].end { hi = middle } else { lo = middle + 1 }
         }
-        return tiles[lo].uv
+        let current = tiles[lo].uv
+        // Blend across a wrap only when another cycle follows. A one-shot
+        // sequence holds its final cel instead of fading back to the first.
+        guard interpolate, lo + 1 < tiles.count || floor(cycles) + 1 < multiplier else {
+            return (current, .zero)
+        }
+        let start = lo == 0 ? 0 : tiles[lo - 1].end
+        let duration = tiles[lo].end - start
+        guard duration > 0, time > start else { return (current, .zero) }
+        let next = tiles[lo + 1 < tiles.count ? lo + 1 : 0].uv
+        let weight = Float((time - start) / duration)
+        return (current, SIMD3(next.x - current.x, next.y - current.y, weight))
     }
 }

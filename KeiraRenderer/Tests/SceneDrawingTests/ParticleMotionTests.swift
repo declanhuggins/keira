@@ -28,19 +28,21 @@ final class ParticleMotionTests: XCTestCase {
     private func scene(
         initializers: [Object] = [], operators: [Object] = [], emitter: Object? = nil,
         material: String = "red.png", maxCount: Int = 1000, overrides: Object = [:],
-        wind: Object = [:], scale: String = "1 1 1", flags: Int = 0
+        wind: Object = [:], scale: String = "1 1 1", flags: Int = 0, exported: Bool = false,
+        warmup: Double = 0
     ) throws -> SceneComposition {
         let system: Object = [
             "material": material, "emitter": [emitter ?? single], "maxcount": maxCount,
             "initializer": [["name": "lifetimerandom", "min": 4] as Object] + initializers,
-            "operator": operators, "flags": flags
+            "operator": operators, "flags": flags, "starttime": warmup
         ]
-        let project: Object = [
+        var project: Object = [
             "general": wind.merging(["orthogonalprojection": ["width": 100, "height": 80]]) { $1 },
             "objects": [["image": "blue.png", "size": "100 80"] as Object,
                         ["particle": "system.json", "origin": "50 40 0", "id": 7,
                          "instanceoverride": overrides, "scale": scale]]
         ]
+        if exported { project["camera"] = ["eye": "0 0 0", "center": "0 0 -1", "up": "0 1 0"] }
         let url = folder.appending(path: "scene.json")
         try JSONSerialization.data(withJSONObject: project).write(to: url)
         try JSONSerialization.data(withJSONObject: system).write(to: folder.appending(path: "system.json"))
@@ -213,6 +215,28 @@ final class ParticleMotionTests: XCTestCase {
         XCTAssertEqual(gradient[0] + gradient[1], 255, accuracy: 1)
     }
 
+    func testContinuousOpacitySamplesBirthTimeAcrossWarmupRateAndSeek() throws {
+        let keys: [Object] = [["frame": 0, "value": 1], ["frame": 1, "value": 0]]
+        let alpha: Object = ["value": 0.2, "animation": ["keyframes": keys, "fps": 1, "mode": "mirror"]]
+        let project = try scene(initializers: [["name": "velocityrandom", "min": "20 0 0"]],
+                                operators: [["name": "movement"]],
+                                emitter: ["name": "boxrandom", "rate": 1, "distancemax": "0 0 0"],
+                                overrides: ["rate": 2, "alpha": alpha], warmup: 0.5)
+        let frame = try render(project, at: 1)
+        // At double playback speed, births are half a scene second apart.
+        XCTAssertEqual(red(frame, 90, 40), 255, accuracy: 1)
+        XCTAssertEqual(red(frame, 70, 40), 128, accuracy: 1)
+        XCTAssertEqual(red(frame, 50, 40), 0)
+        _ = try render(project, at: 2)
+        XCTAssertEqual(try render(project, at: 1), frame)
+
+        let prewarmed = try scene(initializers: [["name": "velocityrandom", "min": "20 0 0"]],
+                                   operators: [["name": "movement"]],
+                                   emitter: ["name": "boxrandom", "rate": 1, "distancemax": "0 0 0"],
+                                   overrides: ["alpha": alpha], warmup: 2)
+        XCTAssertEqual(red(try render(prewarmed, at: 0), 70, 40), 255, accuracy: 1)
+    }
+
     func testAnimatedOpacityPickerReplacesRandomSpawnTint() throws {
         let range: Object = ["name": "colorrandom", "min": "95 95 95", "max": "96 96 96"]
         let keys: [Object] = [["frame": 0, "value": 0.5], ["frame": 1, "value": 0]]
@@ -224,6 +248,21 @@ final class ParticleMotionTests: XCTestCase {
         XCTAssertEqual(red(try render(animated, at: 1), 50, 40), 0)
         let plain = try scene(initializers: [range], material: "white.png", overrides: ["colorn": "1 1 1"])
         XCTAssertEqual(red(try render(plain, at: 0), 50, 40), 95, accuracy: 1)
+    }
+
+    func testLegacyExportWithoutEmitterIDUsesClockwiseRadiansForScalarAndVectorAngles() throws {
+        let emitter: Object = ["name": "sphererandom", "rate": 0, "instantaneous": 1,
+                               "directions": "1 1 0", "distancemin": 0, "distancemax": 0]
+        for angle: Any in [-Double.pi / 4, "0 0 -0.785398163"] {
+            let project = try scene(
+                initializers: [["name": "sizerandom", "min": 24], ["name": "rotationrandom", "min": angle]],
+                emitter: emitter, material: "bar.png", exported: true
+            )
+            let pixels = try render(project, at: 0)
+            XCTAssertEqual(red(pixels, 57, 33), 255)
+            XCTAssertEqual(red(pixels, 57, 47), 0)
+            XCTAssertEqual(red(pixels, 60, 40), 0)
+        }
     }
 
     func testEditorRotationAndSpinAreClockwiseRadians() throws {

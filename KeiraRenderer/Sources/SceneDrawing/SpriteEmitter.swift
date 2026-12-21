@@ -15,7 +15,7 @@ extension MoteProgram {
 }
 
 /// The host layer controls the appearance of the entire particle hierarchy.
-/// Sample it once at scene time, even for children running on an event clock.
+/// Resolve live values at scene time even for children running on an event clock.
 struct ParticleAppearance {
     let size: Double
     let opacity: Double
@@ -114,15 +114,15 @@ struct SpriteSystem {
     }
 
     init(_ path: String, layer: Object, resources: SceneResources, bindings: Bindings,
-         stream: ParticleStream? = nil) throws {
+         stream: ParticleStream? = nil, exported: Bool = false) throws {
         var remaining = 16
         try self.init(path, layer: layer, resources: resources, bindings: bindings, ancestors: [], remaining: &remaining,
-                      stream: stream)
+                      stream: stream, exported: exported)
     }
 
     private init(_ path: String, layer: Object, resources: SceneResources, bindings: Bindings,
                  ancestors: Set<String>, remaining: inout Int, inheritedEmission: ParticleEmission? = nil,
-                 stream: ParticleStream? = nil) throws {
+                 stream: ParticleStream? = nil, exported: Bool) throws {
         let key = path.replacingOccurrences(of: "\\", with: "/").lowercased()
         guard !ancestors.contains(key) else { throw SceneDrawingError.invalid("particle system cycle") }
         guard remaining > 0, ancestors.count < 4 else { throw SceneDrawingError.budget("child particle systems") }
@@ -171,9 +171,11 @@ struct SpriteSystem {
         let controls = try inheritedEmission ?? ParticleEmission(overrides, bindings: bindings)
         childScope = stream?.childScope ?? 0
         let stream = try stream ?? ParticleStream.standalone(layer, bindings: bindings)
+        let opacityTimeline = opacityTrack.usesSceneTimeline ? opacityTrack : nil
         emitters = try emissions.enumerated().map { index, emission in
             try SpriteEmitter(spec, emission: emission, index: index, stream: stream, bindings: bindings,
-                              overrides: overrides, controls: controls, hasPicker: hasPicker)
+                              overrides: overrides, controls: controls, hasPicker: hasPicker, exported: exported,
+                              opacityTimeline: opacityTimeline)
         }
         let parentCount = emitters.reduce(0) { $0 + $1.capacity }
         guard try Double(parentCount) <= bindings.scalar(spec, "maxcount", 1000) else {
@@ -194,7 +196,7 @@ struct SpriteSystem {
             let independent = try item.text("type").isEmpty && item["instanceoverride"] == nil
             let child = try SpriteSystem(item.text("name"), layer: item, resources: resources, bindings: bindings,
                                          ancestors: ancestors.union([key]), remaining: &remaining,
-                                         inheritedEmission: independent ? controls : nil)
+                                         inheritedEmission: independent ? controls : nil, exported: exported)
             let rule = try ParticleChild(system: child, item: item, parentCount: parentCount, bindings: bindings)
             total += max(1, child.capacity) * rule.instances
             guard total <= 65_536 else { throw SceneDrawingError.budget("child particle capacity") }
@@ -368,6 +370,7 @@ private struct SpriteEmitter {
     private var rotation = Range(.zero)
     private var spin = Range(.zero)
     private var opacity = Range(.white)
+    private let birthOpacity: Track?
     private var color = Range(.white)
     private var gravity: Vector?
     private let worldGravity: Bool
@@ -392,7 +395,8 @@ private struct SpriteEmitter {
     }
 
     init(_ spec: Object, emission: Object, index: Int, stream: ParticleStream, bindings: Bindings,
-         overrides: Object, controls: ParticleEmission, hasPicker: Bool) throws {
+         overrides: Object, controls: ParticleEmission, hasPicker: Bool, exported: Bool,
+         opacityTimeline: Track?) throws {
         let name = try emission.text("name").lowercased()
         switch name {
         case "boxrandom", "box": sphere = false
@@ -402,7 +406,9 @@ private struct SpriteEmitter {
         let flags = Int(exactly: try bindings.scalar(spec, "flags")) ?? 0
         worldGravity = flags & 1 != 0
         usesPerspective = flags & 4 != 0
-        editorAngles = emission.present("id") != nil
+        // Older exported presets omit emitter IDs, including presets that
+        // store Z rotation as a scalar. Their units still match the scene.
+        editorAngles = exported || emission.present("id") != nil
         offset = try bindings.vector(emission, emission["offset"] == nil ? "origin" : "offset")
         directions = try bindings.vector(emission, "directions", .white)
         // Legacy projects may use arbitrary signed magnitudes. Only
@@ -445,6 +451,10 @@ private struct SpriteEmitter {
             clockScale = try builtIn ? 100 : max(0, bindings.scalar(overrides, "rate", 1))
         }
         rate = try bindings.scalar(emission, "rate", 10) * count
+        // A continuous emitter can stop adding visible puffs while the old
+        // ones finish their own fades. A single burst still fades as a unit.
+        // Only a fixed playback rate has an invertible particle clock.
+        birthOpacity = rate > 0 && playback == nil ? opacityTimeline : nil
         warmup = try max(0, bindings.scalar(spec, "starttime"))
         delay = try bindings.scalar(emission, "delay") - (controls.playback == nil ? warmup * clockScale : 0)
         duration = try bindings.scalar(emission, "duration")
@@ -695,7 +705,7 @@ private struct SpriteEmitter {
         let opacityMultiplier = appearance.opacity
         let sizeMultiplier = appearance.size
         guard sizeMultiplier.isFinite, sizeMultiplier <= 1000 else { throw SceneDrawingError.budget("particle size") }
-        if !events.enabled && (sizeMultiplier <= 0 || opacityMultiplier <= 0) { return false }
+        if !events.enabled && (sizeMultiplier <= 0 || (birthOpacity == nil && opacityMultiplier <= 0)) { return false }
         var colorMultiplier = appearance.tint
         if animatedPicker { colorMultiplier *= colorMultiplier }
         if let fixedSwatch {
@@ -933,7 +943,10 @@ private struct SpriteEmitter {
                 let turn = ParticleTravel(age: age, drag: angularDrag)
                 angle += angularVelocity * turn.velocity + angularForce * turn.acceleration
             }
-            var alpha = opacity.scalar(&random) * opacityMultiplier * modulation.alpha * (alphaChange?.at(progress).x ?? 1)
+            // Recover the scene time of this birth. Prewarmed particles
+            // share frame zero even on looping or mirrored timelines.
+            let gain = birthOpacity?.at(max(0, time - elapsedAge / clockScale)).x ?? opacityMultiplier
+            var alpha = opacity.scalar(&random) * gain * modulation.alpha * (alphaChange?.at(progress).x ?? 1)
             alpha *= fade(at: progress)
             let tint = color.sampleColor(&random) * colorMultiplier * (colorChange?.at(progress) ?? .white)
             if let rope {

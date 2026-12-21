@@ -50,12 +50,12 @@ final class SceneOverlayTests: XCTestCase {
         let clock = try bindings.textTrack(layers[1]["text"])
         let angle = try bindings.track(layers[2], "angles", .zero, count: 3)
         var bins = [Float](repeating: 0, count: 128)
-        bins[4] = 1
-        bins[68] = 0.5
+        bins[4] = 0.5
+        bins[70] = 0.25
         for (t, label) in [(0, "12/1"), (60, "13/2"), (0, "12/1")] {
             try bindings.beginFrame(time: Double(t), canvas: size, size: size, pointer: nil, spectrum: bins,
                                     date: Date(timeIntervalSince1970: 720 + Double(t)))
-            XCTAssertEqual(meter.at(0).x, 0.375)
+            XCTAssertEqual(meter.at(0).x, 0.75)
             XCTAssertEqual(clock.value, label)
             XCTAssertEqual(angle.at(0).z, .pi / 2, accuracy: 0.00001)
         }

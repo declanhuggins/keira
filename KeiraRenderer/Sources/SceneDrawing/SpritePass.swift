@@ -36,6 +36,8 @@ final class SpriteBatch {
         let placement: SIMD4<Float>
         let color: SIMD4<Float>
         let tile: SIMD4<Float>
+        /// Offset to the next equal-sized atlas cell and its blend weight.
+        let transition: SIMD3<Float>
     }
     struct Run {
         let source: CIImage
@@ -99,8 +101,9 @@ final class SpriteBatch {
 
     func appendTile(_ image: CIImage, _ matrix: CGAffineTransform, _ tint: Vector,
                     _ opacity: Double, _ blend: Blend, page: CIImage, tile: SIMD4<Float>,
-                    edges: SIMD2<Float> = .zero) throws {
-        _ = try appendSprite(image, image.extent, matrix, tint, opacity, blend, page: page, tile: tile, edges: edges)
+                    edges: SIMD2<Float> = .zero, transition: SIMD3<Float> = .zero) throws {
+        let source = try Source(page, extent: image.extent, blend: blend)
+        _ = try append(source, matrix, tint, opacity, tile: tile, edges: edges, transition: transition)
     }
 
     /// The emitter knows the source extent for the entire run. Clip once
@@ -129,7 +132,7 @@ final class SpriteBatch {
 
     func append(_ source: Source, _ matrix: CGAffineTransform, _ tint: Vector,
                 _ opacity: Double, tile: SIMD4<Float> = SIMD4(0, 0, 1, 1), edges: SIMD2<Float> = .zero,
-                endDelta: SIMD2<Double>? = nil) throws -> Bool {
+                endDelta: SIMD2<Double>? = nil, transition: SIMD3<Float> = .zero) throws -> Bool {
         let page = source.page
         let add = source.additive
         let width = source.size.x, height = source.size.y
@@ -188,7 +191,7 @@ final class SpriteBatch {
         let maxOpacity = edges.y > 0 ? 32.0 : 1.0
         let color = SIMD4(Float(tint.x.clamped(to: 0...32)), Float(tint.y.clamped(to: 0...32)),
                           Float(tint.z.clamped(to: 0...32)), Float(opacity.clamped(to: 0...maxOpacity)))
-        instances.append(Instance(axes: axes, placement: pos, color: color, tile: tile))
+        instances.append(Instance(axes: axes, placement: pos, color: color, tile: tile, transition: transition))
         return true
     }
 }
@@ -377,8 +380,9 @@ final class SpritePass {
         encoder.setVertexBytes(&scale, length: MemoryLayout<SIMD2<Float>>.stride, index: 1)
         for (index, run) in batch.runs.enumerated() {
             let end = index + 1 < batch.runs.count ? batch.runs[index + 1].start : batch.instances.count
-            var offset = Float(run.source === batch.firstTexture ? refraction : 0)
-            encoder.setFragmentBytes(&offset, length: 4, index: 0)
+            var params = SIMD2(Float(run.source === batch.firstTexture ? refraction : 0),
+                               run.additive ? -1 : 0)
+            encoder.setFragmentBytes(&params, length: MemoryLayout<SIMD2<Float>>.stride, index: 0)
             encoder.setRenderPipelineState(run.additive ? additive : normal)
             encoder.setFragmentTexture(textures[index], index: 0)
             encoder.setVertexBuffer(buffer, offset: run.start * MemoryLayout<SpriteBatch.Instance>.stride, index: 0)
@@ -394,8 +398,11 @@ final class SpritePass {
     private static let shader = """
     #include <metal_stdlib>
     using namespace metal;
-    struct Sprite { float4 axes, pos, color, tile; };
-    struct Vertex { float4 pos [[position]]; float2 uv; float4 color; float2 edges [[flat]]; float4 tile [[flat]]; };
+    struct Sprite { float4 axes, pos, color, tile; float3 transition; };
+    struct Vertex {
+        float4 pos [[position]]; float2 uv; float4 color;
+        float2 edges [[flat]]; float4 tile [[flat]]; float3 transition [[flat]];
+    };
     vertex Vertex placeSprite(uint v [[vertex_id]], uint i [[instance_id]], device const Sprite *data [[buffer(0)]],
                               constant float2 &scale [[buffer(1)]]) {
         Sprite s = data[i];
@@ -409,23 +416,29 @@ final class SpritePass {
             s.tile.x = 0;
         }
         float2 ndc = pixel * scale - 1;
-        return {float4(ndc.x,-ndc.y,0,1),mix(s.tile.xy,s.tile.zw,local),s.color,s.pos.zw,ribbon ? float4(0,0,1,1) : s.tile};
+        return {float4(ndc.x,-ndc.y,0,1),mix(s.tile.xy,s.tile.zw,local),s.color,s.pos.zw,
+                ribbon ? float4(0,0,1,1) : s.tile, s.transition};
     }
     fragment float4 shadeSprite(Vertex v [[stage_in]], texture2d<float> color [[texture(0)]],
                                 texture2d<float> scene [[texture(1)]], texture2d<float> normals [[texture(2)]],
-                                constant float &strength [[buffer(0)]]) {
+                                constant float2 &params [[buffer(0)]]) {
+        float strength = params.x;
         constexpr sampler s(address::clamp_to_edge, filter::linear);
         float2 inset = 0.5 / float2(color.get_width(),color.get_height());
         // An atlas must never sample an adjacent cell. Only complete
         // standalone images can use the prefiltered levels.
         constexpr sampler filtered(address::clamp_to_edge, filter::linear, mip_filter::linear);
         float2 uv = clamp(v.uv,v.tile.xy + inset,v.tile.zw - inset);
-        // A ribbon already carries area coverage in its opacity. With
-        // only two pixels across the line, keep one extra level of detail
-        // to avoid averaging the bright center into both transparent edges.
-        float lodBias = v.edges.y < 0 ? -1.0f : 0.0f;
+        // Thin ribbons and additive highlights lose their bright centers
+        // when a mip averages both transparent edges into the same texel.
+        // Keep one extra level of detail while retaining trilinear filtering.
+        float lodBias = v.edges.y < 0 ? -1.0f : params.y;
         float4 tex = all(v.tile == float4(0,0,1,1))
             ? color.sample(filtered,v.uv,bias(lodBias)) : color.sample(s,uv);
+        if (v.transition.z > 0) {
+            // Reuse the inset UV so both samples stay inside their cell.
+            tex = mix(tex, color.sample(s,uv + v.transition.xy), v.transition.z);
+        }
         // R8 particle sheets encode coverage in their single channel.
         // The grayscale RGB already equals premultiplied white.
         if (v.edges.x < 0) tex.a = tex.r;

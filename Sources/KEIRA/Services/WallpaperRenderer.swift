@@ -87,13 +87,16 @@ final class RendererHostView: NSView {
         // A reused window can still have the previous project's pan/zoom.
         // Clear it before AppKit lays out the new view, then frame before play.
         self.presentation = presentation
-        presentationView.layer?.setAffineTransform(.identity)
+        presentationView.layer?.sublayerTransform = CATransform3DIdentity
         self.renderer?.stopAndRelease()
         presentationView.subviews.forEach { $0.removeFromSuperview() }
 
         self.renderer = renderer
         let rendererView = renderer.view
         self.rendererView = rendererView
+        // The wrapper transforms its children. Keep even a plain NSView on
+        // its own backing layer so it participates in the same transform.
+        rendererView.wantsLayer = true
         rendererView.translatesAutoresizingMaskIntoConstraints = false
         presentationView.addSubview(rendererView)
         NSLayoutConstraint.activate([
@@ -194,7 +197,10 @@ final class RendererHostView: NSView {
         )
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        presentationView.layer?.setAffineTransform(transform)
+        // AppKit owns the backing layer's frame and can reset its affine
+        // transform on the first display pass. Keep the wrapper display-sized
+        // and frame only its contents, leaving the tint in viewport space.
+        presentationView.layer?.sublayerTransform = CATransform3DMakeAffineTransform(transform)
         if updateFilters {
             presentationView.layer?.filters = presentation.makeCoreImageFilters()
         }

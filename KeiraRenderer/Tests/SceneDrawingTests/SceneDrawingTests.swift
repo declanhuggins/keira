@@ -717,6 +717,59 @@ extension SceneDrawingTests {
         }
     }
 
+    func testWaterRippleNormalStrengthMaskProjectionAndHighlight() throws {
+        try requireMetal()
+        let resources = try SceneResources(SceneArchive(manifestURL: write("scene.json", ["objects": [base]])))
+        let source = CIImage(color: .red).cropped(to: CGRect(x: 50, y: 0, width: 50, height: 80))
+            .composited(over: CIImage(color: .black).cropped(to: CGRect(origin: .zero, size: size)))
+        func sample(_ mask: String, _ x: Int, specular: Bool = false) throws -> [UInt8] {
+            let pass: Object = ["constantshadervalues": ["ripplestrength": 0.25, "ripplespecularcolor": "0 1 0"],
+                                "textures": [NSNull(), mask, "red.png"],
+                                "combos": ["PERSPECTIVE": 1, "SPECULAR": specular ? 1 : 0]]
+            let effect = try SurfaceEffect(kind: .waterripple, passes: [pass], bindings: Bindings([:]), resources: resources)
+            let image = try effect.apply(to: source, time: 0, spectrum: [], pointer: .zero, previousLayers: [:])
+            return pixel(image, x, 40)
+        }
+        // Two eastward red normals combine to (2,-2,-1), moving the
+        // horizontal lookup by 100 * (2/3) * 0.25² = 4.17 pixels.
+        XCTAssertEqual(try sample("white.png", 46)[0], 255)
+        XCTAssertEqual(try sample("white.png", 44)[0], 0)
+        XCTAssertEqual(try sample("blue.png", 46)[0], 0)
+        XCTAssertGreaterThan(try sample("white.png", 46, specular: true)[1], 80)
+    }
+
+    func testWaterFlowPhaseMapSelectsStaggeredPairs() throws {
+        try requireMetal()
+        let resources = try SceneResources(SceneArchive(manifestURL: write("scene.json", ["objects": [base]])))
+        let source = CIImage(color: .red).cropped(to: CGRect(x: 50, y: 0, width: 50, height: 80))
+            .composited(over: CIImage(color: .black).cropped(to: CGRect(origin: .zero, size: size)))
+        func sample(_ phase: String, time: Double) throws -> UInt8 {
+            let effect = try SurfaceEffect(kind: .waterflow, passes: [
+                ["textures": [NSNull(), "red.png", phase]]
+            ], bindings: Bindings([:]), resources: resources)
+            let output = try effect.apply(to: source, time: time, spectrum: [], pointer: .zero, previousLayers: [:])
+            return pixel(output, 49, 40)[0]
+        }
+        XCTAssertEqual(try sample("blue.png", time: 0), 0)
+        XCTAssertEqual(Int(try sample("white.png", time: 0)), 128, accuracy: 2)
+        XCTAssertEqual(Int(try sample("blue.png", time: 0.25)), 128, accuracy: 2)
+        XCTAssertEqual(try sample("white.png", time: 0.25), 0)
+        XCTAssertEqual(try sample("white.png", time: 1), try sample("white.png", time: 0))
+    }
+
+    func testWaterScrollIsIndependentOfOpposingAnimationClocks() {
+        var values = [SIMD4<Float>](repeating: .zero, count: 12)
+        values[0].y = 4
+        values[1].x = 0.25
+        values[5].x = 0.5
+        SurfaceWater.ripple(into: &values)
+        XCTAssertEqual(values[11], SIMD4(0.25, 1.25, -0.25, 0.75))
+        values[4].x = .pi / 2
+        SurfaceWater.ripple(into: &values)
+        XCTAssertEqual(values[11].x, -0.75, accuracy: 0.0001)
+        XCTAssertEqual(values[11].w, -0.25, accuracy: 0.0001)
+    }
+
     func testRippleScaleAliasAndIndependentScrollClock() throws {
         try requireMetal()
         let path = try write("scene.json", ["objects": [base]])

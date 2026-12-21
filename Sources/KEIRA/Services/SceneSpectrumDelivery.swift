@@ -38,7 +38,7 @@ final class SceneSpectrumDelivery {
             var previous: Data?
             while !Task.isCancelled, let channel = pipe {
                 let hasFrame = values.withUnsafeMutableBufferPointer { buffer in
-                    monitor.copyLatestSpectrum(buffer.baseAddress!, count: UInt(buffer.count))
+                    monitor.copyLatestSceneSpectrum(buffer.baseAddress!, count: UInt(buffer.count))
                 }
                 if !hasFrame { values = [Float](repeating: 0, count: 128) }
                 if let data = Self.packet(values), previous != data, Self.send(data, to: channel.fileDescriptor) {
