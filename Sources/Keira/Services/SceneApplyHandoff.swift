@@ -16,12 +16,19 @@ final class SceneApplyHandoff {
     private var issued: Request?
     private var deadline: Task<Void, Never>?
 
-    func submit(_ operation: @escaping @MainActor () async -> Void) {
+    func submit(
+        preservingLiveScene: Bool = false,
+        _ operation: @escaping @MainActor () async -> Void
+    ) {
         if latest != rendering { latest?.cancel() }
         let previous = rendering
         if let previous, deadline == nil {
+            // A warm switch owns the visible desktop. Normal first frames on
+            // large scenes can take seconds, and cancelling destroys the window.
+            // Bound the wait from the first superseding click, even in a burst.
+            let grace: Duration = preservingLiveScene ? .seconds(3) : .milliseconds(750)
             deadline = Task {
-                do { try await Task.sleep(for: .milliseconds(750)) } catch { return }
+                do { try await Task.sleep(for: grace) } catch { return }
                 previous.cancel()
             }
         }

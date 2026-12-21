@@ -1236,6 +1236,11 @@ final class SceneRuntimeManagerTests: XCTestCase {
             try await waitUntil("next switch issued") { switches().last?.contains("/third/") == true }
             store.selectFromPlaylist(project: second)
             XCTAssertEqual(store.applyingSceneProjectID, second.id)
+            // Hold the response beyond the cold-launch grace period. Cancelling
+            // the warm command here would remove the only desktop window.
+            try await Task.sleep(for: .seconds(1))
+            XCTAssertTrue(manager.isRunning)
+            XCTAssertTrue(store.isApplyingScene)
             try writeUTF8("", to: gate)
             try await waitUntil("returned to second wallpaper") { !store.isApplyingScene }
             XCTAssertEqual(store.applyLifecycle, .active(projectID: second.id))

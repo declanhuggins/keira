@@ -2678,7 +2678,7 @@ final class WallpaperStore {
         beginSceneRequest(request)
 
         preparationWorker?.cancel()
-        sceneHandoff.submit { [weak self] in
+        sceneHandoff.submit(preservingLiveScene: appliedProjectID != nil && sceneRuntime.isRunning) { [weak self] in
             if let notBefore {
                 do { try await Task.sleep(until: notBefore, clock: .continuous) }
                 catch { return }

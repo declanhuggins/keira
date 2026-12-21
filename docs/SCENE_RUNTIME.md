@@ -115,8 +115,10 @@ For each launch, Keira:
   update the library immediately and wait 250 ms after the last selection
   before requesting a replacement. Returning to the active wallpaper during
   that wait keeps its existing window. Explicit Apply and startup skip the wait.
-  The host keeps only the latest waiting selection and gives an issued command
-  up to 750 ms to finish before cancelling it. New desktop renderer windows
+  The host keeps only the latest waiting selection. From the first superseding
+  selection it gives an issued command up to three seconds to finish when a
+  running provider owns the desktop, or 750 ms during startup. This keeps
+  slower switches from tearing down the visible window. New desktop renderer windows
   open at full size with AppKit animation disabled.
   Explicit Stop and non-Scene selections cancel immediately. Different saved
   framing settings can share a provider with live presentation support. The host
