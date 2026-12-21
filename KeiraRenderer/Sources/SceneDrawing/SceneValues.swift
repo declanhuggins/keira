@@ -143,11 +143,8 @@ func document(_ data: Data, limit: Int, sceneScriptEnabled: Bool = false,
                     guard var passes = effects[i]["passes"] as? [Object] else { continue }
                     for j in passes.indices {
                         guard var values = passes[j]["constantshadervalues"] as? Object else { continue }
-                        // A literal off switch omits the pass at construction.
-                        // Its saved media controls cannot receive events.
-                        let dormant = (effects[i]["visible"] as? Bool) == false
-                        fallback.apply(to: &values, fields: ["multiply", "alpha", "color"],
-                                       dormant: dormant, onDisabledScript)
+                        // Hidden passes still bind their tracks and receive media events.
+                        fallback.apply(to: &values, fields: ["multiply", "alpha", "color"], onDisabledScript)
                         passes[j]["constantshadervalues"] = values
                     }
                     effects[i]["passes"] = passes
@@ -219,21 +216,9 @@ private struct SavedScriptBindings {
         // Enforce normal parse limits before replacing dependent bindings.
         let missing = skippedWrites.subtracting(liveWrites)
         for source in sources where !unsupported.contains(source) && source.contains("shared") {
-            guard !missing.isEmpty || (source.contains("applyUserProperties") && source.contains("color")) else { continue }
+            guard !missing.isEmpty else { continue }
             let program = try SceneScriptProgram(source)
             let reads = program.sharedReads
-            // An exported player can omit its palette producer entirely.
-            // Only a pure pass-through with no alternative and no writer
-            // can be proved to assign an undefined tint on every frame.
-            if reads.count == 1, let key = reads.first, !liveWrites.contains(key), !skippedWrites.contains(key),
-               program.handlers.count == 2, program.helpers.isEmpty,
-               program.globals.allSatisfy({
-                   if case .declare("__workshopId", .literal(.text)?, _) = $0 { return true }
-                   return false
-               }), Self.forwardsColor(program, key: key) {
-                missingTint.insert(source)
-            }
-            guard !missing.isEmpty else { continue }
             // A color mixer may also use live inputs, such as a fade
             // speed. An unconditional first read of a missing vector lane
             // still cannot run. Leave guarded reads and defaults intact.
@@ -293,12 +278,11 @@ private struct SavedScriptBindings {
         }
     }
 
-    func apply(to object: inout Object, fields: [String], dormant: Bool = false, _ skipped: () -> Void) {
+    func apply(to object: inout Object, fields: [String], _ skipped: () -> Void) {
         for field in fields {
             guard var binding = object[field] as? Object, binding.present("value") != nil,
                   let source = binding["script"] as? String, !source.isEmpty else { continue }
-            guard (dormant && source.contains(#/\bexport\s+function\s+media\w+\s*\(/#)) ||
-                unsupported.contains(source) || (field == "color" && missingTint.contains(source)) ||
+            guard unsupported.contains(source) || (field == "color" && missingTint.contains(source)) ||
                 (field == "text" && missingText.contains(source)) else { continue }
             binding.removeValue(forKey: "script")
             object[field] = binding
@@ -434,6 +418,8 @@ struct Bindings {
     let properties: [String: String]
     private let scalarControls: Set<String>
     private let scripts: SceneScripts?
+    var particleTemplates: [String: Int] { scripts?.particleTemplates ?? [:] }
+    var spawnedParticles: [ScriptParticlePool.Instance] { scripts?.playback.dynamicParticles.instances ?? [] }
     func registerMarkers(_ clip: PuppetClip, rate: Track, visible: Track, blend: Track) throws {
         guard let scripts, let layer = scripts.currentLayer, scripts.animations.listeners.contains(layer),
               !clip.markers.isEmpty else { return }
@@ -515,6 +501,11 @@ struct Bindings {
     func scriptAlignment(for index: Int, field: String) -> String? {
         scripts?.alignment(for: index, field: field)
     }
+
+    func scriptSolid(_ index: Int) -> Bool? { scripts?.playback.solid[index] }
+    var heldScriptFrames: UInt64 { scripts?.heldFrames ?? 0 }
+    var interruptedHandlerCount: Int { scripts?.interruptedHandlerCount ?? 0 }
+    func scriptPointSize(_ index: Int) -> Double? { scripts?.playback.pointSize[index] }
 
     func controlsTexture(for index: Int) -> Bool { scripts?.controlsTexture(for: index) == true }
     func scriptFrame(for index: Int) -> Int? { scripts?.textureFrame(for: index) }
@@ -707,7 +698,7 @@ struct Bindings {
             // General scene tracks use a distinct key outside graph indices.
             let channel = scripts.makeChannel(layer: scripts.currentLayer ?? -1, field: property ?? key,
                                               base: result.at(0), width: count)
-            channel.transient = !result.isConstant
+            channel.transient = !result.isConstant && !result.emptyUpdate
             result.layerChannel = channel
         }
         return result
@@ -786,6 +777,7 @@ struct Track {
         // the timeline again before applying this frame's staged writes.
         if layerChannel?.transient == true { return authoredValue(at: time, playing: false) }
         if rewind, let layerChannel { return layerChannel.base }
+        if let layerChannel, emptyUpdate { return layerChannel.value ?? layerChannel.base }
         guard let script else { return at(time) }
         if let timeline = script.timeline {
             return rewind ? timeline.at(time) : script.state.timelineValue(timeline, time: time)
@@ -816,7 +808,14 @@ struct Track {
     private var relative = false
 
     var isConstant: Bool { keys.isEmpty && channels.isEmpty && script == nil && overlay == nil && layerChannel == nil }
-    var acceptsLayerWrites: Bool { script == nil && overlay == nil }
+    // A blank editor-generated update never writes its own track.
+    // Controllers can still position that layer and read the staged value.
+    var emptyUpdate: Bool {
+        guard let script, script.timeline == nil, script.program.handlers.count == 1,
+              script.program.handlers[.update]?.body.isEmpty == true else { return false }
+        return script.program.helpers.isEmpty
+    }
+    var acceptsLayerWrites: Bool { (script == nil || emptyUpdate) && overlay == nil }
     var usesSceneTimeline: Bool { mode != .timeOfDay && (!channels.isEmpty || !keys.isEmpty) }
     var singleDuration: Double? { mode == .single ? duration / fps : nil }
     var particleClock: ParticlePlaybackClock? { script?.particleClock }

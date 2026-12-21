@@ -50,6 +50,7 @@ struct ScriptState {
     var animation: Animation?
     var timers = [Timer]()
     var nextTimer: UInt64 = 0
+    var historyWindows = ScriptHistoryWindows()
     var value: Vector
     var text: String?
     var randomState: UInt64
@@ -58,6 +59,8 @@ struct ScriptState {
     var hover: ScriptCursor?
     var pressedInside = false
     var globals = [String: ScriptVariable]()
+    var exports = Set<String>()
+    var interruptedUpdate = false
 
     /// xorshift64* produces a repeatable sequence per binding. Staging the
     /// state with the frame also rolls back random draws on a failed frame.
@@ -79,8 +82,10 @@ final class ScriptEvaluator {
     private var scopes = [[String: ScriptVariable]]()
     private var functionScope: Int?
     private var generated = 0
+    private var createdText = false
+    private var copies = 0
     private var reportingDepth = 0
-    private enum LookupError: Error { case missingLayer }
+    private enum LookupError: Error { case missingLayer, emptyFilteredList }
     private var markerTime: Double?
 
     init(slot: SceneScriptBinding, frame: ScriptFrame, state: ScriptState) {
@@ -128,6 +133,12 @@ final class ScriptEvaluator {
         state.animation = .init(from: from, to: to, start: frame.time + delay, duration: duration, easing: spec.easing)
     }
 
+    func invokeExport(_ name: String) throws -> ScriptState {
+        guard state.exports.contains(name) else { throw Value.invalid }
+        _ = try invoke(name, [])
+        return state
+    }
+
     func run() throws -> ScriptState {
         if let timeline = slot.timeline { state.value = state.timelineValue(timeline, time: frame.time) }
         // A pending initialization overrides the first timeline sample.
@@ -147,7 +158,9 @@ final class ScriptEvaluator {
             try hoist(slot.program.globalScope.variables, into: &state.globals)
             _ = try execute(slot.program.globals)
             try event(.initialize, argument: current, writesProperty: true)
-            guard generated == (slot.program.layerCreation?.count ?? 0) else { throw Value.invalid }
+            guard generated == (slot.program.layerCreation?.count ?? 0),
+                  createdText == (slot.program.textLayer != nil) else { throw Value.invalid }
+            guard copies == (slot.copies?.indices.count ?? 0) else { throw Value.invalid }
             try event(.applyUserProperties, argument: .namespace(.changes))
             state.initialized = true
         } else {
@@ -183,7 +196,13 @@ final class ScriptEvaluator {
             state.lastAnimationTime = frame.time
         }
         if let layer = slot.cursorLayer { try cursorEvents(frame.cursorHits[layer]) }
-        try event(.update, argument: current, writesProperty: true)
+        do {
+            try event(.update, argument: current, writesProperty: true)
+        } catch LookupError.emptyFilteredList {
+            // The initializer ran successfully. Keep the writes that preceded
+            // the failed dereference, but stop this update and expose the fault.
+            state.interruptedUpdate = true
+        }
         return state
     }
 
@@ -282,18 +301,33 @@ final class ScriptEvaluator {
                 }
             case .assign(let name, let field, let operation, let expr):
                 let rhs = try evaluate(expr)
+                // Optional media colors can arrive after property setup.
+                // No value to publish yet, just like update returning undefined.
+                if operation == "=", (name == "thisObject" || name == "thisLayer"),
+                   field == "color", slot.field == field, rhs == .undefined,
+                   case .member(.variable("shared"), _) = expr { continue }
                 try assign(name, field: field, operation: operation, rhs: rhs)
             case .assignLayer(let expression, let field, let operation, let rhs):
                 switch try evaluate(expression) {
                 case .layer(let layer):
-                    try assignLayer(layer, field: field, operation: operation, rhs: evaluate(rhs))
+                    let value = try evaluate(rhs)
+                    // Do not alter a sound's gain before the slider has
+                    // published its first sample. Zero is a valid sample.
+                    if operation == "=", field == "volume", frame.layers[layer]?.soundVolume != nil,
+                       value == .undefined, case .member(.variable("shared"), _) = rhs { continue }
+                    try assignLayer(layer, field: field, operation: operation, rhs: value)
                 case .effect(let layer, let index) where field == "visible" && operation == "=":
                     try assignEffect(layer, index, value: evaluate(rhs))
                 default: throw Value.invalid
                 }
             case .appendNumber(let name, let expression):
                 let item = try evaluate(expression)
-                if case .layer = item, slot.program.layerCreation != nil, !state.initialized {
+                if case .spawnedParticle = item {
+                    try appendLayer(name, item)
+                    continue
+                }
+                if case .layer = item, !state.initialized,
+                   slot.program.layerCreation != nil || slot.program.layerCopies != nil || slot.program.collectsLayers {
                     try appendLayer(name, item)
                     continue
                 }
@@ -310,9 +344,31 @@ final class ScriptEvaluator {
                 }
                 variable.value = try variable.value.replacingUTCYear(year, zone: frame.clock.zone)
                 if let index { scopes[index][name] = variable } else { state.globals[name] = variable }
+            case .editHistory(let name, let row, let prepend, let limit):
+                let offset = try Double(row) ?? evaluate(.variable(row)).scalar()
+                let item = try prepend.map { try evaluate($0).scalar() }
+                let bound = try limit.map { try evaluate($0).historyScalar() }
+                guard try editHistory(name, index: offset, edit: { entry in
+                    if let item, let bound {
+                        return try state.historyWindows.insert(item, limit: bound, row: entry)
+                    }
+                    guard case .samples(var values) = entry else { throw Value.invalid }
+                    if let item {
+                        guard values.count < 64 else { throw SceneDrawingError.budget("SceneScript numeric array") }
+                        values.insert(item, at: 0)
+                    } else {
+                        _ = values.popLast()
+                    }
+                    return .samples(values)
+                }) else { throw Value.invalid }
             case .writeNumber(let name, let counter, let operation, let expression):
-                let index = try Int(exactly: evaluate(.variable(counter)).scalar())
+                let index = try Int(counter) ?? Int(exactly: evaluate(.variable(counter)).scalar())
                 let value = try evaluate(expression)
+                if slot.program.usesHistory, let index,
+                   try editHistory(name, index: Double(index), allowSparse: operation == "=", edit: { entry in
+                       let result = try operation == "=" ? value : entry.operation(String(operation.prefix(1)), value)
+                       return try .number(result.checked().scalar())
+                   }) { continue }
                 try editNumbers(name) { values in
                     guard let index, values.indices.contains(index) else { throw Value.invalid }
                     let result = try operation == "=" ? value :
@@ -386,6 +442,18 @@ final class ScriptEvaluator {
                 } catch LookupError.missingLayer {
                     try frame.budget.step()
                 }
+            case .recoveringLayer(let statements, let recovery):
+                reportingDepth += 1
+                defer { reportingDepth -= 1 }
+                do {
+                    if let result = try executeBlock(statements) { return result }
+                } catch LookupError.missingLayer {
+                    if let result = try executeBlock(recovery) { return result }
+                }
+            case .exportHelper(let name): state.exports.insert(name)
+            case .callShared(let name):
+                guard frame.controllers.requests.count < 16 else { throw SceneDrawingError.budget("SceneScript calls") }
+                frame.controllers.requests.append(name)
             case .branch(let condition, let yes, let no):
                 let body = try evaluate(condition).truthy ? yes : no
                 if let result = try executeBlock(body) { return result }
@@ -454,6 +522,29 @@ final class ScriptEvaluator {
         scopes.indices.last { scopes[$0][name] != nil }
     }
 
+    private func removeElement(_ name: String, first: Bool) throws -> Value {
+        let index = local(name)
+        guard var variable = index.flatMap({ scopes[$0][name] }) ?? state.globals[name] else { throw Value.invalid }
+        let removed: Value
+        switch variable.value {
+        case .labels(var items):
+            guard !items.isEmpty else { return .undefined }
+            removed = .text(first ? items.removeFirst() : items.removeLast())
+            variable.value = .labels(items)
+        case .samples(var items):
+            guard !items.isEmpty else { return .undefined }
+            removed = .number(first ? items.removeFirst() : items.removeLast())
+            variable.value = .samples(items)
+        case .arguments(var items):
+            guard !items.isEmpty else { return .undefined }
+            removed = first ? items.removeFirst() : items.removeLast()
+            variable.value = .arguments(items)
+        default: throw Value.invalid
+        }
+        if let index { scopes[index][name] = variable } else { state.globals[name] = variable }
+        return removed
+    }
+
     private func appendLayer(_ name: String, _ item: Value) throws {
         let index = local(name)
         guard var variable = index.flatMap({ scopes[$0][name] }) ?? state.globals[name] else { throw Value.invalid }
@@ -508,6 +599,28 @@ final class ScriptEvaluator {
         if let index { scopes[index][name] = variable } else { state.globals[name] = variable }
     }
 
+    private func editHistory(_ name: String, index: Double, allowSparse: Bool = false,
+                             edit: (Value) throws -> Value) throws -> Bool {
+        let scope = local(name)
+        guard var variable = scope.flatMap({ scopes[$0][name] }) ?? state.globals[name],
+              let index = Int(exactly: index), (0..<64).contains(index) else { throw Value.invalid }
+        var entries: [Value]
+        switch variable.value {
+        case .history(let list): entries = list
+        case .labels(let list) where list.isEmpty && allowSparse: entries = []
+        case .samples: return false
+        default: throw Value.invalid
+        }
+        if allowSparse {
+            while entries.count <= index { entries.append(.undefined) }
+        }
+        guard entries.indices.contains(index) else { throw Value.invalid }
+        entries[index] = try edit(entries[index])
+        variable.value = .history(entries)
+        if let scope { scopes[scope][name] = variable } else { state.globals[name] = variable }
+        return true
+    }
+
     private func effect(_ layer: Int, _ index: Int) throws -> ScriptEffect {
         guard let target = frame.layers[layer], target.effects.indices.contains(index) else { throw Value.invalid }
         return target.effects[index]
@@ -533,8 +646,28 @@ final class ScriptEvaluator {
         guard let layer = frame.layers[index] else { throw Value.invalid }
         let value = try operation == "=" ? rhs :
             member(.layer(index), field).operation(String(operation.prefix(1)), rhs).checked()
+        if field == "solid", case .boolean(let solid) = value {
+            frame.playback.solid[index] = solid
+            return
+        }
+        if field == "pointsize", let size = try? value.scalar(), (1...512).contains(size), layer.textChannel != nil {
+            frame.playback.pointSize[index] = size
+            return
+        }
         if index == slot.layer, field == slot.field {
             try publish(value)
+        } else if field == "visible", layer.clickVisibility,
+                  slot.program.collectsLayers || slot.program.handlers[.mediaPlaybackChanged] != nil,
+                  case .boolean(let visible) = value {
+            frame.controllers.visibility[index] = visible
+        } else if slot.program.collectsLayers, field == "alpha", !layer.alpha.acceptsLayerWrites {
+            let alpha = try value.scalar()
+            guard alpha.isFinite, abs(alpha) <= 10_000_000 else { throw Value.invalid }
+            frame.controllers.opacity[index] = alpha
+        } else if slot.program.collectsLayers, field == "text", frame.controllers.previousCaption[index] != nil {
+            let text = try value.string()
+            guard text.utf8.count <= 4096 else { throw Value.invalid }
+            frame.controllers.caption[index] = text
         } else if field == "origin", !state.initialized, frame.initialOrigins.pending.contains(index) {
             let origin = try value.expanded(3)
             guard (0..<3).allSatisfy({ origin[$0].isFinite && abs(origin[$0]) <= 10_000_000 }) else { throw Value.invalid }
@@ -560,7 +693,7 @@ final class ScriptEvaluator {
                 return
             }
             if field == "alpha", slot.field != "alpha", name == "thisLayer", operation == "=",
-               let layer = slot.layer, slot.program.usesMedia {
+               let layer = slot.layer, slot.program.usesMedia, !slot.program.collectsLayers {
                 let opacity = try rhs.scalar()
                 guard opacity.isFinite, abs(opacity) <= 10_000_000 else { throw Value.invalid }
                 frame.mediaWrites.alpha[layer] = opacity
@@ -590,8 +723,17 @@ final class ScriptEvaluator {
             if case .effect(let layer, let index) = variable.value, field == "visible", operation == "=" {
                 return try assignEffect(layer, index, value: rhs)
             }
+            if case .spawnedParticle(let id) = variable.value, operation == "=" {
+                return try frame.playback.dynamicParticles.assign(id, field: field, value: rhs)
+            }
             if case .layer(let layer) = variable.value {
                 return try assignLayer(layer, field: field, operation: operation, rhs: rhs)
+            }
+            if case .trackDetails(let title, let artist) = variable.value, operation == "=",
+               case .text(let value) = rhs, field == "title" || field == "artist" {
+                variable.value = field == "title" ? .trackDetails(value, artist) : .trackDetails(title, value)
+                if let index { scopes[index][name] = variable } else { state.globals[name] = variable }
+                return
             }
             if case .textureAnimation(let layer) = variable.value, field == "rate" {
                 let value = try combine(.number(frame.textures.rate(layer)))
@@ -621,6 +763,7 @@ final class ScriptEvaluator {
             switch name {
             case "shared": return .namespace(.shared)
             case "localStorage": return .namespace(.storage)
+            case "NaN": return .missingNumber
             case "Math": return .namespace(.math)
             case "Array": return .namespace(.array)
             case "Vec3": return .namespace(.vec3)
@@ -638,6 +781,11 @@ final class ScriptEvaluator {
             default: throw SceneDrawingError.unsupported("SceneScript identifier")
             }
         case .member(let base, let name):
+            if case .index(.variable(let list), .literal(.number(0))) = base,
+               name == "alpha", local(list) == nil, state.globals[list]?.value == .labels([]),
+               ScriptPlaylist.filteredLayers(slot.program)?.list == list {
+                throw LookupError.emptyFilteredList
+            }
             let value = try evaluate(base)
             if reportingDepth > 0, case .undefined = value, isNamedLayerRead(base, field: name) {
                 throw LookupError.missingLayer
@@ -660,10 +808,19 @@ final class ScriptEvaluator {
                 return .text(String(decoding: [unit], as: UTF16.self))
             }
             if case .labels(let labels) = value {
+                if index == .missingNumber { return .undefined }
                 guard let index = try Int(exactly: index.scalar()), labels.indices.contains(index) else {
                     throw Value.invalid
                 }
                 return .text(labels[index])
+            }
+            if case .history(let entries) = value {
+                guard let i = try Int(exactly: index.scalar()), (0..<64).contains(i) else { throw Value.invalid }
+                return entries.indices.contains(i) ? entries[i] : .undefined
+            }
+            if case .window(let id) = value {
+                guard let i = try Int(exactly: index.scalar()) else { throw Value.invalid }
+                return try state.historyWindows[id].sample(i)
             }
             if case .samples(let values) = value {
                 guard let index = try Int(exactly: index.scalar()), values.indices.contains(index) else { throw Value.invalid }
@@ -712,10 +869,18 @@ final class ScriptEvaluator {
                                       body: body, captured: scopes))
             return .timerHandle(state.nextTimer)
         case .call(let base, let method, let args):
+            if case .variable(let name)? = base, (method == .pop || method == .shift), args.isEmpty {
+                return try removeElement(name, first: method == .shift)
+            }
             let receiver = try base.map { try evaluate($0) }
             return try call(receiver, method, args.map(evaluate)).checked()
         case .unary(let op, let expression):
             let value = try evaluate(expression)
+            if op == "--", case .variable(let name) = expression {
+                try assign(name, field: nil, operation: "-=", rhs: .number(1))
+                return .number(try value.scalar())
+            }
+            if op == "+" { return try value.asNumber() }
             if op == "!" { return .boolean(!value.truthy) }
             if op == "instanceof String" { return .boolean(false) }
             if op == "typeof" {
@@ -732,7 +897,9 @@ final class ScriptEvaluator {
             let first = try evaluate(left)
             if op == "&&" { return try first.truthy ? evaluate(right) : first }
             if op == "||" { return try first.truthy ? first : evaluate(right) }
-            return try first.operation(op, evaluate(right)).checked()
+            let second = try evaluate(right)
+            if slot.program.usesHistory { return try first.historyOperation(op, second) }
+            return try first.operation(op, second).checked()
         case .conditional(let condition, let yes, let no):
             return try evaluate(evaluate(condition).truthy ? yes : no)
         }
@@ -742,6 +909,9 @@ final class ScriptEvaluator {
 
     private func member(_ base: Value, _ field: String) throws -> Value {
         switch base {
+        case .trackDetails(let title, let artist):
+            if field == "title" { return .text(title) }
+            if field == "artist" { return .text(artist) }
         case .animationEvent(let marker):
             if field == "name" { return .text(marker.name) }
             if field == "frame" { return .number(marker.frame) }
@@ -793,6 +963,11 @@ final class ScriptEvaluator {
         case .namespace(.layer):
             if field == slot.field { return current }
         case .layer(let index):
+            if field == "visible", let value = frame.controllers.visibility[index] { return .boolean(value) }
+            if field == "alpha", let value = frame.controllers.opacity[index] { return .number(value) }
+            if field == "text", let value = frame.controllers.caption[index] ?? frame.controllers.previousCaption[index] {
+                return .text(value)
+            }
             if field == "alignment", let value = frame.playback.imageAlignment[index] ?? frame.layers[index]?.imageAlignment {
                 return .text(value)
             }
@@ -821,6 +996,10 @@ final class ScriptEvaluator {
             if field == "length" { return .number(Double(text.utf16.count)) }
         case .labels(let labels):
             if field == "length" { return .number(Double(labels.count)) }
+        case .history(let entries):
+            if field == "length" { return .number(Double(entries.count)) }
+        case .window(let id):
+            if field == "length" { return .number(Double(state.historyWindows[id].count)) }
         case .samples(let values):
             if field == "length" { return .number(Double(values.count)) }
         case .transform(let columns):
@@ -838,6 +1017,24 @@ final class ScriptEvaluator {
 
     private func call(_ receiver: Value?, _ method: Program.Method, _ args: [Value]) throws -> Value {
         guard let receiver else {
+            if method == .RegExp {
+                guard args.count == 2, case .text(let pattern) = args[0], args[1] == .text("g"),
+                      ScriptPlaylist.wrapWidth(pattern) != nil else { throw Value.invalid }
+                return .text(pattern)
+            }
+            if args.count == 1 {
+                switch method {
+                case .String: return try .text(args[0].string())
+                case .isNaN: return try .boolean(args[0].asNumber() == .missingNumber)
+                case .Array:
+                    guard let count = try Int(exactly: args[0].scalar()), (0...64).contains(count) else {
+                        throw SceneDrawingError.budget("SceneScript string array")
+                    }
+                    return .labels(Array(repeating: "", count: count))
+                default: break
+                }
+            }
+            if method == .parseInt { return try Value.parseInteger(args) }
             if method == .Date {
                 if !args.isEmpty { return try Value.date(args, zone: frame.clock.zone) }
                 let epoch = frame.clock.date.timeIntervalSince1970
@@ -870,10 +1067,55 @@ final class ScriptEvaluator {
             return .undefined
         case .namespace(.array) where method == .isArray && args.count == 1:
             switch args[0] {
-            case .samples, .arguments, .labels, .bands: return .boolean(true)
+            case .samples, .arguments, .labels, .bands, .history, .window: return .boolean(true)
             default: return .boolean(false)
             }
+        case .namespace(.engine) where method == .openUserShortcut:
+            // Keira exposes no user-assigned system shortcuts. A project
+            // property or a scene string is never permission to launch one.
+            guard args.count == 1, case .text(let key) = args[0], !key.isEmpty, key.utf8.count <= 256 else {
+                throw Value.invalid
+            }
+            return .boolean(false)
+        case .namespace(.engine) where method == .registerAsset:
+            guard scopes.isEmpty, let asset = slot.program.particleAsset, args == [.text(asset)] else { throw Value.invalid }
+            return .particleAsset(asset)
         case .namespace(.scene):
+            if let asset = slot.program.particleAsset {
+                if method == .createLayer, args == [.particleAsset(asset)] {
+                    return try frame.playback.dynamicParticles.create(asset, time: frame.time, layers: frame.layers.count)
+                }
+                if case .spawnedParticle(let id)? = args.first {
+                    if method == .destroyLayer, args.count == 1 {
+                        try frame.playback.dynamicParticles.remove(id)
+                        return .undefined
+                    }
+                    if method == .sortLayer, args.count == 2, let index = try Int(exactly: args[1].scalar()) {
+                        try frame.playback.dynamicParticles.sort(id, to: index, layers: frame.layers.count)
+                        return .boolean(true)
+                    }
+                }
+            }
+            if method == .getLayerCount, args.isEmpty {
+                return .number(Double(frame.layers.count + frame.playback.dynamicParticles.instances.count))
+            }
+            if slot.program.textLayer != nil, !state.initialized, let owner = slot.layer {
+                if method == .createLayer, args.isEmpty, !createdText {
+                    createdText = true
+                    return .layer(owner - 1)
+                }
+                if method == .getLayerIndex, args == [.layer(owner)] { return .number(Double(owner - 1)) }
+                if method == .sortLayer, createdText, args == [.layer(owner - 1), .number(Double(owner - 1))] {
+                    return .boolean(true)
+                }
+            }
+            if let plan = slot.copies, let template = plan.template, args == [.layer(template)], !state.initialized {
+                if method == .getInitialLayerConfig { return .layer(template) }
+                if method == .createLayer, copies < plan.indices.count {
+                    defer { copies += 1 }
+                    return .layer(plan.indices.lowerBound + copies)
+                }
+            }
             // Repeated insertion before the owner at its original index
             // gives the newly created layers reverse paint order.
             if method == .getLayerIndex, args.count == 1, case .layer(let index) = args[0] {
@@ -941,7 +1183,7 @@ final class ScriptEvaluator {
             return frame.animations.lookup(.init(layer: index, name: name))
         case .layerTimeline(let key) where args.isEmpty:
             return try frame.animations.update(key, method: method, frame: frame, at: markerTime ?? frame.time)
-        case .layer(let index) where method == .getTextureAnimation && args.isEmpty && index == slot.layer:
+        case .layer(let index) where method == .getTextureAnimation && args.isEmpty && (index == slot.layer || slot.program.collectsLayers):
             return frame.layers[index]?.frameEnds.isEmpty == false ? .textureAnimation(index) : .undefined
         case .layer(let index) where args.isEmpty:
             guard let layer = frame.layers[index] else { throw Value.invalid }
@@ -973,6 +1215,37 @@ final class ScriptEvaluator {
                 return .audio(resolution)
             default: throw Value.invalid
             }
+        case .text(let string) where method == .includes && args.count == 1:
+            guard case .text(let part) = args[0] else { throw Value.invalid }
+            return .boolean(part.isEmpty || string.contains(part))
+        case .text(let string) where method == .toLowerCase && args.isEmpty:
+            return try Value.text(string.lowercased()).checked()
+        case .text(let string) where method == .match && args.count == 1:
+            guard case .text(let pattern) = args[0] else { throw Value.invalid }
+            return try ScriptPlaylist.wrap(string, pattern: pattern, budget: frame.budget)
+        case .arguments(let values) where method == .indexOf && args.count == 1:
+            return .number(Double(values.firstIndex(of: args[0]) ?? -1))
+        case .labels(let labels) where method == .indexOf && labels.isEmpty && args.count == 1:
+            return .number(-1)
+        case .labels(let labels) where method == .join && args.count == 1:
+            let separator = try args[0].string()
+            guard labels.reduce(0, { $0 + $1.utf8.count }) + max(0, labels.count - 1) * separator.utf8.count <= 4096
+            else { throw SceneDrawingError.budget("SceneScript text") }
+            return .text(labels.joined(separator: separator))
+        case .text(let string) where [.indexOf, .lastIndexOf, .split].contains(method) && args.count == 1:
+            guard case .text(let separator) = args[0] else { throw Value.invalid }
+            if method == .split {
+                guard string.utf16.count <= 4096 else { throw SceneDrawingError.budget("SceneScript text") }
+                let pieces = separator.isEmpty
+                    ? string.utf16.map { String(decoding: [$0], as: UTF16.self) }
+                    : string.components(separatedBy: separator)
+                guard pieces.count <= 64 else { throw SceneDrawingError.budget("SceneScript string array") }
+                return .labels(pieces)
+            }
+            if separator.isEmpty { return .number(method == .indexOf ? 0 : Double(string.utf16.count)) }
+            let options: NSString.CompareOptions = method == .indexOf ? .literal : [.literal, .backwards]
+            let range = (string as NSString).range(of: separator, options: options)
+            return .number(range.location == NSNotFound ? -1 : Double(range.location))
         case .text(let string) where method == .slice || method == .substring:
             return try Value.slice(string, args, allowNegative: method == .slice)
         case .text(let string) where method == .replace:
@@ -1088,6 +1361,10 @@ private extension ScriptEvaluator {
         }
         guard let helper = slot.program.helpers[name], helper.accepts(args.count),
               local(name) == nil, state.globals[name] == nil else { throw Value.invalid }
+        if let reduction = slot.program.historyReductions[name], !args.isEmpty,
+           let result = try reduction.evaluate(args, windows: state.historyWindows, budget: frame.budget) {
+            return result
+        }
         // Top-level helpers see their parameters and script globals only.
         // The caller's block locals never become visible to the callee.
         let caller = scopes
@@ -1111,6 +1388,7 @@ private extension ScriptEvaluator {
         defer { scopes = caller }
         return try executeFunction(helper.function, parameters: parameters) ?? .undefined
     }
+
 
     func loop(_ name: String, functionScoped: Bool, start: Program.Expression, condition: Program.Expression, delta: Int,
               body: [Program.Statement]) throws -> Value? {

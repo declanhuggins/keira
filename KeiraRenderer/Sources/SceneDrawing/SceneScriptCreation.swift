@@ -176,10 +176,22 @@ extension SceneScripts {
         guard let objects = scene["objects"] as? [Object] else { return scene }
         var result = [Object]()
         var total = objects.count
+        var particles = [String]()
         for owner in objects {
+            if let text = owner["text"] as? Object, let source = text["script"] as? String,
+               source.contains("createLayer"), let plan = try SceneScriptProgram(source).textLayer {
+                total += 1
+                guard total <= SceneOptions.recordLimit else { throw SceneDrawingError.budget("objects") }
+                result.append(try plan.make(owner: owner))
+                generators[result.count] = source
+            }
             if let binding = owner["visible"] as? Object, let source = binding["script"] as? String,
                source.contains("createLayer"), owner["image"] is String {
                 let program = try SceneScriptProgram(source)
+                if let asset = program.particleAsset, !particles.contains(asset) {
+                    guard particles.count < 8 else { throw SceneDrawingError.budget("SceneScript particle assets") }
+                    particles.append(asset)
+                }
                 if let plan = program.layerCreation {
                     total += plan.count
                     guard total <= SceneOptions.recordLimit else { throw SceneDrawingError.budget("objects") }
@@ -193,6 +205,12 @@ extension SceneScripts {
                 }
             }
             result.append(owner)
+        }
+        try appendCopies(&result)
+        guard result.count + particles.count <= SceneOptions.recordLimit else { throw SceneDrawingError.budget("objects") }
+        for path in particles {
+            particleTemplates[path] = result.count
+            result.append(["particle": path, "origin": "0 0 0", "castshadow": false])
         }
         guard result.count != objects.count else { return scene }
         try SceneOptions.checkRuns(result) { _ in true }

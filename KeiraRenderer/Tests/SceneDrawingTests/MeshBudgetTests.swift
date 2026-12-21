@@ -11,6 +11,41 @@ final class MeshBudgetTests: XCTestCase {
     private let size = CGSize(width: 8, height: 8)
     private let context = CIContext(options: [.workingColorSpace: NSNull(), .cacheIntermediates: false])
 
+    func testMeshMSAAResolvesCoverageAndPreservesAdditiveBackground() throws {
+        try requireMeshOutput()
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        guard device.supportsTextureSampleCount(4) else { throw XCTSkip("Needs 4x MSAA") }
+        let frame = CGSize(width: 32, height: 32)
+        let full = CGRect(origin: .zero, size: frame)
+        let plane = try SceneMesh.plane(size: CGSize(width: 12, height: 16), anchor: .zero)
+        var model = matrix_identity_float4x4
+        model.columns.3 = SIMD4(8.5, 8.5, 0, 1)
+        let white = CIImage(color: .white).cropped(to: full)
+        let background = CIImage(color: CIColor(red: 1, green: 0, blue: 0)).cropped(to: full)
+        var draw = MeshDraw(index: 0, transform: model, perspective: false, color: white, normals: nil,
+                            emissive: nil, lighting: false, roughness: 0, metalness: 0, emission: 0,
+                            reflection: 0, castsShadow: false)
+        func pixels(_ samples: Int) throws -> [UInt8] {
+            let pass = try MeshPass(meshes: [plane], samples: samples)
+            let image = try pass.render([draw], size: frame, lights: [], background: background,
+                                        ambient: .white, focalLength: 64)
+            var result = [UInt8](repeating: 0, count: 32 * 32 * 4)
+            context.render(image, toBitmap: &result, rowBytes: 32 * 4, bounds: full,
+                           format: .RGBA8, colorSpace: nil)
+            return result
+        }
+        func partialAlpha(_ bytes: [UInt8]) -> Int {
+            stride(from: 3, to: bytes.count, by: 4).filter { (1...254).contains(bytes[$0]) }.count
+        }
+        let single = try pixels(1)
+        let covered = try pixels(4)
+        XCTAssertGreaterThan(partialAlpha(covered), partialAlpha(single))
+        draw.additive = true
+        let seeded = try pixels(4)
+        XCTAssertEqual(Array(seeded.prefix(4)), [255, 0, 0, 255])
+        XCTAssertTrue(stride(from: 1, to: seeded.count, by: 4).contains { seeded[$0] > 200 })
+    }
+
     func testPuppetTargetsFollowPoseAndPreservePixelPlacement() throws {
         try requireMeshOutput()
         let frame = CGSize(width: 120, height: 96)

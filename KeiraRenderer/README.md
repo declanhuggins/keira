@@ -64,7 +64,10 @@ for highlights at shallow angles. They use parallel view rays when
 the scene specifies a separate perspective FOV override. The original
 `genericimage2` lighting variant always uses parallel rays, takes the
 first four visible lights and approximates point falloff with a bounded
-inverse-square curve that fades to zero at the light radius. Other
+inverse-square curve that fades to zero at the light radius.
+Orthographic `genericimage3` materials also use parallel rays. Their
+point, spot and tube lights use the radius as the reference distance
+for inverse-square falloff and continue illuminating beyond it. Other
 exports without the override retain a finite viewing distance.
 Spotlights inherit in-plane rotation and accept reversed or equal cone
 limits. Tube endpoints use local control points, with a centered span
@@ -105,6 +108,13 @@ half-resolution single-channel targets. These are bounded approximations.
 Use the [matched frame comparison](../docs/WEBSITE_SCENE_PREVIEWS.md#measuring-visual-agreement)
 to check the output against a reference.
 
+Clouds sample two independently scrolling fields with separate repeat
+scales. Smoothness selects a mip level of the supplied or local cloud
+texture. Scenes without a cloud texture use procedural noise. Film grain
+reads packed noise channels independently of transparency. Layer bloom
+preserves the source silhouette, with approximate falloff for the
+multilevel filter.
+
 Custom materials can link a projection-only vertex shader that packs,
 scales or scrolls the primary texture coordinates. This includes editor
 fragments that read only `v_TexCoord`. The interpreter resolves mapped
@@ -141,8 +151,10 @@ the parent rectangle before filtering, tinting and fading the group. With
 opacity can still anchor visible children. A hidden parent hides the group.
 A scene with animated coverage may begin with a blank frame.
 
-A particle instance rate scales simulation time, including warmup. A zero
-clock suppresses the initial burst as well as subsequent births. Emitter
+A particle instance rate scales simulation time, including warmup. Slow
+continuous emitters can use the full authored warmup when it covers a
+particle lifetime and scaling it would suppress every initial birth.
+A zero clock suppresses the initial burst as well as subsequent births. Emitter
 frequency defaults to 10 Hz. Count scales the frequency independently of
 the instantaneous burst. The first periodic birth follows one interval.
 For a fixed lifetime with continuous emission and no burst, a full pool

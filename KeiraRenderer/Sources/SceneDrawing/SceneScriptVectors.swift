@@ -67,6 +67,11 @@ extension ScriptValue {
         }
 
         // The four arithmetic methods also accept a Vec2 on a Vec3. Use
+        if args.count == width, [.add, .subtract, .multiply, .divide].contains(method) {
+            var components = Vector.zero
+            for i in args.indices { components[i] = try args[i].scalar() }
+            return try vectorMethod(method, [.vector(components, width)])
+        }
         // the appropriate identity element to leave the Z component intact.
         let b: Vector
         if width == 3, case .vector(let xy, 2) = args[0],

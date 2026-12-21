@@ -221,6 +221,27 @@ final class SceneLightTests: XCTestCase {
         XCTAssertEqual(try sample("white.png", mask: "black.png"), 0)
     }
 
+    func testDirectLinearShaftWeightsEmissionByItsCoverage() throws {
+        let input = CIImage(color: .clear).cropped(to: bounds)
+        let values: Object = ["rayscale": "0 0", "rayfeather": "0.01 0.01", "colorwintensity": 1]
+        let direct = try render(.shafts, input, values, combos: ["DIRECTDRAW": 1])
+        let alternate = try render(.shafts, input, values, combos: ["DIRECTDRAW": 1, "RENDERING": 1])
+        // Halfway down a solid shaft, half intensity and half coverage give 25%.
+        XCTAssertEqual(Int(pixel(direct)[0]), 64, accuracy: 3)
+        XCTAssertEqual(Int(pixel(alternate)[0]), 15, accuracy: 2)
+    }
+
+    func testCornerShaftUsesLayerHeightAndRetainsDirectionalLight() throws {
+        let input = CIImage(color: .clear).cropped(to: bounds)
+        let values: Object = ["rayscale": "0 0", "rayfeather": "0.01 0.01", "noiseamount": 0]
+        let corner = try render(.shafts, input, values,
+                                combos: ["DIRECTDRAW": 1, "RAYMODE": 2, "RAYCORNER": 1, "RENDERING": 1])
+        // In a 128 x 96 layer the top-right of the centered square is (112, 96).
+        // A 24 x 32 offset has a radius of 40 pixels before edge feathering.
+        XCTAssertEqual(Int(pixel(corner, 88, 64)[0]), 149, accuracy: 4)
+        XCTAssertEqual(pixel(corner, 119, 64)[0], 0)
+    }
+
     func testLinearShaftSmoothnessSoftensTheLightBoundary() throws {
         let input = CIImage(color: .black).cropped(to: bounds)
         func strip(_ softness: Double) throws -> [UInt8] {

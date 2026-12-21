@@ -16,6 +16,35 @@ On December 16, 2026 we rendered these five projects on macOS with [Keira’s bu
 
 The Mac export used the MIT renderer’s Release build. A local driver called `SceneFrames.image(at:)` once for each of 360 frames, advancing the scene clock by 1/30 second per frame. It used a 1280 × 720 preview surface with SceneScript and system audio disabled. We compared samples with the signed Release executable and kept the full output of each frame, including the bright highlights in Altitude and stretched edges in Sea. The video shows the rendered scenes at a fixed cadence. It does not measure real-time playback performance.
 
+### Reproducing the Mac frames
+
+Use a private copy of each packed project and the matching shared assets.
+The [sequence exporter](../script/export_scene_sequence.py) links a separate
+[fixed-step driver](../script/scene_sequence.swift) against the MIT Release
+build. The driver calls the same `SceneFrames` code as the app, with project
+defaults, SceneScript off, and no audio, pointer or desktop session. It advances
+by 1/30 second through every frame, including frames before the first requested
+sample. This keeps the history of stateful effects intact when comparing edits.
+
+On a Mac with Xcode, Metal, FFmpeg and ffprobe, set `copy` to a directory
+containing `assets/` and the numbered project copies. Rebuild after changing
+renderer sources. If using a custom `--build-root`, pass it to both commands.
+
+```sh
+KEIRA_RENDERER=mit ./script/build_scene_renderer.sh build --configuration Release
+review="$(mktemp -d)"
+./script/export_scene_sequence.py --project "$copy/1926677846" --assets "$copy/assets" \
+  --frames 102 177 251 --output "$review/fuji"
+python3 -m unittest script/Tests/test_export_scene_sequence.py
+```
+
+The sample command saves three 1280 × 720 PNGs named by the original Mac frame
+index. Omit `--frames` for the complete 360-frame lossless FFV1 movie
+`keira.mkv`. Each run requires a new output directory. Only successful runs
+produce `manifest.json`. Check its project and package hashes against the Windows
+recording before assessing a visual change. Review the frames before and after
+H.264 encoding. The tool leaves the website and current desktop untouched.
+
 ### Matching the recordings
 
 These are zero-based frame numbers. The Mac column starts from scene time zero. The Windows column starts from the first frame of the 240-frame review grid, which already includes a startup trim.
@@ -33,6 +62,35 @@ We estimated elapsed scene time at the start of each Windows clip using the arch
 Preserve both sources at their original speed. Trim by frame index and set both input time bases with `settb=1/30,setpts=N` before stacking the frames. Put Keira on the left and Windows on the right in a single 2560 × 720 video track. Encode the same Keira interval separately for the expanded viewer. Use silent H.264 with BT.709, 4:2:0, the slow preset and fast start. The five-second Mt. Fuji loop uses two passes at 1,323 kbps with eight B-frames and SSIM tuning to preserve subtle motion within the 1 MiB opening media budget. Its expanded version uses CRF 19. The other scenes use CRF 22. Generate the WebP posters and thumbnails from each side’s first selected frame.
 
 Check the frame count and presentation timestamps of both exports against the table. Decode the videos and compare each half with its source interval. The inline slider reveals the Windows half of the same track, so dragging, pausing and looping keep both halves on one clock. Change the media version in the URLs when replacing cached recordings or posters.
+
+### Measuring visual agreement
+
+The [frame scorer](../script/score_scene_frames.py) uses NumPy and Pillow
+in a separate analysis environment. Give it two directories of 1280 × 720
+RGB PNG files named `frame-NNNN.png`. The offset is the Mac index minus
+the Windows index. For example, a Fuji comparison with Mac frames 102,
+177 and 251 needs Windows frames 90, 165 and 239.
+
+```sh
+python3 script/score_scene_frames.py --reference "$review/windows-fuji" \
+  --candidate "$review/fuji" --offset 12
+```
+
+The command rejects missing or extra numbered frames. Add `--json` for
+per-frame measurements. The bar counts pixels where **all three** decoded
+channels differ by at most 10 out of 255. RGB mean absolute error measures
+the size of differences. Luma SSIM measures local structure in non-overlapping
+8 × 8 windows using Rec. 709 coefficients. Exact matches require equal decoded
+RGB values across the entire frame.
+
+For a five-scene review, take nine samples per interval including both
+endpoints. Add `round(i * (length - 1) / 8)` to each first frame for
+`i = 0…8`, rounding ties to even. Use the same Windows indices for the old
+Mac helper in the upper right of the original grid. Keep the full frame and
+the fixed offsets. Check package hashes before comparing. Video compression,
+cursor history, random particle placement and clock differences can all
+reduce agreement. Check movement, unsupported projects and live frame rates
+separately. Do not interpret the bar as a percentage of engine features.
 
 ### Mac feature screenshots
 

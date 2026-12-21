@@ -72,7 +72,10 @@ enum ScriptSoundAction: Sendable { case play, pause, stop }
 /// the provider, which remains responsible for mute and transport policy.
 final class ScriptLayerPlayback {
     var timelines = [ScriptTimelineKey: ScriptTimelineClock]()
+    var dynamicParticles = ScriptParticlePool()
     var imageAlignment = [Int: String]()
+    var solid = [Int: Bool]()
+    var pointSize = [Int: Double]()
     private var playing = [Int: Bool]()
     private(set) var commands = [Int: ScriptSoundAction]()
     private var particles = [Int: ParticleState]()
@@ -99,7 +102,10 @@ final class ScriptLayerPlayback {
 
     init(_ previous: ScriptLayerPlayback? = nil) {
         timelines = previous?.timelines ?? [:]
+        dynamicParticles = previous?.dynamicParticles ?? ScriptParticlePool()
         imageAlignment = previous?.imageAlignment ?? [:]
+        solid = previous?.solid ?? [:]
+        pointSize = previous?.pointSize ?? [:]
         playing = previous?.playing ?? [:]
         particles = previous?.particles ?? [:]
     }
@@ -196,6 +202,7 @@ struct ScriptLayer {
     var effects = [ScriptEffect]()
     var puppet: ScenePuppet?
     var imageAlignment: String?
+    var clickVisibility = false
 
     func effect(_ key: ScriptValue, layer: Int) throws -> ScriptValue {
         let index: Int?
@@ -265,6 +272,7 @@ struct ScriptLayers {
     private var names = [String: Int]()
     private var ids = [String: Int]()
     private var children = [Int: [ScriptValue]]()
+    var count: Int { layers.count }
     private let all: [ScriptValue]
 
     init(_ layers: [ScriptLayer] = []) {

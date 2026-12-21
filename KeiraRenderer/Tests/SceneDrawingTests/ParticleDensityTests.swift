@@ -208,6 +208,25 @@ final class ParticleDensityTests: XCTestCase {
         XCTAssertThrowsError(try system(["name": "boxrandom"], count: invalid))
     }
 
+    func testSlowContinuousEmitterCanStartPopulatedAndKeepItsPlaybackRate() throws {
+        func setup(speed: Double, warmup: Double = 10, delay: Double = 0) throws -> SpriteSystem {
+            try system(["name": "boxrandom", "rate": 0.2, "delay": delay],
+                       lifetime: ["name": "lifetimerandom", "min": 8],
+                       operators: [["name": "movement", "gravity": "2 0 0"]],
+                       layer: ["instanceoverride": ["rate": speed]], warmup: warmup)
+        }
+        let project = try setup(speed: 0.25)
+        // Two births at simulation seconds 5 and 10. One scene second
+        // later they should have advanced by a quarter second each.
+        let start = try samples(project, 0)
+        XCTAssertEqual(start.map(\.x), [89, 64])
+        XCTAssertEqual(try samples(project, 1).map(\.x), [91.5625, 64.0625])
+        XCTAssertEqual(try samples(project, 0), start)
+        XCTAssertTrue(try samples(setup(speed: 0), 0).isEmpty)
+        XCTAssertTrue(try samples(setup(speed: 0.25, warmup: 6), 0).isEmpty)
+        XCTAssertTrue(try samples(setup(speed: 0.25, delay: 1), 0).isEmpty)
+    }
+
     func testAudioRateIntegratesPlaybackAndPrerollOncePerFrame() throws {
         let source = """
             const bins = engine.registerAudioBuffers(16);

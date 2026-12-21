@@ -233,11 +233,31 @@ reconstruction. Standard bloom keeps a single separable blur. Disabling
 post-processing turns off scene bloom and HDR exposure. Authored layer
 effects still run as a complete chain, including the deferred final pass.
 
+Layer bloom screens the blurred highlights over the artwork and retains its
+original coverage. The pyramid variant adds four levels with approximate
+attenuation. The Clouds effect uses two pairs of repeat scales and two
+speeds in layer heights per second. Smoothness selects a fractional mip
+level on the cloud texture. A procedural fallback handles missing stock
+noise. Film Grain treats the alpha of its noise map as a data channel.
+An opacity mask still limits the effect independently.
+
+Direct corner shafts use a centered square in layer-height units. An
+emitter outside the image can still shine into it. The default linear
+shaft weights its emitted light by its coverage. The separate gradient
+mode retains its attenuation. The beam noise and falloff are approximate.
+
+Simple Audio Bars places low frequencies at the top of a stack of
+horizontal bars and at the left of a row of vertical bars. Stereo
+expansion is independent of frequency order. Above-unity peaks survive
+band interpolation and gain. The final bar length is clipped to the layer.
+
 Image alignment uses the layer bounds before effect padding, puppet
 deformation or reconstruction of an autosize canvas. In screen coordinates
 a top anchor places the center half a height below the origin. Flat images,
 skinned meshes and attachment mapping use the same local displacement.
 Text retains its own layout rules.
+One terminal line break ends the final text row. Additional breaks still
+produce blank rows. This affects bottom alignment and row limits on logs.
 
 Linked background, parallax, layer depth and bloom settings resolve before
 frame evaluation, including after live property edits. Image RGB tracks
@@ -346,8 +366,13 @@ unkeyed axes. An explicit `relative` flag enables offsets. Particles and
 lights attached to a puppet inherit the evaluated bone transform.
 
 The instance playback rate advances both particle pre-roll and elapsed scene
-time. Zero stops the clock before any initial burst. Small positive rates
-retain their authored scale. A direct instance rate link to the reserved
+time. Zero stops the clock before any initial burst. For a slow continuous
+emitter with a fixed clock and no burst, delay or duration, Keira estimates
+initial population using the full authored pre-roll when it covers the
+shortest particle lifetime and scaling it would eliminate all initial
+births. Playback after startup keeps the authored rate. An alpha oscillator
+with an omitted maximum rises to full opacity, even with a custom minimum.
+A direct instance rate link to the reserved
 property `rate` reads the desktop playback percentage (100 at normal speed).
 Keira applies its own playback speed to scene time. The emitter's separate
 rate defaults to 10 births per second. The first continuous birth occurs

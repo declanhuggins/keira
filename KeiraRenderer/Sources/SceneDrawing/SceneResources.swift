@@ -9,6 +9,7 @@ import SceneInput
 final class SceneResources {
     private static let textureBudget = 384 * 1024 * 1024
     private let textureDivisor: Int
+    private let maximumDimension: Int
     let archive: SceneArchive
     private var documents: [String: Object] = [:]
     private var textures: [String: Texture] = [:]
@@ -78,7 +79,8 @@ final class SceneResources {
     }
 
     init(_ archive: SceneArchive, useSavedMaterials: Bool = false, commandQueue: MTLCommandQueue? = nil,
-         sceneScriptEnabled: Bool = false) {
+         maximumDimension: Int = 16_384, sceneScriptEnabled: Bool = false) {
+        self.maximumDimension = maximumDimension
         self.commandQueue = commandQueue
         self.archive = archive
         self.useSavedMaterials = useSavedMaterials
@@ -220,7 +222,8 @@ final class SceneResources {
                 throw SceneDrawingError.budget("active movie decoders")
             }
         }
-        switch try archive.visual(at: path, decodedByteLimit: remaining, preferredDivisor: textureDivisor) {
+        switch try archive.visual(at: path, decodedByteLimit: remaining, preferredDivisor: textureDivisor,
+                                  maximumDimension: maximumDimension) {
         case let .texture(frames):
             texture = try Texture(decoded: frames, remaining: &remaining)
         case let .video(bytes):
@@ -458,11 +461,14 @@ final class SceneResources {
             result.usesLayerColor = false
         }
         result.lighting = lit
-        result.imageLighting = genericImage && lit
         // The original genericimage2 material has four light inputs and
         // different defaults. An omitted shader is also used by plain images.
         let fourLights = lit && shader == "genericimage2" && pass["shader"] != nil
-        result.fourLightImage = fourLights
+        if genericImage && lit {
+            if fourLights { result.imageLightModel = .fourLights }
+            else if shader == "genericimage3" { result.imageLightModel = .inverseSquare }
+            else { result.imageLightModel = .finite }
+        }
         if genericImage { result.imageState = ImageMeshState(pass) }
         result.unlit = shader == "unlit"
         result.roughness = try bindings.scalar(parameters, "roughness", fourLights ? 0.5 : 0.7).clamped(to: 0.04...1)
@@ -511,6 +517,9 @@ struct Texture {
     private(set) var wrapped: CIImage?
     private(set) var texFormat: Int?
     private(set) var normalizedArtwork = false
+    // Keep the same pixels available before stretching a smaller mip to
+    // authored coordinates. A lit plane samples them by normalized UV.
+    private(set) var decodedStill: CIImage?
     private(set) var repeatsAtEdges = false
     private(set) var nearestSampling = false
     private(set) var pageSize: CGSize?
@@ -588,7 +597,11 @@ struct Texture {
                 wrapped = full
                 first = full.cropped(to: CGRect(origin: .zero, size: size))
             } else {
-                first = Self.atLogicalSize(CIImage(cgImage: base), size)
+                let pixels = CIImage(cgImage: base)
+                if !nearestSampling, !repeatsAtEdges, pixels.extent.width < size.width, pixels.extent.height < size.height {
+                    decodedStill = pixels
+                }
+                first = Self.atLogicalSize(pixels, size)
             }
             return
         }
@@ -686,8 +699,8 @@ struct Material {
     func alpha(at time: Double) -> Double { alphaTrack?.at(time).x ?? alpha }
     var brightness = 1.0
     var lighting = false
-    var imageLighting = false
-    var fourLightImage = false
+    var imageLightModel = MeshDraw.ImageLighting.off
+    var imageLighting: Bool { imageLightModel != .off }
     var imageState: ImageMeshState?
     var unlit = false
     var roughness = 0.7
@@ -747,7 +760,7 @@ struct Material {
         let hasFilters = try !object.objects("effects", limit: 64).isEmpty
         let padding = hasFilters ? CGSize(width: ceil(border.x), height: ceil(border.y)) : .zero
         let caption = try SceneCaption(content, font: font.face, labelAlignment: freeLabel ? horizontal : nil,
-                                       fontData: font.data, deferred: hidden,
+                                       fontData: font.data, pointSize: pointSize, deferred: hidden,
                                        maxWidth: limited ? width : nil, maxRows: rows,
                                        ellipsis: ellipsis, alignment: horizontal, padding: padding, expandFont: expand)
         if hidden {
@@ -775,6 +788,8 @@ final class SceneCaption {
     typealias ExpandFont = (String) throws -> (face: CTFont, data: Data?)?
     private let content: SceneTextTrack
     private var font: CTFont
+    private let baseSize: Double
+    private var currentSize: Double
     private let expandFont: ExpandFont?
     private var last: (text: String, width: CGFloat?, rows: Int?, alignment: String, image: CIImage)?
     var currentImage: CIImage? { last?.image }
@@ -789,7 +804,7 @@ final class SceneCaption {
     private var fontData: Data?
     private let cellSpacing: CGFloat?
 
-    init(_ content: SceneTextTrack, font: CTFont, labelAlignment: String? = nil, fontData: Data? = nil,
+    init(_ content: SceneTextTrack, font: CTFont, labelAlignment: String? = nil, fontData: Data? = nil, pointSize: Double? = nil,
          deferred: Bool = false, maxWidth: Track? = nil, maxRows: Track? = nil,
          ellipsis: Bool = false, alignment: String = "center", padding: CGSize = .zero,
          expandFont: ExpandFont? = nil) throws {
@@ -803,6 +818,8 @@ final class SceneCaption {
         self.labelAlignment = labelAlignment
         self.content = content
         self.font = font
+        baseSize = pointSize ?? CTFontGetSize(font)
+        currentSize = baseSize
         cellSpacing = fontData != nil && labelAlignment == nil ? Self.monospaceCorrection(font) : nil
         if deferred {
             _ = try Self.lines(content.initial)
@@ -811,16 +828,24 @@ final class SceneCaption {
         }
     }
 
-    func image(at time: Double = 0, horizontal: String? = nil) throws -> CIImage {
+    func image(at time: Double = 0, horizontal: String? = nil, pointSize: Double? = nil) throws -> CIImage {
+        let size = pointSize ?? baseSize
         let value = content.value
         let width = maxWidth.map { CGFloat($0.at(time).x.clamped(to: 1...8192)) }
         let rows = maxRows.map { Int($0.at(time).x.clamped(to: 1...64)) }
         let alignment = horizontal ?? self.alignment
-        if let last, last.text == value, last.width == width, last.rows == rows,
+        if let last, currentSize == size, last.text == value, last.width == width, last.rows == rows,
            last.alignment == alignment { return last.image }
         if let next = try expandFont?(value) {
             font = next.face
             fontData = next.data
+            currentSize = baseSize
+        }
+        if currentSize != size {
+            guard (1...512).contains(size), currentSize > 0 else { throw SceneDrawingError.invalid("point size") }
+            font = CTFontCreateCopyWithAttributes(font, CTFontGetSize(font) * size / currentSize, nil, nil)
+            currentSize = size
+            last = nil
         }
         let image = try render(value, widthLimit: width, rowLimit: rows, alignment: alignment)
         last = (value, width, rows, alignment, image)
@@ -829,8 +854,12 @@ final class SceneCaption {
 
     private static func lines(_ value: String) throws -> [String] {
         guard value.utf8.count <= 4096 else { throw SceneDrawingError.budget("text length") }
-        let lines = (value.isEmpty ? " " : value.replacingOccurrences(of: "\r\n", with: "\n"))
+        var lines = (value.isEmpty ? " " : value.replacingOccurrences(of: "\r\n", with: "\n"))
             .components(separatedBy: .newlines)
+        // A terminal break ends the last row. Counting an extra, empty row
+        // moves bottom-anchored logs up one line and can trigger an ellipsis.
+        // Keep interior blank rows, including any additional final breaks.
+        if lines.count > 1, lines.last == "" { lines.removeLast() }
         guard lines.count <= 64 else { throw SceneDrawingError.budget("text line count") }
         return lines
     }
@@ -896,7 +925,7 @@ final class SceneCaption {
         }
         let advance = ceil(CTFontGetAscent(font) + CTFontGetDescent(font) + CTFontGetLeading(font))
         let label = runs.count == 1 && !truncated ? labelAlignment.flatMap {
-            SceneGlyphLine(runs[0], text: value, font: font, alignment: $0)
+            SceneGlyphLine(runs[0], text: lines[0], font: font, alignment: $0)
         } : nil
         let measured = label?.size.width ?? ceil(runs.map { CTLineGetTypographicBounds($0, nil, nil, nil) }.max() ?? 0)
         let width = min(measured, ceil(widthLimit ?? measured))

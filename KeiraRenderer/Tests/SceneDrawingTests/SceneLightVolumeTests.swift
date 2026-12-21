@@ -209,7 +209,7 @@ final class SceneLightVolumeTests: XCTestCase {
         let dim: Object = ["light": "point", "origin": "40.5 30.5 10", "radius": 20, "intensity": 0.1]
         let fifth: Object = ["light": "point", "origin": "40.5 30.5 10", "radius": 20, "intensity": 32]
         let four = Array(repeating: dim, count: 4)
-        for shader in ["genericimage2", "genericimage4"] {
+        for shader in ["genericimage2", "genericimage3", "genericimage4"] {
             let layer = try blackMaterial(shader)
             let first = try pixel(scene([layer] + four), 40, 30)
             let more = try pixel(scene([layer] + four + [fifth]), 40, 30)
@@ -219,6 +219,30 @@ final class SceneLightVolumeTests: XCTestCase {
             } else {
                 XCTAssertGreaterThan(more[0], first[0])
             }
+        }
+    }
+
+    func testGenericImage3LocalLightsReachBeyondTheirReferenceRadius() throws {
+        try requireMeshOutput()
+        func sample(_ kind: String, height: Int, intensity: Double, shader: String = "genericimage3") throws -> Int {
+            let layer = try blackMaterial(shader)
+            var lamp: Object = ["light": kind, "origin": "20.5 30.5 \(height)",
+                                "intensity": intensity, "radius": 15, "exponent": 2]
+            if kind == "ltube" {
+                lamp["origin"] = "10.5 30.5 \(height)"
+                lamp["controlpoint"] = "20 0 0"
+            }
+            return Int(try pixel(scene([layer, lamp]), 20, 30)[0])
+        }
+        // On the orthographic viewing axis, a black dielectric isolates
+        // the specular lobe. Doubling distance needs four times the light.
+        let reference = try sample("lpoint", height: 15, intensity: 32)
+        XCTAssertEqual(reference, 38, accuracy: 2)
+        for kind in ["lpoint", "spot", "ltube"] {
+            XCTAssertEqual(try sample(kind, height: 30, intensity: 128), reference, accuracy: 1, kind)
+        }
+        for shader in ["genericimage2", "genericimage4"] {
+            XCTAssertEqual(try sample("lpoint", height: 30, intensity: 128, shader: shader), 0, shader)
         }
     }
 

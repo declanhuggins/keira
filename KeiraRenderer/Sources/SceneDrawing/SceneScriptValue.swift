@@ -21,6 +21,9 @@ enum ScriptValue: Equatable {
     case vector(Vector, Int)
     case cursor(ScriptCursor)
     case layer(Int)
+    case particleAsset(String)
+    case spawnedParticle(UInt64)
+    case trackDetails(String, String)
     case effect(layer: Int, index: Int)
     case textureAnimation(Int)
     case layerTimeline(ScriptTimelineKey)
@@ -32,6 +35,9 @@ enum ScriptValue: Equatable {
     case timestamp(epochMilliseconds: Double, localMilliseconds: Int, calendar: DateComponents)
     case labels([String])
     case samples([Double])
+    case history([ScriptValue])
+    case window(Int)
+    case infinity(negative: Bool)
     case transform([Double])
     case arguments([ScriptValue])
 
@@ -145,6 +151,10 @@ enum ScriptValue: Equatable {
             default: throw Self.invalid
             }
         }
+        if ["-", "*", "/", "%"].contains(op), isText || rhs.isText,
+           let a = numericComparison, let b = rhs.numericComparison {
+            return try Self.number(a).operation(op, .number(b))
+        }
         let a = try scalar(), b = try rhs.scalar()
         switch op {
         case "+": return .number(a + b)
@@ -170,6 +180,9 @@ enum ScriptValue: Equatable {
         }
         guard args.count <= width else { throw Self.invalid }
         var result = Vector.zero
+        if width == 3, args.count == 2, case .vector(let xy, 2) = args[0] {
+            return try .vector(Vector(xy.x, xy.y, args[1].scalar(), 0), 3)
+        }
         if args.count == 1 {
             switch args[0] {
             case .vector(let value, let count):
@@ -192,6 +205,7 @@ enum ScriptValue: Equatable {
     }
 
     static func math(_ method: SceneScriptProgram.Method, _ args: [Self]) throws -> Self {
+        if (method == .min || method == .max) && args.contains(.missingNumber) { return .missingNumber }
         let values = try args.map { try $0.scalar() }
         guard let x = values.first else { throw Self.invalid }
         switch (method, values.count) {
@@ -396,5 +410,19 @@ extension ScriptValue {
         let result = String(decoding: text[lower..<upper], as: UTF16.self)
         guard result.utf8.count <= 4096 else { throw SceneDrawingError.budget("SceneScript text") }
         return .text(result)
+    }
+}
+
+extension ScriptValue {
+    func asNumber() throws -> Self {
+        switch self {
+        case .undefined, .missingNumber: return .missingNumber
+        case .text(let value):
+            let input = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if input.isEmpty { return .number(0) }
+            guard let n = Double(input), n.isFinite else { return .missingNumber }
+            return .number(n)
+        default: return .number(try scalar())
+        }
     }
 }

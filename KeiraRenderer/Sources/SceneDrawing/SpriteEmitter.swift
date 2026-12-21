@@ -482,7 +482,7 @@ private struct SpriteEmitter {
         // Only a fixed playback rate has an invertible particle clock.
         birthOpacity = rate > 0 && playback == nil ? opacityTimeline : nil
         warmup = try max(0, bindings.scalar(spec, "starttime"))
-        delay = try bindings.scalar(emission, "delay") - (controls.playback == nil ? warmup * clockScale : 0)
+        let emissionDelay = try bindings.scalar(emission, "delay")
         duration = try bindings.scalar(emission, "duration")
         // Count scales continuous births only. An explicit burst is independent.
         let requestedBurst = try bindings.scalar(emission, "instantaneous")
@@ -584,6 +584,16 @@ private struct SpriteEmitter {
         }
         let maxAge = max(lifetime.low.x, lifetime.high.x) * lifetimeMultiplier
         maximumLifetime = maxAge
+        // Slow continuous effects can be pre-populated for an entire
+        // lifetime. If scaling that pre-roll would suppress even the first
+        // birth, simulate the authored start time before starting playback.
+        // Short fades, timed bursts and animated clocks retain their phase.
+        let scaledWarmup = playback == nil ? warmup * clockScale : 0
+        let prepopulate = playback == nil && schedule == nil && liveCount == nil && birthOpacity == nil
+            && burst == 0 && duration == 0 && emissionDelay == 0 && clockScale > 0
+            && warmup >= min(lifetime.low.x, lifetime.high.x) * lifetimeMultiplier
+            && scaledWarmup * rate < 1 && warmup * rate >= 1
+        delay = emissionDelay - (prepopulate ? warmup : scaledWarmup)
         if !remaps.isEmpty && gravity == nil { throw SceneDrawingError.unsupported("remap without movement") }
         let maxCount = try bindings.scalar(spec, "maxcount", 1000)
         guard maxAge > 0, maxAge <= 600, let limit = Int(exactly: maxCount), limit > 0 else {

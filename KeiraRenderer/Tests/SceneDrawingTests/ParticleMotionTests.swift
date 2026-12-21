@@ -130,6 +130,18 @@ final class ParticleMotionTests: XCTestCase {
         XCTAssertEqual(try render(project, at: 0.75), crest)
     }
 
+    func testAlphaOscillationKeepsFullCrestWhenOnlyTroughIsAuthored() throws {
+        var wave: Object = ["name": "oscillatealpha", "scalemin": 0.2, "frequencymin": 2 * Double.pi,
+                            "phasemin": 0, "phasemax": 0]
+        let implicit = try scene(operators: [wave])
+        for (time, level) in [(0.0, 153), (0.25, 255), (0.75, 51)] {
+            XCTAssertEqual(red(try render(implicit, at: time), 50, 40), level, accuracy: 1)
+        }
+        wave["scalemax"] = 0.2
+        let constant = try scene(operators: [wave])
+        XCTAssertEqual(red(try render(constant, at: 0.25), 50, 40), 51, accuracy: 1)
+    }
+
     func testPositionOscillationTravelsAnEllipseAndPreservesDepthPhase() throws {
         func sample(_ item: Object, _ age: Double) throws -> Vector {
             let oscillator = try ParticleOscillator(.position, item: item, bindings: Bindings([:]))

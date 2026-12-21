@@ -205,8 +205,35 @@ final class SceneMediaPropertiesTests: XCTestCase {
         }
     }
 
-    func testDisabledPassStillValidatesAndCountsDormantMediaBinding() throws {
-        let source = "export function mediaThumbnailChanged(e) { tint = e.primaryColor; }"
+    func testHiddenEffectReceivesMediaPaletteWithSavedValuesEnabled() throws {
+        let source = """
+        let tint;
+        export function mediaThumbnailChanged(e) { tint = e.primaryColor; }
+        export function update(value) { return tint; }
+        """
+        let pass: Object = ["constantshadervalues": ["color": ["value": "0 1 0", "script": source]]]
+        let effect: Object = ["visible": false, "passes": [pass]]
+        let bytes = try JSONSerialization.data(withJSONObject: ["objects": [["effects": [effect]]]])
+        let bindings = try Bindings([:], sceneScriptEnabled: true)
+        let scene = try document(bytes, limit: 4096, sceneScriptEnabled: true, selecting: bindings,
+                                 onDisabledScript: { XCTFail("A hidden effect can still receive media events") })
+        let layer = try XCTUnwrap((scene["objects"] as? [Object])?.first)
+        let hidden = try XCTUnwrap((layer["effects"] as? [Object])?.first)
+        let input = try XCTUnwrap((hidden["passes"] as? [Object])?.first)
+        let values = try XCTUnwrap(input["constantshadervalues"] as? Object)
+        let track = try bindings.track(values, "color", .zero, count: 3)
+        try bindings.validateScripts(in: scene)
+        XCTAssertTrue(bindings.usesMedia)
+        for primary: UInt32 in [0xff0000, 0x0000ff] {
+            bindings.overlay?.media = try SceneMediaState(playback: .playing, title: "A", artist: "",
+                                                         duration: 10, position: 0, colors: [primary, 0, 0, 0, 0])
+            try bindings.beginFrame(time: 0, canvas: size, size: size, pointer: nil)
+            XCTAssertEqual(track.at(0), primary == 0xff0000 ? Vector(1, 0, 0, 0) : Vector(0, 0, 1, 0))
+        }
+    }
+
+    func testDisabledPassStillValidatesAndCountsUnsupportedMediaBinding() throws {
+        let source = "export function mediaThumbnailChanged(e) { tint = e.url; }"
         let pass: Object = ["constantshadervalues": ["color": ["value": "0 1 0", "script": source]]]
         let effect: Object = ["visible": false, "passes": [pass]]
         let bytes = try JSONSerialization.data(withJSONObject: ["objects": [["effects": [effect]]]])

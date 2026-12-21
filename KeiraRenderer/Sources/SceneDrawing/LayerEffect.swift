@@ -56,6 +56,7 @@ struct LayerEffect {
               x.isConstant, y.isConstant else { return false }
         return abs(x.at(time).x) >= 1 && abs(y.at(time).y) >= 1
     }
+    var isSinglePaintedWave: Bool { following.isEmpty && surface?.isPaintedWave == true }
     var usesCursorRipple: Bool { filter?.ripple != nil }
     func clearsSilentBars(at time: Double) -> Bool {
         audioBars?.hasBaseline(at: time) == false && visible.at(time).x != 0
@@ -78,6 +79,11 @@ struct LayerEffect {
     var referenceID: Int? { surface?.referenceID ?? filter?.referenceID }
     var usesSpectrum: Bool { audioBars != nil || surface?.usesSpectrum == true || filter?.usesSpectrum == true || following.contains(where: \.usesSpectrum) }
     var passCount: Int { fluid == nil ? max(1, programs.count) : FluidEffect.passCount }
+    var canAlignWarp: Bool {
+        guard let surface, surface.canAlignWarp, referenceID == nil else { return false }
+        return following.allSatisfy(\.canAlignWarp)
+    }
+
     func samplesSource(at scale: CGFloat) -> Bool {
         visible.isConstant && visible.at(0).x != 0 && surface?.samplesSource(at: scale) == true && referenceID == nil
     }
@@ -390,7 +396,7 @@ struct LayerEffect {
                implicitBarBackdrop: Bool = false,
                pointer: CGPoint = CGPoint(x: 0.5, y: 0.5), pointerActive: Bool = true, pointerDown: Bool = false,
                parallaxPointer: CGPoint? = nil, waterProjection: CGSize? = nil,
-               previousLayers: [Int: CIImage] = [:], target: CGRect? = nil, pointScroll: Bool = false,
+               previousLayers: [Int: CIImage] = [:], grid: WarpGrid? = nil, target: CGRect? = nil, pointScroll: Bool = false,
                artwork: CIImage? = nil, filtered: Bool = false, sourceTint: Vector = .white,
                normalized: Bool = false, canvasScale: Double = 1, magnification: CGSize = CGSize(width: 1, height: 1),
                artworkSize: CGSize? = nil, renderer: SurfaceRenderer? = nil) throws -> CIImage {
@@ -413,7 +419,7 @@ struct LayerEffect {
             return try surface.apply(to: input, time: time, spectrum: spectrum, pointer: pointer,
                                      parallaxPointer: parallaxPointer, waterProjection: waterProjection,
                                      previousLayers: previousLayers, following: following,
-                                     target: target, pointScroll: pointScroll, artwork: artwork, filtered: filtered,
+                                     grid: grid, target: target, pointScroll: pointScroll, artwork: artwork, filtered: filtered,
                                      sourceTint: sourceTint, normalized: normalized, artworkSize: artworkSize)
         }
         let bounds = input.extent

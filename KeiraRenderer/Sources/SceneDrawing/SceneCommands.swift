@@ -129,6 +129,13 @@ final class SceneCommands {
         }
     }
 
+    // After a failed frame has synchronized, leave room in the pool for
+    // attachments at the smaller resolution chosen for the retry.
+    func discardOversizedScratch() {
+        scratch.removeAll()
+        scratchBytes = 0
+    }
+
     func commandBuffer() -> MTLCommandBuffer? {
         recording ?? queue.makeCommandBuffer()
     }

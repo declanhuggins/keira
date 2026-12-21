@@ -244,9 +244,40 @@ from the user's shared assets. Six channels pack into two textures.
 Projection, color variation, blur, glow, dispersion and blend modes use
 a fixed Metal pass. A local cellular approximation covers missing defaults.
 No Wallpaper Engine maps or shader programs ship with the renderer.
-For some reduced images with multiple distortion passes, Keira spends
-up to four million additional samples from the optional sampling budget
-to limit repeated interpolation.
+
+### Scene quality and texture sampling
+
+Render resolution sets the output grid independently of the following controls.
+The host sends these settings when it starts the MIT provider.
+
+- **Scene quality** (`KEIRA_SCENE_QUALITY`) sets an upper bound on the source
+  detail retained for a displaced lookup. Low, Medium, High and Ultra retain
+  up to 1.25, 2, 4.5 and 8 source texels per output pixel on each axis.
+  High is the default. Small assets and layers without these effects can look
+  identical across presets. Eligible axis-aligned motion layers sample the
+  source at the final pixel centers, including the fractional camera offset.
+  This avoids interpolating the warped layer a second time. Rotations, shared
+  images and compound filters keep their existing placement paths.
+- **Texture resolution** (`KEIRA_SCENE_TEXTURE_MAX_DIMENSION`) requests a
+  longest side of 2,048, 4,096, 8,192 or 16,384 pixels. Static textures use
+  suitable authored mip levels when available. Single-level artwork can be
+  reduced at load time with its logical size preserved. Volume lookup tables
+  and atlases whose smallest frame would disappear retain their grid.
+  Memory and package limits still apply.
+- **Anti-aliasing** (`KEIRA_SCENE_MSAA`) requests 1, 2, 4 or 8 samples for
+  mesh edges. The main mesh pass resolves to one texture before compositing.
+  Flat 2D artwork and reflection targets stay single-sampled. Unsupported
+  counts fall back to a lower count. Oversized attachments or allocation
+  failures use the ordinary single-sample pass.
+
+All source uploads and mip reductions share the per-frame sampling allowance.
+A displaced layer can use up to half of the allowance or a twofold input
+grid on each axis, whichever is larger. The shared budget still limits this
+allocation and reserves capacity for later mip reductions. Some multi-pass
+distortions can spend up to four million additional samples from the same
+allowance to reduce repeated interpolation.
+
+### Water effects
 
 Water ripples accept either sampler order when the built-in normal map is
 identified. Two normal samples move in opposite directions over a common

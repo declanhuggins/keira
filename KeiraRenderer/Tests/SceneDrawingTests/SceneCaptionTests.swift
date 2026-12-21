@@ -82,6 +82,23 @@ final class SceneCaptionTests: XCTestCase {
         XCTAssertThrowsError(try caption(String(repeating: "x\n", count: 65), rows: 1))
     }
 
+    func testConsoleTerminalBreakEndsTheLastRowWithoutMovingTheBaseline() throws {
+        let font = CTFontCreateWithName("Helvetica" as CFString, 18, nil)
+        func size(_ text: String, rows: Int? = nil) throws -> CGSize {
+            let track = SceneTextTrack(initial: text, script: nil)
+            let limit = rows.map { Track(Vector(repeating: Double($0))) }
+            return try SceneCaption(track, font: font, maxRows: limit, ellipsis: true).image().extent.size
+        }
+        let single = try size("ready")
+        XCTAssertEqual(try size("ready\n"), single)
+        XCTAssertEqual(try size("ready\r\n", rows: 1), single)
+        XCTAssertEqual(try size("ready\n\n"), try size("ready\nready"))
+        XCTAssertEqual(try size("ready\n\nready\n").height, single.height * 3)
+        XCTAssertEqual(try size("\n").height, single.height)
+        XCTAssertEqual(try size(String(repeating: "ready\n", count: 64)).height, single.height * 64)
+        XCTAssertThrowsError(try size(String(repeating: "ready\n", count: 65)))
+    }
+
     func testScriptedRowCountRefreshesCachedCaption() throws {
         let bindings = try Bindings([:], sceneScriptEnabled: true)
         let property: Object = ["value": 1, "script": "export function update() { return 2; }"]

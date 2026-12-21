@@ -58,8 +58,10 @@ struct WorkshopAudioBars {
         var bands = [SIMD2<Double>](repeating: .zero, count: resolution)
         for index in 0..<64 {
             let band = index / group
-            bands[band].x = max(bands[band].x, min(1, Double(spectrum[index])))
-            bands[band].y = max(bands[band].y, min(1, Double(spectrum[64 + index])))
+            // The host sends transient peaks up to six. Keep that headroom
+            // through band grouping, interpolation and the authored gain.
+            bands[band].x = max(bands[band].x, min(6, Double(spectrum[index])))
+            bands[band].y = max(bands[band].y, min(6, Double(spectrum[64 + index])))
         }
         return (0..<samples).map { i in
             let position = (Double(i) + (smoothCurve ? 0.5 : 0)) * Double(resolution) / divisions
@@ -119,7 +121,7 @@ struct WorkshopAudioBars {
         let tipBlur = (softness?.y ?? 0).clamped(to: 0...0.1) * 0.05
         let floorLevel = clipLow ? low : 0
         func amplitude(_ input: Double) -> Double {
-            low + (high - low) * (input * volume).clamped(to: 0...1)
+            (low + (high - low) * input * volume).clamped(to: 0...1)
         }
         for (i, pair) in levels(spectrum, samples: samples, divisions: divisions).enumerated() {
             let value = amplitude((pair.x + pair.y) * 0.5)
@@ -135,7 +137,12 @@ struct WorkshopAudioBars {
                                     width: length, height: thickness))
                 context.restoreGState()
             } else {
-                let side = (Double(i) + spacing * 0.5) * pitch, thickness = pitch * (1 - spacing)
+                let offset = (Double(i) + spacing * 0.5) * pitch
+                let thickness = pitch * (1 - spacing)
+                // The first frequency band starts at the top of a stack of
+                // horizontal bars. Convert its footprint to Core Graphics'
+                // bottom origin, retaining a clipped final fractional bar.
+                let side = horizontal ? h - offset - thickness : offset
                 func draw(_ start: Double, _ end: Double, tip: Double) {
                     guard end > start, thickness > 0 else { return }
                     let edges = horizontal

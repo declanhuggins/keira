@@ -1127,6 +1127,65 @@ extension SceneDrawingTests {
         XCTAssertEqual(try sample(0.5, mask: "white.png"), 120, accuracy: 2)
     }
 
+    func testPackedFilmGrainUsesRGBIndependentlyOfAlpha() throws {
+        try requireMetal()
+        let resources = SceneResources(try SceneArchive(manifestURL: write("scene.json", [:])))
+        let backdrop = CIImage(color: CIColor(red: 0.5, green: 0.5, blue: 0.5))
+            .cropped(to: CGRect(origin: .zero, size: size))
+        func render(_ alpha: CGFloat, name: String) throws -> Int {
+            let noise = CIImage(color: CIColor(red: 0.75, green: 0.75, blue: 0.75, alpha: alpha))
+                .cropped(to: CGRect(x: 0, y: 0, width: 8, height: 8))
+            try context.writePNGRepresentation(of: noise, to: directory.appendingPathComponent(name),
+                                               format: .RGBA8, colorSpace: XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)))
+            let pass: Object = ["textures": [NSNull(), name], "constantshadervalues": ["strength": 1]]
+            let grain = try SurfaceEffect(kind: .filmgrain, passes: [pass], bindings: Bindings([:]), resources: resources)
+            let image = try grain.apply(to: backdrop, time: 0, spectrum: [], pointer: .zero, previousLayers: [:])
+            return Int(pixel(image, 10, 20)[0])
+        }
+        let opaque = try render(1, name: "opaque.png")
+        XCTAssertGreaterThan(opaque, 140)
+        XCTAssertEqual(try render(0.25, name: "packed.png"), opaque, accuracy: 3)
+    }
+
+    func testCloudSecondFieldScrollsAtItsOwnSpeedAndUsesSmoothness() throws {
+        try requireMetal()
+        let folder = directory.appendingPathComponent("materials/util")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let strip = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 8, height: 16))
+        let field = strip.composited(over: CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: 16, height: 16)))
+        try context.writePNGRepresentation(of: field, to: folder.appendingPathComponent("clouds_256.png"),
+                                           format: .RGBA8, colorSpace: XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)))
+        let resources = SceneResources(try SceneArchive(manifestURL: write("scene.json", [:])))
+        let backdrop = CIImage(color: .black).cropped(to: CGRect(origin: .zero, size: size))
+        func effect(_ smoothness: Double, scale: String = "1 1 1 1") throws -> SurfaceEffect {
+            let pass: Object = ["constantshadervalues": ["scale": scale, "speed": "0 0.4", "smoothness": smoothness]]
+            return try SurfaceEffect(kind: .clouds, passes: [pass], bindings: Bindings([:]), resources: resources)
+        }
+        func red(_ clouds: SurfaceEffect, _ t: Double) throws -> Int {
+            let image = try clouds.apply(to: backdrop, time: t, spectrum: [], pointer: .zero, previousLayers: [:])
+            return Int(pixel(image, 16, 30)[0])
+        }
+        let clouds = try effect(0)
+        XCTAssertFalse(clouds.isStatic)
+        XCTAssertEqual(try red(clouds, 0), 255, accuracy: 1)
+        XCTAssertEqual(try red(clouds, 1), 0, accuracy: 1)
+        XCTAssertEqual(try red(effect(0, scale: "1 1 0.5 1"), 1), 255, accuracy: 1)
+        XCTAssertEqual(try red(effect(4), 0), 32, accuracy: 3)
+        XCTAssertEqual(try red(clouds, 2), 255, accuracy: 1)
+
+        // Half a vertical repeat must show the top of the field. Reflecting
+        // just the velocity selects the opposite half even at time zero.
+        let half = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 16, height: 8))
+            .composited(over: CIImage(color: .black).cropped(to: field.extent))
+        try context.writePNGRepresentation(of: half, to: directory.appendingPathComponent("half.png"),
+                                           format: .RGBA8, colorSpace: XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)))
+        let vertical: Object = ["textures": [NSNull(), "half.png"],
+                                "constantshadervalues": ["scale": "1 0.5 1 0.5", "speed": "-1 -1"]]
+        let scroll = try SurfaceEffect(kind: .clouds, passes: [vertical], bindings: Bindings([:]), resources: resources)
+        XCTAssertEqual(try red(scroll, 0), 0, accuracy: 1)
+        XCTAssertEqual(try red(scroll, 1), 255, accuracy: 1)
+    }
+
     func testCloudThresholdFeatherAndShadingAreIndependent() throws {
         try requireMetal()
         let noise = CIImage(color: CIColor(red: 0.5, green: 0.5, blue: 0.5))

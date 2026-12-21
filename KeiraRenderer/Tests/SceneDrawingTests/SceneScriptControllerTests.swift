@@ -161,6 +161,210 @@ final class SceneScriptControllerTests: XCTestCase {
         XCTAssertThrowsError(try pixel(active, 0))
     }
 
+    func testCopiedImagesKeepIndependentScaleAndAudioChannels() throws {
+        let visualizer = """
+            const items = [];
+            const spectrum = engine.registerAudioBuffers(16);
+            export function init() {
+                for (let i = 0; i < 3; i++) {
+                    let copy = thisScene.createLayer(thisLayer);
+                    copy.origin = new Vec3(24 + 16*i, 16, 0);
+                    copy.scale = thisLayer.scale.add(1,1,1);
+                    items.push(copy);
+                }
+            }
+            export function update() {
+                items.forEach(item => (item.alpha = 1));
+                items.forEach((item, i) => {
+                    item.scale = new Vec3(1, spectrum.average[i], 1);
+                });
+                return false;
+            }
+            """
+        let drawing = try fixture([["image": "tile.png", "scale": "0 0 0",
+                                    "visible": ["value": true, "script": visualizer]]])
+        XCTAssertEqual(drawing.disabledScriptCount, 0)
+        var signal = [Float](repeating: 0, count: 128)
+        signal[4] = 1
+        signal[68] = 1
+        let frame = try drawing.frame(at: 0, size: size, pointer: nil, spectrum: signal)
+        for x in [24, 40, 56] {
+            var bytes = [UInt8](repeating: 0, count: 4)
+            context.render(frame, toBitmap: &bytes, rowBytes: 4, bounds: CGRect(x: x, y: 16, width: 1, height: 1),
+                           format: .RGBA8, colorSpace: nil)
+            XCTAssertEqual(bytes[0], x == 40 ? 255 : 0)
+        }
+        for to in ["i < 65", "i < engine.runtime"] {
+            XCTAssertThrowsError(try SceneScriptProgram(visualizer.replacingOccurrences(of: "i < 3", with: to)))
+        }
+    }
+
+    func testNamedImageCopiesUseInitialConfigurationAndHandleMissingTemplates() throws {
+        let script = """
+            let bars = [];
+            let failed = false;
+            export function init() {
+                let original;
+                try {
+                    original = thisScene.getLayer('source');
+                    if (original == null) return;
+                    for (let i = 1; i < 3; i++) {
+                        let bar = thisScene.createLayer(thisScene.getInitialLayerConfig(original));
+                        bar.origin = new Vec3(original.origin.x + i*16, 16, 0);
+                        bar.alpha = 1;
+                        bars.push(bar);
+                    }
+                    original.visible = false;
+                } catch (e) { failed = true; return; }
+            }
+            export function update(value) {
+                bars.forEach((bar, i) => {
+                    bar.scale = new Vec3(1, engine.runtime > i ? 1 : 0, 1);
+                });
+                return value;
+            }
+            """
+        let source: Object = ["name": "source", "image": "tile.png", "origin": "8 16 0", "color": "0 1 0"]
+        let owner: Object = ["group": true, "visible": ["value": true, "script": script]]
+        let drawing = try fixture([source, owner])
+        XCTAssertEqual(drawing.disabledScriptCount, 0)
+        XCTAssertEqual(try pixel(drawing, 0, x: 8), [0, 0, 0])
+        XCTAssertEqual(try pixel(drawing, 1, x: 24), [0, 255, 0])
+        XCTAssertEqual(try pixel(drawing, 1, x: 40), [0, 0, 0])
+        XCTAssertEqual(try pixel(drawing, 2, x: 40), [0, 255, 0])
+        let missing = try fixture([["image": "tile.png"], owner])
+        XCTAssertEqual(missing.disabledScriptCount, 0)
+        XCTAssertEqual(try pixel(missing, 0), [255, 255, 255])
+        let invalid = script.replacingOccurrences(of: "bar.alpha = 1", with: "bar.alpha = 1 / 0")
+        let malformed = try fixture([source, ["group": true, "visible": ["value": true, "script": invalid]]])
+        XCTAssertThrowsError(try pixel(malformed, 0))
+    }
+
+    func testPlaylistIndexesControlOnlyTheRequestedSoundAndGain() throws {
+        let source = """
+            let tracks = [];
+            export function init() {
+                thisScene.enumerateLayers().forEach(item => {
+                    if (item.name.toLowerCase().includes('.mp3')) tracks.push(item);
+                });
+                shared.tracks = tracks;
+                shared.startSong = startSong;
+            }
+            export function startSong() { tracks[1].play(); }
+            export function update() {
+                for (let i = 0; i < tracks.length; i++) {
+                    tracks[i].volume = shared.gain;
+                    if (engine.runtime > 1 && tracks[i].isPlaying()) tracks[i].pause();
+                }
+            }
+            """
+        let caller = """
+            export function init() {
+                shared.gain = 0.25;
+                shared.startSong();
+            }
+            """
+        let objects: [Object] = [["alpha": ["value": 1, "script": caller]],
+                                 ["alpha": ["value": 1, "script": source]]]
+        let bindings = try Bindings([:], sceneScriptEnabled: true)
+        try bindings.prepareLayerWrites(in: ["objects": objects])
+        var layers = [ScriptLayer]()
+        for index in 0...3 {
+            let track = try bindings.inLayer(index) {
+                if index < 2 { return try bindings.layerTrack(objects[index], "alpha", .white) }
+                return try bindings.layerTrack([:], "volume", .white)
+            }
+            layers.append(ScriptLayer(name: index < 2 ? "group" : "Song \(index).MP3",
+                                      parent: nil, origin: nil, scale: Track(.white), angles: Track(.zero),
+                                      size: size, visible: Track(.white), alpha: index < 2 ? track : Track(.white),
+                                      color: Track(.white), soundVolume: index < 2 ? nil : track, startsSilent: true))
+        }
+        bindings.setScriptLayers(layers)
+        try bindings.beginFrame(time: 0, canvas: size, size: size, pointer: nil)
+        XCTAssertEqual(bindings.scriptSounds(), [3: .play])
+        XCTAssertEqual(layers[2].soundVolume?.at(0).x, 0.25)
+        try bindings.beginFrame(time: 2, canvas: size, size: size, pointer: nil)
+        XCTAssertEqual(bindings.scriptSounds(), [3: .pause])
+    }
+
+    func testPlaylistLayerCollectionHelperDeliveryAndWordBoundaries() throws {
+        let receiver = """
+            let targets = [];
+            export function init() {
+                shared.highlight = highlight;
+                thisScene.enumerateLayers().forEach(item => {
+                    if (item.name.toLowerCase().includes('track')) targets.push(item);
+                });
+            }
+            export function highlight() {
+                targets.forEach((item, index) => {
+                    if (targets.indexOf(item) == index) item.color = new Vec3(0,1,0);
+                });
+            }
+            """
+        let caller = "export function init() { shared.highlight(); }"
+        let drawing = try fixture([
+            ["group": true, "alpha": ["value": 1, "script": caller]],
+            ["group": true, "alpha": ["value": 1, "script": receiver]],
+            ["image": "tile.png", "name": "Track A", "origin": "32 16 0"]
+        ])
+        XCTAssertEqual(drawing.disabledScriptCount, 0)
+        XCTAssertEqual(try pixel(drawing, 0), [0, 255, 0])
+        XCTAssertEqual(try pixel(drawing, 1), [0, 255, 0])
+        XCTAssertEqual(try ScriptPlaylist.wrap("one two three", pattern: #".{1,7}(\s|$)"#, budget: ScriptBudget()),
+                       .labels(["one two ", "three"]))
+        XCTAssertNil(ScriptPlaylist.wrapWidth(".*"))
+        XCTAssertNil(ScriptPlaylist.wrapWidth(#".{1,500}(\s|$)"#))
+    }
+
+    func testFilteredControllerReportsOnlyEmptySelectionsAndExecutesWhenEnabled() throws {
+        let script = """
+            let entries = [];
+            export function init() {
+                thisScene.enumerateLayers().forEach(entry => {
+                    if (entry.name.includes('meter') && entry.visible) {
+                        entries.push(entry);
+                    }
+                });
+            }
+            export function update() {
+                entries.forEach(entry => {
+                    if (entries.indexOf(entry) == 0) entry.alpha = 0.5;
+                });
+                shared.opacity = entries[0].alpha;
+                thisScene.getLayer('indicator').color = new Vec3(0,1,0);
+            }
+            """
+        func controller(_ source: String, visible: Bool) throws -> SceneComposition {
+            try fixture([
+                ["group": true, "alpha": ["value": 1, "script": source]],
+                ["image": "tile.png", "name": "meter", "origin": "8 16 0",
+                 "visible": ["user": "meter", "value": visible] as Object],
+                ["image": "tile.png", "name": "indicator", "origin": "32 16 0", "color": "1 0 0"]
+            ])
+        }
+        let hidden = try controller(script, visible: false)
+        XCTAssertEqual(hidden.disabledScriptCount, 0)
+        XCTAssertEqual(try pixel(hidden, 0), [255, 0, 0])
+        XCTAssertEqual(try pixel(hidden, 1), [255, 0, 0])
+        XCTAssertEqual(hidden.interruptedScriptHandlerCount, 1)
+        try hidden.update(properties: ["meter": "true"])
+        XCTAssertEqual(try pixel(hidden, 2), [0, 255, 0])
+        XCTAssertEqual(hidden.interruptedScriptHandlerCount, 0)
+        try hidden.update(properties: ["meter": "false"])
+        _ = try pixel(hidden, 3)
+        XCTAssertEqual(hidden.interruptedScriptHandlerCount, 1)
+        let enabled = try controller(script, visible: true)
+        XCTAssertEqual(try pixel(enabled, 0), [0, 255, 0])
+        XCTAssertEqual(enabled.interruptedScriptHandlerCount, 0)
+        for replacement in ["entries[1].alpha", "1 / 0"] {
+            let invalid = try controller(script.replacingOccurrences(of: "entries[0].alpha", with: replacement),
+                                         visible: false)
+            XCTAssertThrowsError(try pixel(invalid, 0))
+            XCTAssertEqual(invalid.interruptedScriptHandlerCount, 0)
+        }
+    }
+
     func testNamedEffectSwitchesIncludeHiddenPassesInAuthoredOrder() throws {
         let script = """
             export function init() {
@@ -242,7 +446,7 @@ final class SceneScriptControllerTests: XCTestCase {
         let controller: Object = ["group": true, "alpha": ["value": 1, "script":
             "export function init() { thisScene.getLayer('button').visible = true; }"]]
         let scene = try fixture([controller, target])
-        XCTAssertEqual(scene.disabledScriptCount, 1)
+        XCTAssertEqual(scene.disabledScriptCount, 0)
         XCTAssertEqual(try pixel(scene, 0), [255, 0, 0])
         XCTAssertEqual(try pixel(scene, 1), [255, 0, 0])
         let producer: Object = ["group": true, "alpha": ["value": 1, "script":

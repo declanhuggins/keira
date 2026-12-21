@@ -23,7 +23,8 @@ final class SceneFrames {
                                            sceneScriptEnabled: config.scripts, postProcessing: config.postProcessing,
                                            shadows: config.shadows, reflections: config.reflections,
                                            volumetrics: config.volumetrics, useSavedScriptValues: true,
-                                           instancedParticles: true, commandQueue: commandQueue)
+                                           instancedParticles: true, commandQueue: commandQueue,
+                                           sampling: config.sampling)
         if composition.disabledScriptCount > 0 {
             let count = composition.disabledScriptCount
             let message = "Using saved values for \(count) SceneScript binding\(count == 1 ? "" : "s").\n"

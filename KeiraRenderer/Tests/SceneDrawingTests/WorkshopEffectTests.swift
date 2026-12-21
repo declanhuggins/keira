@@ -156,6 +156,49 @@ final class WorkshopEffectTests: XCTestCase {
         XCTAssertEqual(barAlpha(low, 7, 12), 0)
     }
 
+    func testBarPeaksSurviveBandGroupingAndGainBeforeClipping() throws {
+        let values: Object = ["Bar Count": 4, "Bar Spacing": 0, "Volume Factor": 0.5,
+                              "Lower/Upper Bar Bounds": "0.25 0.6"]
+        let bars = try WorkshopAudioBars(passes: [["constantshadervalues": values]], bindings: Bindings([:]))
+        let input = CIImage(color: .white).cropped(to: filterBox)
+        func output(_ peak: Float) throws -> CIImage {
+            var spectrum = [Float](repeating: 0, count: 128)
+            spectrum[1] = peak
+            spectrum[65] = peak
+            return try bars.apply(to: input, time: 0, spectrum: spectrum)
+        }
+        // A fourfold peak at half gain fills 95% of the available height.
+        XCTAssertEqual(barAlpha(try output(1), 8, 54), 0)
+        let peak = try output(4)
+        XCTAssertEqual(barAlpha(peak, 8, 54), 255)
+        XCTAssertEqual(barAlpha(peak, 8, 63), 0)
+        XCTAssertEqual(barAlpha(peak, 24, 54), 0)
+        XCTAssertEqual(barAlpha(try output(6), 8, 63), 255)
+    }
+
+    func testHorizontalBarsStartAtTheTopAndKeepStereoDirection() throws {
+        let input = CIImage(color: .white).cropped(to: filterBox)
+        func render(_ shape: Int, _ bin: Int) throws -> CIImage {
+            let values: Object = ["Bar Count": 4, "Bar Spacing": 0.25]
+            let pass: Object = ["constantshadervalues": values, "combos": ["SHAPE": shape]]
+            let bars = try WorkshopAudioBars(passes: [pass], bindings: Bindings([:]))
+            var spectrum = [Float](repeating: 0, count: 128)
+            spectrum[bin] = 1
+            return try bars.apply(to: input, time: 0, spectrum: spectrum)
+        }
+        let left = try render(6, 0)
+        XCTAssertEqual(barAlpha(left, 8, 56), 255)
+        XCTAssertEqual(barAlpha(left, 8, 8), 0)
+        XCTAssertEqual(barAlpha(left, 56, 56), 0)
+        let right = try render(6, 64 + 48)
+        XCTAssertEqual(barAlpha(right, 56, 8), 255)
+        XCTAssertEqual(barAlpha(right, 56, 56), 0)
+        XCTAssertEqual(barAlpha(right, 8, 8), 0)
+        let upright = try render(0, 0)
+        XCTAssertEqual(barAlpha(upright, 8, 8), 255)
+        XCTAssertEqual(barAlpha(upright, 56, 8), 0)
+    }
+
     func testAudioBarsRespectPositionStereoAndSourceAlpha() throws {
         let input = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 32, height: 64))
             .composited(over: CIImage(color: .clear).cropped(to: filterBox))
@@ -634,6 +677,46 @@ extension WorkshopEffectTests {
         let gray = CIImage(color: CIColor(red: 0.7, green: 0.7, blue: 0.7))
         return red.cropped(to: CGRect(x: 0, y: 0, width: 32, height: 64))
             .composited(over: gray.cropped(to: filterBox))
+    }
+
+    func testLightBloomGatesChannelsAndAttenuatesBrightness() throws {
+        let resources = try fixture([:])
+        let input = CIImage(color: CIColor(red: 0.8, green: 0.5, blue: 0.1)).cropped(to: filterBox)
+        func sample(_ damping: Double) throws -> [UInt8] {
+            let params: Object = ["radius": 3, "gamma": 2, "threshold": 0.7, "strength": 1, "damping": damping]
+            let filter = try WorkshopFilter(name: "lightbloom", passes: [["constantshadervalues": params]],
+                                            bindings: Bindings([:]), resources: resources)
+            return try pixels(filter.apply(to: input, time: 0, pointer: .zero, spectrum: [], canvas: input))
+        }
+        let original = pixels(input), lit = try sample(1), dim = try sample(0.5)
+        XCTAssertGreaterThan(Int(lit[0]) - Int(original[0]), 20)
+        XCTAssertGreaterThan(lit[0], dim[0])
+        XCTAssertGreaterThan(dim[0], original[0])
+        XCTAssertEqual(lit[1], original[1], accuracy: 1)
+        XCTAssertEqual(lit[2], original[2], accuracy: 1)
+        XCTAssertEqual(try sample(0), original)
+    }
+
+    func testBloomPreservesCutoutCoverageAndAccumulatesPyramid() throws {
+        let resources = try fixture([:])
+        let edge = CIImage(color: CIColor(red: 0.6, green: 0.6, blue: 0.6, alpha: 0.5))
+        let input = splitImage.cropped(to: CGRect(x: 0, y: 0, width: 32, height: 64))
+            .composited(over: edge.cropped(to: CGRect(x: 32, y: 0, width: 8, height: 64)))
+            .composited(over: CIImage(color: .clear).cropped(to: filterBox))
+        let original = pixels(input)
+        for kind in ["lightbloom", "pyramidbloom"] {
+            let params: Object = ["radius": 4, "threshold": 0.1, "strength": 0.25]
+            let filter = try WorkshopFilter(name: kind, passes: [["constantshadervalues": params]],
+                                            bindings: Bindings([:]), resources: resources)
+            let lit = try pixels(filter.apply(to: input, time: 0, pointer: .zero, spectrum: [], canvas: input))
+            for column in [10, 32, 39, 40, 42, 63] {
+                let alpha = column * 4 + 3
+                XCTAssertEqual(lit[alpha], original[alpha], accuracy: 1, kind)
+            }
+            if kind == "pyramidbloom" {
+                XCTAssertGreaterThan(Int(lit[0]) - Int(original[0]), 14)
+            }
+        }
     }
 
     func testDepthOfFieldScalesProjectRadiusBeforeCapping() throws {

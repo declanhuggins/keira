@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import Foundation
+import SceneDrawing
 
 enum ProviderError: LocalizedError {
     case configuration(String), output, display, frame
@@ -75,6 +76,7 @@ struct Launch: Sendable {
     let asyncSnapshot: Bool
     let resolution: Double
     let adaptive: Bool
+    let sampling: SceneSampling
     let postProcessing: Bool
     let shadows: Bool
     let reflections: Bool
@@ -132,6 +134,13 @@ struct Launch: Sendable {
         resolution = env["KEIRA_SCENE_METALFX"] == "1"
             ? try number("KEIRA_SCENE_METALFX_SCALE", 1, 0.25...1) : 1
         adaptive = env["KEIRA_SCENE_DYNAMIC_RESOLUTION"] == "1"
+        guard let tier = SceneSampling.Tier(rawValue: env["KEIRA_SCENE_QUALITY"] ?? "high"),
+              let dimension = Int(env["KEIRA_SCENE_TEXTURE_MAX_DIMENSION"] ?? "8192"),
+              let samples = Int(env["KEIRA_SCENE_MSAA"] ?? "1"),
+              let sampling = SceneSampling(tier: tier, maximumDimension: dimension, samples: samples) else {
+            throw ProviderError.configuration("scene quality")
+        }
+        self.sampling = sampling
         postProcessing = env["KEIRA_SCENE_POST_PROCESSING"] != "0" && env["KEIRA_SCENE_HDR_POST_PROCESSING"] != "0"
         shadows = env["KEIRA_SCENE_SHADOWS"] != "0"
         reflections = env["KEIRA_SCENE_REFLECTIONS"] != "0"

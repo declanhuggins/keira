@@ -144,6 +144,7 @@ struct MeshDraw {
         case finite = 1
         case parallel = 2
         case fourLights = 3
+        case inverseSquare = 4
     }
 
     let index: Int
@@ -253,6 +254,7 @@ final class MeshPass {
     private let shadowLibrary: MTLLibrary
     private var shadowPipeline: MTLRenderPipelineState?
     private let shadowBounds: [MeshShadowMap.Bounds?]
+    private let coverage: MeshCoverage?
     private let depth: MTLDepthStencilState
     private let readOnlyDepth: MTLDepthStencilState
     private let writeOnlyDepth: MTLDepthStencilState
@@ -302,7 +304,7 @@ final class MeshPass {
     }
 
     init(meshes: [SceneMesh?], programs: Bool = false, stream: SceneCommands? = nil,
-         puppets: [ScenePuppet?] = []) throws {
+         puppets: [ScenePuppet?] = [], samples: Int = 1) throws {
         let stream = try stream ?? SceneCommands()
         self.stream = stream
         let queue = stream.queue, device = queue.device
@@ -333,6 +335,7 @@ final class MeshPass {
         // destination color when adding a glow, while retaining coverage.
         attachment.destinationRGBBlendFactor = .one
         additivePipeline = try device.makeRenderPipelineState(descriptor: descriptor)
+        coverage = MeshCoverage(device: device, library: library, descriptor: descriptor, requested: samples)
         let test = MTLDepthStencilDescriptor()
         test.depthCompareFunction = .lessEqual
         test.isDepthWriteEnabled = true
@@ -458,15 +461,19 @@ final class MeshPass {
                                                                : [.renderTarget, .shaderRead]
         let output = try backdrop ?? texture(region.size, .rgba16Float, usage, transient: true)
         if backdrop != nil { reusedPixels += output.width * output.height }
+        // Keep 2D puppet batches, reflection maps and downstream effects
+        // single-sampled. Resolve only the depth-tested geometry into output.
+        let targets = flat ? nil : coverage?.targets(for: output, seeded: seeded)
         if seeded {
-            context.render(background, to: output, commandBuffer: buffer, bounds: CGRect(origin: .zero, size: size),
-                           colorSpace: outputColor)
+            context.render(background, to: targets?.background ?? output, commandBuffer: buffer,
+                           bounds: CGRect(origin: .zero, size: size), colorSpace: outputColor)
         }
-        let z = try texture(region.size, .depth32Float, .renderTarget)
+        let z = try targets?.depth ?? texture(region.size, .depth32Float, .renderTarget)
         let pass = MTLRenderPassDescriptor()
-        pass.colorAttachments[0].texture = output
-        pass.colorAttachments[0].loadAction = seeded || backdrop != nil ? .load : .clear
-        pass.colorAttachments[0].storeAction = .store
+        pass.colorAttachments[0].texture = targets?.color ?? output
+        pass.colorAttachments[0].loadAction = targets == nil && (seeded || backdrop != nil) ? .load : .clear
+        pass.colorAttachments[0].storeAction = targets == nil ? .store : .multisampleResolve
+        if targets != nil { pass.colorAttachments[0].resolveTexture = output }
         pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0)
         pass.depthAttachment.texture = z
         pass.depthAttachment.loadAction = .clear
@@ -756,7 +763,15 @@ final class MeshPass {
                 encoder.setViewport(MTLViewport(originX: -region.minX, originY: -region.minY,
                                                 width: size.width, height: size.height, znear: 0, zfar: 1))
             }
-            encoder.setRenderPipelineState(pipeline)
+            let msaa = !reflected && targets != nil ? coverage : nil
+            if let msaa, let background = targets?.background {
+                encoder.setRenderPipelineState(msaa.seed)
+                encoder.setFragmentTexture(background, index: 0)
+                encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            }
+            let surface = msaa?.surface ?? pipeline
+            let additive = msaa?.additive ?? additivePipeline
+            encoder.setRenderPipelineState(surface)
             encoder.setFrontFacing(reflected ? .counterClockwise : .clockwise)
             lightBuffer.withUnsafeBytes { bytes in
                 encoder.setFragmentBytes(bytes.baseAddress!, length: bytes.count, index: 1)
@@ -771,7 +786,7 @@ final class MeshPass {
             for index in ordered {
                 let draw = draws[index], textures = inputs[index]
                 if reflected && (!draw.reflected || draw.program?.reflection == true) { continue }
-                encoder.setRenderPipelineState(draw.additive ? additivePipeline : pipeline)
+                encoder.setRenderPipelineState(draw.additive ? additive : surface)
                 let test = draw.program?.testsDepth ?? draw.imageState?.testsDepth ?? true
                 let write = draw.program?.writesDepth ?? draw.imageState?.writesDepth ?? true
                 encoder.setDepthStencilState(test ? (write ? depth : readOnlyDepth) : (write ? writeOnlyDepth : nil))
@@ -818,6 +833,14 @@ final class MeshPass {
     private static let shader = """
     #include <metal_stdlib>
     using namespace metal;
+    // An additive batch needs the previous canvas in every sample. The
+    // resolve destination cannot also be our input texture.
+    vertex float4 meshSeedVertex(uint id [[vertex_id]]) {
+        return float4(id == 1 ? 3.0f : -1.0f, id == 2 ? 3.0f : -1.0f, 0.0f, 1.0f);
+    }
+    fragment half4 meshSeedFragment(float4 p [[position]], texture2d<half, access::read> image [[texture(0)]]) {
+        return image.read(uint2(p.xy));
+    }
     struct Vertex { float4 point, normal, uv; };
     struct Params {
         float4x4 model, camera;
@@ -955,8 +978,9 @@ final class MeshPass {
                 n = normalize(float3x3(tangent, bitangent, n) * local);
             }
         }
-        // The original four-light image material also uses a fixed view axis.
+        // Both earlier image materials use parallel orthographic view rays.
         bool fourLights = imageLight && p.projection.z == 3;
+        bool inverseSquare = imageLight && p.projection.z == 4;
         float3 view = imageLight && p.projection.z >= 2 ? float3(0,0,1) : normalize(p.eye.xyz - f.world);
         float roughness = clamp(p.surface.x, 0.04, 1.0);
         float metalness = saturate(p.surface.y);
@@ -987,11 +1011,12 @@ final class MeshPass {
                 float dist = max(length(delta), 0.0001);
                 direction = delta / dist;
                 float distanceRatio = dist / light.colorRange.w;
-                if (fourLights && light.positionKind.w == 1) {
-                    // The older point lights use radius-relative inverse square
-                    // attenuation. Smoothly window the range and bound the peak.
+                if (inverseSquare || (fourLights && light.positionKind.w == 1)) {
+                    // genericimage3 uses radius as a reference distance, so
+                    // off-canvas lights can reach beyond it. Bound the peak
+                    // near the source. Only genericimage2 fades out at radius.
                     float r2 = distanceRatio * distanceRatio;
-                    float window = saturate(1 - r2 * r2);
+                    float window = fourLights ? saturate(1 - r2 * r2) : 1;
                     weight = window * window / max(r2, 1.0f / 64.0f);
                 } else {
                     float range = saturate(1 - distanceRatio);

@@ -76,9 +76,10 @@ private struct ParticleInterval {
     let high: Double
 
     init(_ item: Object, _ bindings: Bindings, _ field: String, default fallback: ClosedRange<Double>,
-         allowed: ClosedRange<Double>) throws {
+         allowed: ClosedRange<Double>, independentBounds: Bool = false) throws {
         low = try bindings.scalar(item, field + "min", fallback.lowerBound)
-        high = try bindings.scalar(item, field + "max", item[field + "min"] == nil ? fallback.upperBound : low)
+        let defaultHigh = independentBounds || item[field + "min"] == nil ? fallback.upperBound : low
+        high = try bindings.scalar(item, field + "max", defaultHigh)
         guard allowed.contains(low), allowed.contains(high), low <= high else {
             throw SceneDrawingError.invalid("particle \(field) range")
         }
@@ -118,7 +119,10 @@ struct ParticleOscillator {
         case .alpha: defaults = 0...1
         case .size: defaults = 1...1
         }
-        scale = try ParticleInterval(item, bindings, "scale", default: defaults, allowed: 0...(target == .alpha ? 1 : 65536))
+        // Ember and star presets omit the default fully opaque crest. Using
+        // the supplied trough for both bounds turns off their flicker.
+        scale = try ParticleInterval(item, bindings, "scale", default: defaults,
+                                     allowed: 0...(target == .alpha ? 1 : 65536), independentBounds: target == .alpha)
         mask = try bindings.vector(item, "mask", Vector(1, 1, 0, 0))
         movingOnly = try bindings.scalar(item, "onlywhilemoving") != 0
     }

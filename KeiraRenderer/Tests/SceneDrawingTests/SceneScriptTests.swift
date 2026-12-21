@@ -295,7 +295,9 @@ final class SceneScriptTests: XCTestCase {
         XCTAssertThrowsError(try tick(0, expired()))
         try tick(0, ScriptBudget())
         XCTAssertEqual(slot.value.x, 1)
+        XCTAssertEqual(scripts.heldFrames, 0)
         try tick(1, expired())
+        XCTAssertEqual(scripts.heldFrames, 1)
         XCTAssertEqual(slot.value.x, 1)
         try tick(2, ScriptBudget())
         XCTAssertEqual(slot.value.x, 2)
@@ -303,6 +305,7 @@ final class SceneScriptTests: XCTestCase {
         XCTAssertThrowsError(try tick(0, expired()))
         try tick(4, expired())
         XCTAssertThrowsError(try tick(5, expired()))
+        XCTAssertEqual(scripts.heldFrames, 2)
         XCTAssertEqual(slot.value.x, 2)
     }
 

@@ -15,6 +15,12 @@ public final class SceneComposition {
     public var disabledScriptCount: Int {
         disabledSceneScripts + resources.materialScriptCount - graph.bindings.materialScriptCount
     }
+    /// Number of distinct update handlers interrupted by an empty filtered
+    /// layer selection since initialization. Separate from disabled scripts.
+    public var interruptedScriptHandlerCount: Int { graph.bindings.interruptedHandlerCount }
+    /// Ordinary script ticks that retained a previously committed frame
+    /// following a wall-clock deadline miss during this session.
+    public var heldScriptFrameCount: UInt64 { graph.bindings.heldScriptFrames }
     private let quality: SceneQuality
     private var graph: Graph
     private var pointerHistory: (seconds: Double, offset: CGPoint)?
@@ -51,12 +57,14 @@ public final class SceneComposition {
     public init(archive: SceneArchive, properties: [String: String] = [:], sceneScriptEnabled: Bool = false,
                 postProcessing: Bool = true, shadows: Bool = true, reflections: Bool = true,
                 volumetrics: Bool = true, useSavedScriptValues: Bool = false,
-                instancedParticles: Bool = false, commandQueue: MTLCommandQueue? = nil) throws {
+                instancedParticles: Bool = false, commandQueue: MTLCommandQueue? = nil,
+                sampling: SceneSampling = .standard) throws {
         quality = SceneQuality(postProcessing: postProcessing, shadows: shadows,
-                               reflections: reflections, volumetrics: volumetrics, instancedParticles: instancedParticles)
+                               reflections: reflections, volumetrics: volumetrics, instancedParticles: instancedParticles,
+                               sampling: sampling)
         self.sceneScriptEnabled = sceneScriptEnabled
         resources = SceneResources(archive, useSavedMaterials: useSavedScriptValues,
-                                   commandQueue: commandQueue,
+                                   commandQueue: commandQueue, maximumDimension: sampling.maximumDimension,
                                    sceneScriptEnabled: sceneScriptEnabled)
         var skipped = 0
         let fallback: (() -> Void)? = useSavedScriptValues ? { skipped += 1 } : nil
@@ -176,6 +184,7 @@ public final class SceneComposition {
                 break
             } catch {
                 guard fitWorkingSet, let next = Self.smallerSurface(size, after: error) else { throw error }
+                graph.stream?.discardOversizedScratch()
                 size = next
                 retry = true
             }
@@ -214,6 +223,7 @@ struct SceneQuality {
     let reflections: Bool
     let volumetrics: Bool
     let instancedParticles: Bool
+    var sampling: SceneSampling = .standard
 }
 
 private struct Graph {
@@ -237,6 +247,8 @@ private struct Graph {
     let worldCamera: SceneWorldCamera?
     let layers: [Layer]
     let surfaces: [(index: Int, material: Material)]
+    private let compiledSurfaceCount: Int
+    private let compiledParticleCount: Int
     let projection: CGSize
     let clear: Track
     let parallax: Double
@@ -326,6 +338,7 @@ private struct Graph {
             if bindings.cursorLayers.contains(layers.count), layer.isText || object["image"] != nil,
                layer.mesh == nil || layer.puppet?.scriptedBones == true,
                layer.particles == nil, !layer.perspective, layer.material?.readsCanvas == false {
+                layer.acceptsScriptCursor = true
                 layer.acceptsCursor = try bindings.scalar(object, "solid", 1) != 0
             }
             // A single, unlit image at Z=0 has perspective divisor one.
@@ -509,6 +522,8 @@ private struct Graph {
         let groups = Self.adjustableGroups(layers, active: activeSurfaces, scrolling: scrolling?.0, split: checkpoint?.index)
         localGroups = groups
         let grouped = Set(groups.values.joined())
+        compiledSurfaceCount = surfaces.count
+        compiledParticleCount = particleCount
         self.surfaces = surfaces.filter { !grouped.contains($0.index) }
         reactiveEffects = layers.contains { $0.effects.contains(where: \.usesSpectrum) || $0.particles?.usesSpectrum == true } ||
             surfaces.contains { $0.material.meshProgram?.id == 21 }
@@ -529,7 +544,8 @@ private struct Graph {
         spritePass = try batch ? SpritePass(stream: stream) : nil
         let fixedPrograms = surfaces.contains { $0.material.meshProgram != nil }
         meshPass = try vertexCount > 0 ? MeshPass(meshes: layers.map(\.mesh), programs: fixedPrograms,
-                                                  stream: stream, puppets: layers.map(\.puppet)) : nil
+                                                  stream: stream, puppets: layers.map(\.puppet),
+                                                  samples: quality.sampling.samples) : nil
         // A lit 2D material returns a color-tagged surface. Its local
         // lighting calculation must not make subsequent SDR fades linear.
         // The same applies to an unlit layer promoted for batching.
@@ -846,13 +862,15 @@ private struct Graph {
             if view == nil, let pointerInput {
                 let point = CGPoint(x: pointerInput.x * size.width, y: (1 - pointerInput.y) * size.height)
                 let world = point.applying(camera.inverted())
-                for index in bindings.cursorLayers where layers[index].acceptsCursor {
+                for index in bindings.cursorLayers where layers[index].acceptsScriptCursor &&
+                    (bindings.scriptSolid(index) ?? layers[index].acceptsCursor) {
                     let layer = layers[index]
                     let state = try pose(index)
                     let transform = state.transform
                     guard abs(transform.a * transform.d - transform.b * transform.c) > 1e-12 else { continue }
                     let local = point.applying(transform.inverted())
-                    let size = try layer.material?.caption?.image(at: time).extent.size ?? layer.size
+                    let size = try layer.material?.caption?.image(at: time, pointSize: bindings.scriptPointSize(index))
+                        .extent.size ?? layer.size
                     let pivot = anchor(layer, at: index)
                     let x = local.x + size.width * pivot.x
                     let y = size.height * (1 - pivot.y) - local.y
@@ -941,6 +959,7 @@ private struct Graph {
             models.removeAll(keepingCapacity: true)
         }
         var detailedLayer: Int?
+        var alignedLayer: (index: Int, grid: WarpGrid)?
         // A lit image feeds its painted coverage to Shine. Fading the
         // already glowing result instead washes out translucent artwork.
         func paintsOpacity(_ layer: Layer, _ material: Material) -> Bool {
@@ -949,12 +968,13 @@ private struct Graph {
                 layer.effects.contains { $0.castsShine(at: time) }
         }
         func shade(_ index: Int, _ layer: Layer, _ material: Material, _ matrix: CGAffineTransform, _ tint: Vector,
-                   composition: CIImage? = nil) throws -> CIImage {
+                   alignToPixels: Bool = false, composition: CIImage? = nil) throws -> CIImage {
             var input: CIImage
             if let composition {
                 input = composition
             } else if let caption = material.caption {
-                input = try caption.image(at: time, horizontal: bindings.scriptAlignment(for: index, field: "horizontalalign"))
+                input = try caption.image(at: time, horizontal: bindings.scriptAlignment(for: index, field: "horizontalalign"),
+                                          pointSize: bindings.scriptPointSize(index))
                 try reserve(input.extent)
             } else {
                 if material.readsCanvas {
@@ -1013,7 +1033,16 @@ private struct Graph {
                     let fittedPuppet = reduced && layer.puppet != nil && view == nil && !layer.perspective
                     let detail = layer.mesh != nil && layer.mesh?.imagePlaneSize == nil && !fittedPuppet ? 1.5 : 1.0
                     let ceiling = sqrt(16_777_216 / (input.extent.width * input.extent.height))
-                    let scale = min(1, fitting * detail, ceiling)
+                    var scale = min(1, fitting * detail, ceiling)
+                    // Translating a lit plane needs no more detail than its decoded mip.
+                    // Keep shared outputs and custom passes at their requested size.
+                    if layer.lit, layer.mesh?.imagePlaneSize != nil, view == nil, !layer.perspective,
+                       sharedLayers[index] == nil, material.programs.isEmpty,
+                       layer.effects.first?.translatesComposition == true, input === material.texture.first,
+                       let pixels = material.texture.decodedStill {
+                        scale = min(scale, max(pixels.extent.width / input.extent.width,
+                                               pixels.extent.height / input.extent.height))
+                    }
                     if scale < 0.9 || ceiling < 1 {
                         let rounding: FloatingPointRoundingRule = ceiling < 1 ? .down : .up
                         let w = max(1, (input.extent.width * scale).rounded(rounding))
@@ -1029,15 +1058,32 @@ private struct Graph {
                            layer.effects.first?.samplesSource(at: scale) == true,
                            !material.texture.isAnimated, material.texture.first === input,
                            tint.x == 1, tint.y == 1, tint.z == 1,
-                           scale >= 0.25, sampling.reserveSource(input.extent) {
+                           let detail = sampling.warpSource(input.extent, target: bounds, quality: quality.sampling,
+                                                            paintedWave: layer.effects.first?.isSinglePaintedWave == true) {
+                            // Warp in output coordinates, sampling the finest affordable
+                            // source at the displaced position before compositing.
+                            if detail != input.extent {
+                                let transform = CGAffineTransform(scaleX: detail.width / input.extent.width,
+                                                                  y: detail.height / input.extent.height)
+                                input = input.clampedToExtent().transformed(by: transform, highQualityDownsample: true)
+                                    .cropped(to: detail)
+                                filtered = true
+                            }
                             target = bounds
+                            if alignToPixels, view == nil, layer.mesh == nil, !layer.perspective,
+                               layer.effects.count == 1, layer.effects[0].canAlignWarp,
+                               let grid = WarpGrid(matrix: matrix, size: layer.size, anchor: anchor(layer, at: index)) {
+                                alignedLayer = (index, grid)
+                                target = grid.bounds
+                            }
                         } else if batch != nil, original != nil, sharedLayers[index] == nil, layer.mesh == nil,
                                   !material.texture.nearestSampling, passCount >= 2, ceiling >= 1,
                                   layer.effects.first?.samplesSource(at: 1) == false,
                                   layer.effects.last?.samplesSource(at: 0.5) == true,
                                   caustics || layer.effects.dropLast().contains(where: { $0.samplesSource(at: 0.5) }),
                                   let fine = sampling.reserveWarpDetail(input.extent, scale: scale, stages: passCount,
-                                                                        caustics: caustics) {
+                                                                        caustics: caustics,
+                                                                        quality: quality.sampling) {
                             // A color pass before the first warp prevents the direct source path.
                             // Draw those passes on the finer grid without an initial mip reduction.
                             let fit = CGAffineTransform(scaleX: fine.width / input.extent.width,
@@ -1088,7 +1134,8 @@ private struct Graph {
                                         pointer: hit ?? .zero, pointerActive: hit != nil, pointerDown: pointerDown,
                                         parallaxPointer: CGPoint(x: 0.5 - offset.x, y: 0.5 - offset.y),
                                         waterProjection: waterProjection,
-                                        previousLayers: inputs, target: stage.offset == 0 ? target : nil,
+                                        previousLayers: inputs, grid: alignedLayer?.index == index ? alignedLayer?.grid : nil,
+                                        target: stage.offset == 0 ? target : nil,
                                         pointScroll: pointScroll, artwork: stage.offset == 0 ? original : nil,
                                         filtered: filtered, sourceTint: tint,
                                         normalized: material.texture.normalizedArtwork,
@@ -1096,7 +1143,8 @@ private struct Graph {
                                         magnification: material.readsCanvas && layer.usesLayerResolution
                                             ? CGSize(width: hypot(matrix.a, matrix.b), height: hypot(matrix.c, matrix.d))
                                             : CGSize(width: 1, height: 1),
-                                        artworkSize: artworkSize, renderer: surfaceRenderer)
+                                        artworkSize: stage.element.directLight ? layer.size : artworkSize,
+                                        renderer: surfaceRenderer)
             }
         }
         for index in inputOrder {
@@ -1186,7 +1234,35 @@ private struct Graph {
             try reserve(output)
             canvas = try spritePass.draw(batch, over: canvas, normalMap: nil, refraction: 0)
         }
-        for (index, material) in surfaces {
+        // Templates are compiled surfaces but never draw by themselves.
+        // Merge live instances at their script indices, accounting for
+        // non-drawing layers and layers with multiple material passes.
+        var ordered = surfaces
+        var spawns = [Int: ScriptParticlePool.Instance]()
+        let templates = bindings.particleTemplates
+        if !templates.isEmpty {
+            let originalCount = layers.count - templates.count
+            guard compiledSurfaceCount - templates.count + bindings.spawnedParticles.count <= 256 else {
+                throw SceneDrawingError.budget("scene surfaces")
+            }
+            var capacity = compiledParticleCount
+            for index in templates.values { capacity -= layers[index].particles?.capacity ?? 0 }
+            ordered.removeAll { $0.index >= originalCount }
+            var cursor = 0
+            for (offset, spawn) in bindings.spawnedParticles.sorted(by: { $0.index < $1.index }).enumerated() {
+                guard let template = templates[spawn.path], let material = layers[template].material else {
+                    throw SceneDrawingError.invalid("SceneScript particle layer")
+                }
+                capacity += layers[template].particles?.capacity ?? 0
+                if spritePass == nil && capacity > 256 { throw SceneDrawingError.budget("active particles") }
+                while cursor < ordered.count, ordered[cursor].index < spawn.index - offset { cursor += 1 }
+                ordered.insert((template, material), at: cursor)
+                spawns[cursor] = spawn
+                cursor += 1
+            }
+        }
+        for (position, surface) in ordered.enumerated() {
+            let (index, material) = surface
             let layer = layers[index]
             let state = try pose(index)
             let alpha = state.alpha * material.alpha(at: time)
@@ -1270,7 +1346,8 @@ private struct Graph {
                 // be applied to the finished surface, not its input maps.
                 source = material.texture.first
             } else {
-                let filtered = try sharedLayers[index].flatMap { inputs[$0] } ?? shade(index, layer, material, matrix, tint)
+                let filtered = try sharedLayers[index].flatMap { inputs[$0] }
+                    ?? shade(index, layer, material, matrix, tint, alignToPixels: scrollTiles == nil && sharedLayers[index] == nil)
                 filteredTexture = surfaceRenderer?.texture(for: filtered)
                 source = paintsOpacity(layer, material) ? filtered : filtered.tint(.white, alpha: alpha)
             }
@@ -1288,12 +1365,21 @@ private struct Graph {
                 // RG88 normals use gray and alpha even on flat image planes.
                 // BC-compressed planes retain their RGB normal interpretation.
                 let normalFormat = material.normals?.texFormat
+                let litPlane = imageLayer && mesh.imagePlaneSize != nil && material.imageLighting && material.meshProgram == nil
+                // Only bypass the logical resize for unmodified artwork. A tint,
+                // mask or effect baked into the color must still reach the GPU.
+                let color = litPlane && source === material.texture.first ? material.texture.decodedStill ?? source : source
+                func planeMap(_ texture: Texture?) -> CIImage? {
+                    if litPlane, let pixels = texture?.decodedStill { return pixels }
+                    return texture?.frame(at: time)
+                }
                 var imageLighting = MeshDraw.ImageLighting.off
                 if material.imageLighting, view == nil, !layer.perspective {
-                    imageLighting = material.fourLightImage ? .fourLights : (parallelImageView ? .parallel : .finite)
+                    imageLighting = material.imageLightModel
+                    if imageLighting == .finite && parallelImageView { imageLighting = .parallel }
                 }
                 models.append(MeshDraw(index: index, transform: transform, perspective: layer.perspective,
-                                       color: source, normals: material.normals?.frame(at: time),
+                                       color: color, normals: planeMap(material.normals),
                                        emissive: material.emissive?.frame(at: time), lighting: perSurface ? material.lighting : layer.lit,
                                        roughness: material.roughness, metalness: material.metalness,
                                        emission: (material.emissionTrack?.at(time).x ?? material.emission).clamped(to: 0...64),
@@ -1301,7 +1387,7 @@ private struct Graph {
                                        castsShadow: layer.castsShadow,
                                        posedVertices: try layer.puppet?.isStatic == false
                                             ? layer.puppet?.vertices(in: rig(index), indexed: true) : nil,
-                                       mask: material.mask?.frame(at: time), specularTint: material.specularTint,
+                                       mask: planeMap(material.mask), specularTint: material.specularTint,
                                        emissiveColor: material.emissiveColor, vertexRange: material.vertexRange,
                                        lightMap: material.lightMap?.frame(at: time), detailInAlpha: material.detailInAlpha,
                                        secondUV: material.secondUV,
@@ -1311,22 +1397,28 @@ private struct Graph {
                                        imageState: imageLayer ? material.imageState : nil,
                                        tileColor: mesh.imagePlaneSize == nil && material.texture.repeatsAtEdges,
                                        tileNormals: mesh.imagePlaneSize == nil && material.normals?.repeatsAtEdges == true,
-                                       surfaceTexture: surfaceRenderer?.texture(for: source),
+                                       surfaceTexture: surfaceRenderer?.texture(for: color),
                                        normalFormat: mesh.imagePlaneSize == nil || normalFormat == 8 ? normalFormat : nil,
                                        program: material.meshProgram, reflected: quality.reflections && layer.reflected,
                                        modulation: SIMD4(Float(tint.x), Float(tint.y), Float(tint.z), Float(alpha))))
                 continue
             }
             if let particles = layer.particles {
-                guard let particleTime = bindings.particlePlaybackTime(for: index, at: time) else { continue }
+                let spawn = spawns[position]
+                guard let particleTime = spawn.map({ max(0, time - $0.start) }) ??
+                    bindings.particlePlaybackTime(for: index, at: time) else { continue }
+                let placement = spawn.map {
+                    state.transform.translatedBy(x: $0.origin.x, y: $0.origin.y)
+                } ?? state.transform
                 let batch = pendingSprites ?? spritePass?.batch(output, over: canvas,
                     normalMap: material.normals?.frame(at: time), refraction: material.distortion, budget: particleBudget)
                 batch?.immutableSource = particles.sequence?.page ?? (material.texture.isAnimated ? nil : material.texture.first)
                 let units = view == nil ? scale : 1
-                if try particles.draw(source, time: particleTime, transform: state.transform,
+                if try particles.draw(source, time: particleTime, transform: placement,
                                       blend: layer.blend, canvas: &canvas, pointer: cursor, spectrum: spectrum,
                                       wind: wind.acceleration.applying(camera), camera: view == nil ? camera : nil,
-                                      budget: particleBudget, batch: batch,
+                                      budget: particleBudget, batch: batch, instance: spawn?.id ?? 0,
+                                      inherited: spawn.map { ParticleAppearance(size: $0.size, opacity: 1, tint: .white) },
                                       world: view.map { WorldParticleProjection(clip: $0.clip, size: size,
                                           z: state.z, zScale: state.zScale) },
                                       perspective: view == nil ? ParticlePerspective(focalLength: particleFocalLength * scale,
@@ -1387,7 +1479,8 @@ private struct Graph {
             }
             let displayed = layer.isText ? source.extent.size : layer.size
             let pivot = anchor(layer, at: index)
-            let transform = state.transform
+            let placement = alignedLayer?.index == index ? alignedLayer?.grid.placement : nil
+            let transform = placement ?? state.transform
                 .translatedBy(x: -pivot.x * displayed.width, y: -pivot.y * displayed.height)
                 .scaledBy(x: displayed.width / source.extent.width, y: displayed.height / source.extent.height)
             let bounds = source.extent.applying(transform)
@@ -1512,6 +1605,7 @@ private struct Pose {
 // A graph owns each layer for its lifetime. Keep the tracks and materials off the
 // preparation worker’s limited stack when drawing and shading a frame.
 private final class Layer {
+    var acceptsScriptCursor = false
     var acceptsCursor = false
     let parent: Int?
     let attachment: String?

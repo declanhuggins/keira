@@ -103,15 +103,17 @@ The provider can retain a serialized value for an unsupported cursor or
 media callback, layer lookup, texture animation lookup or string replacement
 on selected layer and effect properties. This requires an explicit saved value.
 A tint that starts by reading an unavailable vector component or directly
-forwards a missing media color can retain its saved value. This includes
-an absent palette producer when the script does nothing except forward
-the same shared key in both `applyUserProperties` and `update`. A text queue
-that depends entirely on missing media labels can also retain saved text.
+depends on a skipped media producer can retain its saved value.
+A direct assignment of a shared palette to the current color or of a
+shared slider to a sound's gain waits for a defined value. The script
+continues running and accepts later changes including a gain of zero.
+A text queue that depends entirely on missing media labels can also
+retain saved text.
 A live writer or a script-defined alternate value keeps the binding active.
-Scripts on hidden effect passes still evaluate and can publish shared
-values. The renderer excludes those passes from drawing and shader
-fusion until enabled. Both the SDR
-and HDR bloom strength and threshold scripts run when SceneScript is
+Scripts on hidden effect passes still receive media events, evaluate
+and publish shared values. The renderer excludes those passes from drawing
+and shader fusion until enabled. Both the SDR and HDR bloom strength
+and threshold scripts run when SceneScript is
 enabled. The active bloom mode selects which pair affects the image.
 Scene scripts can access `bloomstrength`, `bloomthreshold`, `bloomhdrstrength`,
 `bloomhdrthreshold` and `bloomtint` independently through `thisScene`.
@@ -127,9 +129,25 @@ insertion places the newest image behind earlier images. The loop may set
 fixed properties and append the handle to a bounded array. Subsequent
 loops can position, align, color and animate the images using live controls
 and spectrum samples. All images count toward the scene and drawing limits.
-Conditional allocation, runtime creation or destruction, and arbitrary
-cloning remain unsupported. With an explicit saved binding at a supported
-site, these scripts retain the saved value and count as skipped.
+Fixed initialization loops can also copy an image or a named image's
+initial configuration. Copied images retain their own transforms, effects
+and controls. Recursive copies are rejected.
+
+A text initializer can create a separate caption with literal text, color,
+alpha and perspective, inheriting the source font and point size. The
+initializer can place this layer behind its owner with `sortLayer`.
+A clock can then update its shadow's text, transform and visibility on
+each frame. Both captions consume the ordinary text and drawing budgets.
+
+For mouse effects, a global `engine.registerAsset` declaration can register
+a literal `particles/…json` in the scene archive. An image visibility script
+can use the handle with `createLayer`, set the particle origin and size,
+sort it and call `destroyLayer` on a later tick. Up to eight definitions and
+32 live instances share the frame's particle and drawing budgets. Each
+instance has a separate start time. Failed ticks publish no changes to
+the particle list. Rewinding clears the list. General model creation and
+arbitrary graph mutations remain unsupported. See the [dynamic layer
+tests](Tests/SceneDrawingTests/SceneScriptDynamicTests.swift).
 
 A diagnostic `try` block can recover from reading a common property of a
 missing layer by literal name or ID. Its `catch` must contain only
@@ -143,12 +161,10 @@ of future births while preserving the ages of earlier particles. A separately an
 rate or an unsupported rate script retains the saved value. These substitutions preserve user overrides and count toward the
 reported skipped bindings.
 
-Some audio analyzers use mutable history arrays. A numeric or nested array
-literal or an unsupported indexed assignment can trigger the same counted
-fallback. The parser stops at the unsupported construct and discards the
-entire binding's program, including its initializers. Quoted examples and
-comments do not trigger array fallback. The entire source still counts
-toward the document and per-script byte limits. Reaching the token limit
+Audio analyzers can maintain bounded numeric histories by frequency band.
+Unsupported array shapes and assignments can trigger a counted fallback
+when saved values are enabled. The entire source still counts toward the
+document and per-script byte limits. Reaching the token limit
 before recognizing an unsupported construct fails loading. Ordinary syntax
 errors and runtime failures still fail playback.
 
@@ -168,13 +184,28 @@ fail the frame before publishing any of that frame’s script values.
   runs once. [Update](https://docs.wallpaperengine.io/en/scene/scenescript/reference/event/update.html)
   receives the previous property value unless a numeric timeline supplies a
   new value for that frame. Seeking backward restarts script state.
-- Named `shared` properties can hold numbers, booleans, vectors, text and
-  undefined values. Scripts read earlier writes in binding order. The
+- `engine.openUserShortcut(key)` is restricted to `cursorClick`, `cursorDown`
+  and `cursorUp`. Keira has no user-assigned system shortcut targets, so the
+  call returns `false`. A project cannot grant permission to launch files,
+  run commands or open URLs.
+- Named `shared` properties can hold numbers, booleans, vectors, text,
+  undefined values and bounded lists of layer handles. A controller can
+  expose a named zero-argument helper to another binding. Up to 16 such
+  requests run at the end of each tick. Scripts read earlier writes in binding order. The
   scene publishes the shared changes together with all property outputs,
   and discards them on a failed frame or rewind.
+- Playlist controllers can collect named layers, change their click targets,
+  control sound playback and gain, and display track metadata. A literal
+  word-wrapping pattern can split a title at whitespace within a width of
+  1 to 100 characters. It uses a bounded scanner.
+  If an update reads the first layer's opacity from an empty list filtered
+  by name and visibility, the interpreter stops that callback at the invalid
+  read. Earlier writes stand. `SceneComposition.interruptedScriptHandlerCount`
+  tracks affected handlers separately from saved-value substitutions. An
+  edit to a matching layer's authored visibility rebuilds the selection.
 - `localStorage.get(key)` and `localStorage.set(key, value)` expose a
-  separate in-memory namespace for the current scene session. Values
-  follow the same type and frame rules as `shared`. Missing keys return
+  separate in-memory namespace for the current scene session. Only primitive
+  values and vectors persist here. Missing keys return
   `undefined`. A rewind or a fresh scene clears this storage. It never
   reads or writes files.
 - [Scene lookups](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/IScene.html)
@@ -352,11 +383,25 @@ fail the frame before publishing any of that frame’s script values.
   test `Array.isArray` and sum a list with a simple addition reducer.
   [Buffer tests](Tests/SceneDrawingTests/SceneScriptBufferTests.swift)
   cover rewinding, size limits and unsupported writes.
+- After audio registration, a declaration may initialize up to 64 numbers
+  or empty numeric rows in a single literal of at most 256 bytes. The
+  scanner checks every element before treating the table as one data
+  token. Audio scripts can read and replace individual numbers, prepend
+  samples with `unshift` and remove the oldest sample with `pop`.
+  Ordinary rows and direct indexing remain limited to 64 entries.
+  A prepend followed by conditional eviction at a time-derived length
+  can use a private rolling window with up to 2,048 samples per row,
+  64 rows and 32,768 samples per binding. The interpreter recognizes
+  side-effect-free loops for nonzero means and peaks excluding one index.
+  Frame failures roll back the history along with other script state.
+  [History tests](Tests/SceneDrawingTests/SceneScriptHistoryTests.swift)
+  cover these limits and integer-prefix parsing with `parseInt`.
 - Direct calls can refer to a named top-level helper declared
   anywhere in the same script. The [resize event guide](https://docs.wallpaperengine.io/en/scene/scenescript/reference/event/resizeScreen.html)
   shows this pattern. Helpers see their parameters, their own locals and the
   script globals. Arguments are passed by value. Helpers may declare literal defaults and a bounded rest parameter.
-  Required arguments must be present. The loader rejects synchronous cycles,
+  A history loop can omit its exclusion index to visit every row.
+  Required arguments must otherwise be present. The loader rejects synchronous cycles,
   missing targets and direct calls to exported handlers outside the timer
   restart described above. `console.log` evaluates its arguments without
   writing wallpaper or user data to the host log.
@@ -365,7 +410,9 @@ fail the frame before publishing any of that frame’s script values.
   `for (let i = 0; i < bands.length; i++)` can accumulate audio levels. The
   interpreter owns the counter. Reassigning it fails the frame. String
   padding loops using `while (text.length < bound)` or `<=` have the same
-  iteration and frame limits. Both forms support `break`, `continue`
+  iteration and frame limits. Bounded countdowns, equality checks between
+  variables and guarded expiry queues use the same 128-iteration ceiling.
+  Loops support `break`, `continue`
   and early return. Unrestricted loops are unsupported.
 - A `switch` accepts up to 64 clauses with literal scalar labels and one
   optional default. It uses strict equality and permits fallthrough.
@@ -379,6 +426,10 @@ fail the frame before publishing any of that frame’s script values.
   degrees. Normalizing a zero vector returns zero to preserve finite output.
   Ordered `{x, y}`, `{x, y, z}` or `{x, y, z, w}` field lists with explicit
   values can supply vectors, including HSV input to `WEColor`.
+- Clock and playlist scripts can search text with `indexOf` or `lastIndexOf`,
+  split labels, remove the first or last element with `shift` or `pop` and
+  join strings. Arrays have at most 64 items and joined text has at most
+  4,096 UTF-8 bytes.
 - A single-item string array can supply a date separator during concatenation.
 - A comment-only script or one containing only the editor's string
   `__workshopId` declaration leaves the authored property unchanged.
@@ -457,6 +508,8 @@ shares the same 8,192-step frame budget. The interpreter checks a 12 ms
 deadline every 32 steps. If a running scene misses one wall-clock deadline
 at the same output size, the renderer discards that tick's staged writes
 and retains the last complete script state. The next tick has to succeed.
+`SceneComposition.heldScriptFrameCount` records these holds separately from
+skipped bindings and interrupted callbacks.
 Startup, property replacement, resize, rewind and instruction limit errors
 still fail immediately.
 

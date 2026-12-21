@@ -83,8 +83,13 @@ enum MetalLightShafts {
         // over the full beam footprint. A masked image owns its coverage.
         float falloff = linearImage ? 1.0f : mode == 1 ? 3.0f : u[11].w > 0 ? 2.4f : 1.4f;
         float density = pow(saturate(value),u[11].z * falloff);
-        if (mode != 1 && u[11].w > 0) density *= 0.12f;
+        // The attenuated linear gradient is separate from corner shafts.
+        if (mode == 0 && u[11].w == 1) density *= 0.12f;
         float alpha = saturate(u[2].x * u[0].z * fade * density * (1-distance));
+        // In the default direct linear pass the beam both emits light and
+        // covers the receiving pixel. Fold the two factors together here
+        // because the quad is composited additively after this pass.
+        if (u[11].w == 2) alpha *= alpha;
         float3 rgb = mix(u[7].xyz,u[8].xyz,distance);
         return float4(rgb*alpha,alpha);
     }
