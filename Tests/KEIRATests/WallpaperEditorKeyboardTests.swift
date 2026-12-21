@@ -96,6 +96,71 @@ final class WallpaperEditorKeyboardTests: XCTestCase {
         }
     }
 
+    func testDroppedAssetUsesCanvasPositionAndUndoesInOneStep() throws {
+        try withPackedSession { editor, packed in
+            let source = try EditorSceneCopy(title: "Source", width: 320, height: 180, background: 0)
+            let image = try EditorSceneAsset(url: XCTUnwrap(source.source.previewURL))
+            let target = CGPoint(x: 25, y: 96)
+            packed.insert(asset: image, origin: target)
+            XCTAssertEqual(packed.selected?.origin, target)
+            editor.undo.undo()
+            XCTAssertEqual(packed.layers.count, 1)
+            XCTAssertFalse(editor.dirty)
+            packed.insert(asset: image, origin: CGPoint(x: -100, y: 10))
+            XCTAssertEqual(packed.selected?.origin, CGPoint(x: 320, y: 180))
+        }
+    }
+
+    func testPackedLockRejectsLayerEditsButAllowsNewDuplicates() throws {
+        try withPackedSession { editor, packed in
+            let original = try XCTUnwrap(packed.selected)
+            packed.toggleLock(original.id)
+            XCTAssertTrue(packed.selectionLocked)
+            XCTAssertFalse(editor.dirty)
+            XCTAssertFalse(editor.undo.canUndo)
+            editor.performLayerCommand(.duplicate)
+            XCTAssertFalse(packed.selectionLocked)
+            packed.selection = original.id
+            let snapshot = packed.layers
+            packed.binding(original, \.name).wrappedValue = "Changed"
+            editor.performLayerCommand(.nudge(0, 10))
+            editor.performLayerCommand(.delete)
+            XCTAssertFalse(packed.canRemove)
+            packed.reorder(from: IndexSet(integer: 1), to: 0)
+            XCTAssertEqual(snapshot, packed.layers)
+            packed.move(1)
+            XCTAssertEqual(snapshot, packed.layers)
+            packed.toggleLock(original.id)
+            XCTAssertTrue(packed.canRemove)
+            editor.performLayerCommand(.delete)
+            XCTAssertEqual(packed.layers.count, 1)
+        }
+    }
+
+    func testSceneOptionsShareLayerHistoryAndPublishToReopenableCopy() throws {
+        try withPackedSession { editor, packed in
+            var options = packed.options
+            options[enabled: .parallax] = true
+            options[.amount] = 1.4
+            packed.changeOptions(options)
+            XCTAssertEqual(packed.preview.options, options)
+            XCTAssertTrue(editor.dirty)
+            packed.insert()
+            editor.undo.undo()
+            XCTAssertEqual(packed.layers.count, 1)
+            XCTAssertEqual(packed.options, options)
+            editor.undo.undo()
+            XCTAssertFalse(editor.dirty)
+            XCTAssertEqual(packed.preview.options, packed.copy.scene.options)
+            editor.undo.redo()
+            try withTemporaryDirectory { directory in
+                let result = try packed.copy.publish(packed.layers, title: "Scene",
+                                                     into: directory.resolvingSymlinksInPath(), options: packed.options)
+                XCTAssertEqual(try EditorSceneCopy(result).scene.options, options)
+            }
+        }
+    }
+
     func testPackedPasteAndNudgeWithIsolatedStore() throws {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }

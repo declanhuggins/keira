@@ -110,10 +110,15 @@ struct EditorSceneEffects: Sendable, Equatable {
         var parameters: [Parameter]
         var available: [Parameter] = []
         var instance: Int?
+        var paintedMask: EditorSceneAsset?
+        var removeMask = false
+        let canPaintMask: Bool
+        let originalMask: String?
 
         init?(_ object: Object) {
             guard let data = try? JSONSerialization.data(withJSONObject: object, options: .sortedKeys) else { return nil }
             source = data
+            (canPaintMask, originalMask) = Self.maskSlot(object)
             let path = (object["file"] as? String)?.split(separator: "/")
             let folder = path?.dropLast().last.map { String($0).capitalized }
             let name = (object["name"] as? String).flatMap { $0.isEmpty ? nil : $0 }
@@ -141,6 +146,17 @@ struct EditorSceneEffects: Sendable, Equatable {
                 EditorSceneEffects.set(visible, for: "visible", in: &object)
             }
             try Parameter.patch(parameters, in: &object)
+            if paintedMask != nil || removeMask {
+                guard canPaintMask, var passes = object["passes"] as? [Object], passes.count == 1 else {
+                    throw EditorFailure("This effect does not have an editable mask.")
+                }
+                if let paintedMask {
+                    passes[0]["textures"] = [NSNull(), "\(paintedMask.directory.lastPathComponent)/mask.png"] as [Any]
+                } else {
+                    passes[0].removeValue(forKey: "textures")
+                }
+                object["passes"] = passes
+            }
             return object
         }
     }
@@ -276,7 +292,9 @@ struct EditorSceneEffects: Sendable, Equatable {
 
 struct EditorSceneEffectsInspector: View {
     @Binding var effects: EditorSceneEffects
-    let library: [EditorSceneEffects]
+    let state: PackedSceneSession
+    let layer: EditorSceneLayout.Layer
+    private var library: [EditorSceneEffects] { state.layers.map(\.effects) }
     @State private var selected = 0
 
     private var reusable: [EditorSceneEffects.Effect] {
@@ -342,6 +360,10 @@ struct EditorSceneEffectsInspector: View {
                 let effect = effects.stack[index]
                 if !effect.parameters.isEmpty || !effect.available.isEmpty {
                     Section(effect.title) {
+                        if layer.canPaintMask, effect.canPaintMask {
+                            EditorSceneMaskControls(state: state, layer: layer, index: index, effect: effect)
+                                .id("\(layer.id)-\(index)")
+                        }
                         // The source guards against a late text-field commit after removing or moving a pass.
                         SceneShaderControls(parameters: Binding(get: {
                             guard effects.stack.indices.contains(index),

@@ -1,11 +1,11 @@
 import Foundation
 import simd
 
-/// Imports geometry only. Neither format is allowed to resolve linked material
-/// files, external buffers, scripts or textures. The player gets xyz + normals.
+/// Geometry imports never resolve linked material files, external buffers,
+/// scripts or textures. The player receives vertices and optional animation data.
 enum EditorMesh {
     static let triangleBytes = 3 * 6 * MemoryLayout<Float>.stride
-    private static let invalid = EditorFailure("Use an OBJ or binary glTF 2.0 model with valid triangulatable faces and embedded positions.")
+    private static let invalid = EditorFailure("Use an OBJ, static binary FBX or binary glTF 2.0 model with valid triangulatable faces and embedded positions.")
     private static let limit = EditorProject.maxTriangles * 3
 
     static func validate(_ data: Data) throws {
@@ -19,7 +19,9 @@ enum EditorMesh {
         }
     }
 
-    private static func packed(_ vertices: [SIMD3<Float>]) throws -> Data {
+    /// Report the first source vertex of each emitted triangle so callers can
+    /// discard matching per-vertex attributes when a face has no valid normal.
+    static func packed(_ vertices: [SIMD3<Float>], keepingTriangle: (Int) -> Void = { _ in }) throws -> Data {
         guard var low = vertices.first, vertices.count.isMultiple(of: 3) else { throw invalid }
         var high = low
         for point in vertices {
@@ -37,6 +39,7 @@ enum EditorMesh {
             let points = vertices[i...i+2].map { ($0 - center) / radius }
             let normal = simd_normalize(simd_cross(points[1] - points[0], points[2] - points[0]))
             guard normal.x.isFinite && normal.y.isFinite && normal.z.isFinite else { continue }
+            keepingTriangle(i)
             for p in points {
                 values.append(contentsOf: [p.x, p.y, p.z, normal.x, normal.y, normal.z])
             }
@@ -72,7 +75,7 @@ enum EditorMesh {
         return try packed(triangles)
     }
 
-    private struct GLTF: Decodable {
+    struct GLTF: Decodable {
         struct Mesh: Decodable {
             struct Primitive: Decodable {
                 var attributes: [String: Int]
@@ -91,12 +94,40 @@ enum EditorMesh {
         struct Accessor: Decodable {
             struct Sparse: Decodable {}
             var sparse: Sparse?
+            var normalized: Bool?
             var componentType: Int
             var type: String
             var bufferView: Int
             var byteOffset: Int?
             var count: Int
         }
+        struct Node: Decodable {
+            var mesh: Int?
+            var children: [Int]?
+            var skin: Int?
+            var matrix: [Float]?
+            var translation: [Float]?
+            var rotation: [Float]?
+            var scale: [Float]?
+        }
+        struct Skin: Decodable { var joints: [Int]; var inverseBindMatrices: Int? }
+        struct Animation: Decodable {
+            struct Sampler: Decodable { var input: Int; var output: Int; var interpolation: String? }
+            struct Channel: Decodable {
+                struct Target: Decodable { var node: Int; var path: String }
+                var target: Target
+                var sampler: Int
+            }
+            var name: String?
+            var samplers: [Sampler]
+            var channels: [Channel]
+        }
+        struct Scene: Decodable { var nodes: [Int]? }
+        var nodes: [Node]?
+        var skins: [Skin]?
+        var animations: [Animation]?
+        var scenes: [Scene]?
+        var scene: Int?
         var buffers: [Buffer]
         var bufferViews: [View]
         var accessors: [Accessor]
@@ -105,7 +136,9 @@ enum EditorMesh {
 
     /// Accept non-sparse, indexed and unindexed triangle primitives. Check offsets
     /// against their views before adding them, including interleaved vertex data.
-    static func glb(_ data: Data) throws -> Data {
+    static func glb(_ data: Data) throws -> Data { try glbAsset(data).bytes }
+
+    static func glbAsset(_ data: Data) throws -> EditorAsset {
         guard (32...16_777_216).contains(data.count) else { throw invalid }
         return try data.withUnsafeBytes { raw in
             func word(_ index: Int) -> Int {
@@ -118,55 +151,7 @@ enum EditorMesh {
             guard word(end+4) == 0x004e4942, word(end) == data.count - base else { throw invalid }
             let file = try JSONDecoder().decode(GLTF.self, from: data.subdata(in: 20..<end))
             guard file.buffers.count == 1, file.buffers[0].uri == nil else { throw invalid }
-            func access(_ id: Int, positions: Bool) throws -> (start: Int, stride: Int, bytes: Int, count: Int) {
-                guard file.accessors.indices.contains(id) else { throw invalid }
-                let a = file.accessors[id]
-                guard a.sparse == nil, file.bufferViews.indices.contains(a.bufferView),
-                      (1...limit).contains(a.count) else { throw invalid }
-                let v = file.bufferViews[a.bufferView]
-                let offset = v.byteOffset ?? 0, shift = a.byteOffset ?? 0
-                let size: Int
-                switch (a.type, a.componentType, positions) {
-                case ("VEC3", 5126, true): size = 12
-                case ("SCALAR", 5121, false): size = 1
-                case ("SCALAR", 5123, false): size = 2
-                case ("SCALAR", 5125, false): size = 4
-                default: throw invalid
-                }
-                let stride = v.byteStride ?? size
-                guard v.buffer == 0, (0...word(end)).contains(offset), v.byteLength >= size,
-                      v.byteLength <= word(end) - offset, (0...v.byteLength).contains(shift),
-                      (size...252).contains(stride), (a.count-1)*stride + size <= v.byteLength-shift
-                else { throw invalid }
-                return (base + offset + shift, stride, size, a.count)
-            }
-            var points: [SIMD3<Float>] = []
-            for mesh in file.meshes {
-                for p in mesh.primitives {
-                    guard (p.mode ?? 4) == 4, let id = p.attributes["POSITION"] else { throw invalid }
-                    let verts = try access(id, positions: true)
-                    let indices = try p.indices.map { try access($0, positions: false) }
-                    let count = indices?.count ?? verts.count
-                    guard count.isMultiple(of: 3), points.count + count <= limit else { throw invalid }
-                    for index in 0..<count {
-                        var vertex = index
-                        if let indices {
-                            let at = indices.start + index * indices.stride
-                            switch indices.bytes {
-                            case 1: vertex = Int(raw[at])
-                            case 2: vertex = Int(UInt16(littleEndian: raw.loadUnaligned(fromByteOffset: at, as: UInt16.self)))
-                            default: vertex = word(at)
-                            }
-                        }
-                        guard vertex < verts.count else { throw invalid }
-                        let start = verts.start + vertex * verts.stride
-                        points.append([Float(bitPattern: UInt32(word(start))), Float(bitPattern: UInt32(word(start + 4))),
-                                       Float(bitPattern: UInt32(word(start + 8)))])
-                    }
-                }
-            }
-            return try packed(points)
+            return try EditorGLB(file: file, bytes: UnsafeRawBufferPointer(rebasing: raw[base...])).load()
         }
     }
 }
-

@@ -73,7 +73,7 @@ final class WallpaperEditorWindowController: NSObject, NSWindowDelegate {
     }
 
     private func route(_ event: NSEvent) -> Bool {
-        guard let window, let session, event.window === window, window.isKeyWindow,
+        guard let window, let session, session.web == nil, event.window === window, window.isKeyWindow,
               window.attachedSheet == nil, NSApp.modalWindow == nil,
               let command = EditorLayerCommand(event, responder: window.firstResponder) else { return false }
         // Do not fall through to the application's undo manager during a save.

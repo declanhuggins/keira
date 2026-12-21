@@ -99,7 +99,8 @@ struct WallpaperEditorCanvas: NSViewRepresentable {
         context.coordinator.syncViewport(view, zoom: viewport.zoom, pan: viewport.pan)
         context.coordinator.sync(view, state: Snapshot(project: session.project, selection: session.selectedID,
             position: session.position, started: session.started, simulate: session.simulateAudio,
-            interactive: session.interactive, soloID: soloID))
+            interactive: session.interactive, soloID: soloID,
+            propertyPreview: session.interactive ? session.propertyPreview : [:]))
     }
 
     static func dismantleNSView(_ view: WKWebView, coordinator: Coordinator) {
@@ -117,6 +118,7 @@ struct WallpaperEditorCanvas: NSViewRepresentable {
         let simulate: Bool
         var interactive = false
         var soloID: UUID?
+        var propertyPreview: [String: JSONValue] = [:]
     }
 
     @MainActor
@@ -176,7 +178,7 @@ struct WallpaperEditorCanvas: NSViewRepresentable {
             sending = true
             pending = false
             let added = state.project.assets.filter { available[$0.key] != $0.value }
-            let cursor = session.cursor(at: Date())
+            let cursor = state.started == nil ? state.position : session.cursor(at: Date())
             Task { @MainActor [weak self, weak view] in
                 guard let self, let view else { return }
                 defer {
@@ -188,13 +190,16 @@ struct WallpaperEditorCanvas: NSViewRepresentable {
                         String(decoding: try JSONEncoder().encode(added), as: UTF8.self)
                     }.value
                     let scene = String(decoding: try JSONEncoder().encode(state.project.scene), as: UTF8.self)
+                    let controls = state.propertyPreview.isEmpty ? [] : state.project.scene.webControls
                     let arguments: [String:Any] = [
+                        "controls": String(decoding: try JSONEncoder().encode(controls), as: UTF8.self),
+                        "values": String(decoding: try JSONEncoder().encode(state.propertyPreview), as: UTF8.self),
                         "scene": scene, "assets": media, "selection": state.selection?.uuidString as Any? ?? NSNull(),
                         "position": cursor, "running": state.started != nil, "simulate": state.simulate,
                         "interactive": state.interactive, "soloID": state.soloID?.uuidString as Any? ?? NSNull()
                     ]
                     let message = try await view.callAsyncJavaScript(
-                        "return window.keiraEditor.update(JSON.parse(scene),JSON.parse(assets),selection,position,running,simulate,interactive,soloID);",
+                        "return window.keiraEditor.update(JSON.parse(scene),JSON.parse(assets),selection,position,running,simulate,interactive,soloID,JSON.parse(controls),JSON.parse(values));",
                         arguments: arguments, in: nil, contentWorld: .page)
                     available = state.project.assets
                     self.session?.renderError = message as? String ?? ""

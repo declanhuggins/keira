@@ -88,10 +88,17 @@ enum EditorMedia {
         let media: EditorAsset
         var layer: EditorLayer
         switch ext {
-        case "obj", "glb":
-            let packed = try ext == "obj" ? EditorMesh.obj(bytes) : EditorMesh.glb(bytes)
-            media = EditorAsset(kind: .model, bytes: packed)
+        case "obj", "glb", "fbx":
+            switch ext {
+            case "fbx": media = EditorAsset(kind: .model, bytes: try EditorFBX.mesh(bytes))
+            case "glb": media = try EditorMesh.glbAsset(bytes)
+            default: media = EditorAsset(kind: .model, bytes: try EditorMesh.obj(bytes))
+            }
             layer = .make(.model, name: name)
+            if let rig = media.rig, !rig.clips.isEmpty {
+                layer.modelMotion = EditorModelMotion()
+                layer.speed = 0
+            }
             layer.pose.width = min(95, 70 * Double(project.scene.height) / Double(project.scene.width))
             layer.pose.height = min(95, layer.pose.width * Double(project.scene.width) / Double(project.scene.height))
         case "mp4", "m4v":
@@ -116,5 +123,5 @@ enum EditorMedia {
         return output
     }
 
-    static let modelExtensions = ["obj", "glb"]
+    static let modelExtensions = ["obj", "glb", "fbx"]
 }

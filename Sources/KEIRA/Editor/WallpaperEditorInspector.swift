@@ -4,8 +4,42 @@ struct WallpaperEditorInspector: View {
     @Bindable var session: EditorSession
     private static let fonts = NSFontManager.shared.availableFontFamilies.sorted()
 
+    @State private var paintedMask: EditorPaintedMask?
+    @State private var testing = false
+    @State private var wasInteractive = false
+
     var body: some View {
+        VStack(spacing: 0) {
+            if testing {
+                EditorWebPropertyTest(session: session, done: endTest)
+            } else {
+                inspector
+            }
+        }
+        .onChange(of: session.interactive) { if !session.interactive { endTest() } }
+        .onChange(of: session.documentID) { endTest() }
+        .onDisappear { endTest() }
+        .sheet(item: $paintedMask) { mask in
+            EditorPaintMaskSheet(mask: mask) { try session.applyPaintedMask(mask, to: mask.id) }
+        }
+    }
+
+    private func endTest() {
+        guard testing else { return }
+        testing = false
+        session.propertyPreview.removeAll()
+        if !wasInteractive { session.interactive = false }
+    }
+
+    private var inspector: some View {
         Form {
+            if session.project.scene.controlCount > 1 {
+                Button("Test Controls", systemImage: "slider.horizontal.3") {
+                    wasInteractive = session.interactive
+                    session.interactive = true
+                    testing = true
+                }
+            }
             if let layer = session.selected {
                 Section("Layer") {
                     TextField("Name", text: session.layerBinding(layer, \.name))
@@ -33,8 +67,8 @@ struct WallpaperEditorInspector: View {
                     number("Glow", session.layerBinding(layer, \.glow), 0...50)
                     number("Parallax", session.layerBinding(layer, \.parallax), 0...20)
                     number("Audio pulse", session.layerBinding(layer, \.audio), 0...1)
-                    Toggle("Expose visibility in playback settings", isOn: session.layerBinding(layer, \.exposesVisibility))
                 }.disabled(layer.locked)
+                EditorWebPropertiesInspector(session: session, layer: layer).id(layer.id)
             }
             Section("Canvas") {
                 TextField("Title", text: session.sceneBinding(\.title))
@@ -76,13 +110,25 @@ struct WallpaperEditorInspector: View {
                 ForEach(EditorLayer.Mask.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
             }
         }
+        if layer.kind == .image {
+            EditorPuppetButton(session: session, layer: layer).id(layer.id)
+            Button("Paint Mask…", systemImage: "paintbrush") {
+                do { paintedMask = try EditorPaintedMask(project: session.project, layerID: layer.id) }
+                catch { session.present(error) }
+            }
+        }
         Menu("Apply Image Effect") {
             Button("Waves") { session.edit("Apply Waves") { $0.fragment = EditorLayer.waves } }
             Button("RGB Split") { session.edit("Apply RGB Split") { $0.fragment = EditorLayer.splitRGB } }
             Button("Desaturate") { session.edit("Desaturate") { $0.fragment = EditorLayer.desaturate } }
             Divider()
             Button("Edit Shader…") { session.showCode = true }
-            Button("Remove Effect") { session.edit("Remove Effect") { $0.fragment = "" } }
+            Button("Remove Effect") {
+                session.edit("Remove Effect") {
+                    $0.fragment = ""
+                    $0.bindings.removeAll { $0.field == .strength || $0.field == .speed }
+                }
+            }
         }
         if !layer.fragment.isEmpty {
             number("Strength", session.layerBinding(layer, \.strength), 0...1)
@@ -104,8 +150,42 @@ struct WallpaperEditorInspector: View {
     @ViewBuilder
     private func content(for layer: EditorLayer) -> some View {
         switch layer.kind {
-        case .text, .clock:
+        case .spectrum:
+            Picker("Layout", selection: session.layerBinding(layer, \.visualization.style)) {
+                ForEach(EditorSpectrum.Style.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
+            }
+            Picker("Channel", selection: session.layerBinding(layer, \.visualization.channel)) {
+                ForEach(EditorSpectrum.Channel.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
+            }
+            integer("Bars", session.layerBinding(layer, \.visualization.bars), 4...64)
+            number("Gain", session.layerBinding(layer, \.visualization.gain), 0.1...8)
+            number("Spacing", session.layerBinding(layer, \.visualization.gap), 0...0.9)
+            number("Smoothing", session.layerBinding(layer, \.visualization.smoothing), 0...0.95)
+            Text("Use Simulate Audio and Play to animate sample bars. Playback needs audio response enabled.")
+                .font(.caption).foregroundStyle(.secondary)
+        case .text, .clock, .nowPlaying:
+            if layer.kind == .nowPlaying {
+                Picker("Show", selection: session.layerBinding(layer, \.trackInformation)) {
+                    ForEach(EditorMediaField.allCases, id: \.self) { Text($0.label).tag($0) }
+                }
+                TextField("Fallback", text: session.layerBinding(layer, \.text))
+                if layer.trackInformation == .albumArt {
+                    Button("Fit Square to Height") {
+                        var pose = layer.sample(session.position)
+                        let scene = session.project.scene
+                        let width = pose.height * Double(scene.height) / Double(scene.width)
+                        pose.width = min(EditorPose.sizeRange.upperBound, max(EditorPose.sizeRange.lowerBound, width))
+                        session.setPose(pose)
+                    }.disabled(session.playing)
+                    Text("The preview uses sample artwork. Playback uses the fallback when media integration is off or no cover is available.")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Text("The preview uses sample music details. Playback uses the fallback when media integration is off or nothing is playing.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
             if layer.kind == .text {
+                EditorLetteringControls(session: session, layer: layer)
                 TextField("Text", text: session.layerBinding(layer, \.text), axis: .vertical)
                     .lineLimit(1...6)
             }
@@ -125,6 +205,23 @@ struct WallpaperEditorInspector: View {
             number("Speed", session.layerBinding(layer, \.speed), -5...5)
             number("Wind", session.layerBinding(layer, \.wind), -1...1)
         case .model:
+            if let id = layer.asset, let rig = session.project.assets[id.uuidString]?.rig, !rig.clips.isEmpty {
+                Picker("Animation", selection: session.layerBinding(layer, \.motionSettings.clip)) {
+                    Text("Rest Pose").tag(-1)
+                    ForEach(rig.clips.indices, id: \.self) { i in
+                        Text(rig.clips[i].name).tag(i)
+                    }
+                }
+                if rig.clips.indices.contains(layer.motionSettings.clip) {
+                    let clip = rig.clips[layer.motionSettings.clip]
+                    LabeledContent("Clip length", value: "\(clip.duration.formatted()) s")
+                    Picker("Playback", selection: session.layerBinding(layer, \.motionSettings.mode)) {
+                        ForEach(EditorModelMotion.Mode.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
+                    }
+                    number("Rate", session.layerBinding(layer, \.motionSettings.rate), -4...4)
+                    number("Offset", session.layerBinding(layer, \.motionSettings.offset), 0...1)
+                }
+            }
             number("Tilt (°)", session.layerBinding(layer, \.tilt), -180...180)
             number("Yaw (°)", session.layerBinding(layer, \.yaw), -360...360)
             number("Turns", session.layerBinding(layer, \.speed), -5...5)

@@ -155,13 +155,14 @@ extension WallpaperProject {
         switch kind {
         case .scene, .image: return true
         case .video: return ["mp4", "m4v"].contains(entryURL?.pathExtension.lowercased() ?? "")
-        case .web: return FileManager.default.fileExists(atPath: directoryURL.appendingPathComponent("Source.keira").path)
+        case .web: return entryURL.map(EditorWebProject.isHTML) == true
         default: return false
         }
     }
 }
 
 enum EditorWallpaperImport: Sendable {
+    case web(EditorWebProject)
     case packed(EditorSceneCopy)
     case draft(EditorSceneImport)
 
@@ -188,7 +189,9 @@ enum EditorWallpaperImport: Sendable {
             return .packed(try EditorSceneCopy(project))
         }
         if project.kind == .web {
-            return try draftCopy(EditorFiles.load(folder.appendingPathComponent("Source.keira")))
+            let draft = folder.appendingPathComponent("Source.keira")
+            if FileManager.default.fileExists(atPath: draft.path) { return try draftCopy(EditorFiles.load(draft)) }
+            return .web(try EditorWebProject(source: url))
         }
         var result = try EditorSceneImport.load(url)
         if project.contentRating.isRestrictedMatureContent { result.project.scene.rating = project.contentRating.title }

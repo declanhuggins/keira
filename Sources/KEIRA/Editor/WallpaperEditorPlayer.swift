@@ -8,7 +8,13 @@ enum EditorPlayer {
         let payload: String
         if let project {
             try project.validate()
-            payload = String(decoding: try JSONEncoder().encode(project), as: UTF8.self)
+            struct Source: Encodable {
+                let scene: EditorScene
+                let assets: [String: EditorAsset]
+                let controls: [EditorWebControl]
+            }
+            let source = Source(scene: project.scene, assets: project.assets, controls: project.scene.webControls)
+            payload = String(decoding: try JSONEncoder().encode(source), as: UTF8.self)
                 .replacingOccurrences(of: "<", with: #"\u003c"#)
         } else {
             payload = "null"
@@ -35,10 +41,12 @@ enum EditorPlayer {
       const guides=editor ? document.body.appendChild(document.createElement('div')) : null;
       const notify = obj => { if (editor) window.webkit?.messageHandlers?.editorEvent?.postMessage(obj); };
       let scene, play=false, cursor=0, last=0, handle=0, clockTimer=0, selected=null, drag=null, beat=0;
-      let motion=1, fps=60, audio=false, pointer=[0.5,0.5], overrides={};
+      let motion=1, fps=60, audio=false, pointer=[0.5,0.5], authored;
+      const overrides=new Map();
       const assets=new Map(), programs=new Map(), errors=new Map(), textures=new Map();
       const glCanvas=document.createElement('canvas');
       let gl;
+      \#(modelPlayer)
       const cssColor = n => '#' + n.toString(16).padStart(6,'0');
       const lerp = (a,b,t) => a+(b-a)*t;
       const clamp = (x,low,high) => Math.min(high, Math.max(low,x));
@@ -55,6 +63,17 @@ enum EditorPlayer {
           if (a.curve==='smooth') u=u*u*(3-2*u);
           const result={};
           for (const k of Object.keys(a.pose)) result[k]=lerp(a.pose[k],b.pose[k],u);
+          if (a.curve==='path') {
+            const first=keys[0].pose, last=keys[keys.length-1].pose;
+            const loop=keys.length>3 && Object.keys(first).every(k=>first[k]===last[k]) &&
+              keys.some(key=>key.pose.x!==first.x || key.pose.y!==first.y);
+            const prev=keys[i-2]?.pose ?? (loop ? keys[keys.length-2].pose : first);
+            const next=keys[i+1]?.pose ?? (loop ? keys[1].pose : last);
+            for (const k of ['x','y']) {
+              const p=prev[k], q=a.pose[k], r=b.pose[k], s=next[k];
+              result[k]=clamp(q+.5*u*((r-p)+u*((2*p-5*q+4*r-s)+u*(3*(q-r)+s-p))),-100,200);
+            }
+          }
           return result;
         }
         return keys[keys.length-1].pose;
@@ -74,10 +93,11 @@ enum EditorPlayer {
         const width=scene.width*scale, height=scene.height*scale;
         const shift=interactive ? layer.parallax : 0;
         const pulse=1+beat*layer.audio*0.4;
-        return {x:(canvas.width-width)/2+width*(p.x+(pointer[0]-.5)*shift)/100,
-                y:(canvas.height-height)/2+height*(p.y-(pointer[1]-.5)*shift)/100,
+        const opacity=layer.opacity==null ? p.opacity : (layer.keys.length ? p.opacity*layer.opacity : layer.opacity);
+        return {x:(canvas.width-width)/2+width*(p.x+(layer.offsetX??0)+(pointer[0]-.5)*shift)/100,
+                y:(canvas.height-height)/2+height*(p.y+(layer.offsetY??0)-(pointer[1]-.5)*shift)/100,
                 w:p.width*width*pulse/100, h:p.height*height*pulse/100,
-                angle:p.rotation*Math.PI/180,opacity:p.opacity,scale};
+                angle:p.rotation*Math.PI/180,opacity,scale};
       }
       function report(id,message) {
         if (errors.get(id)===message) return;
@@ -89,6 +109,9 @@ enum EditorPlayer {
         if (!item) return;
         if (item.program) gl.deleteProgram(item.program);
         if (item.buffer) gl.deleteBuffer(item.buffer);
+        if (item.warp) { gl.deleteBuffer(item.warp); gl.deleteBuffer(item.faces); }
+        if (item.weights) gl.deleteBuffer(item.weights);
+        if (item.palette) gl.deleteTexture(item.palette);
         programs.delete(id);
         report(id,null);
       }
@@ -115,25 +138,30 @@ enum EditorPlayer {
         gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,media);
         return true;
       }
+      \#(EditorPuppet.runtime)
+      \#(EditorLettering.runtime)
       function programFor(l) {
         const old=programs.get(l.id);
-        if (old && old.fragment===l.fragment && old.asset===l.asset && old.mask===l.mask && old.channel===l.maskChannel) return old;
+        if (old && old.puppet===!!l.puppet && old.fragment===l.fragment && old.asset===l.asset && old.mask===l.mask && old.channel===l.maskChannel) return old;
         release(l.id);
-        const item={fragment:l.fragment,asset:l.asset,mask:l.mask,channel:l.maskChannel};
+        const item={puppet:!!l.puppet,fragment:l.fragment,asset:l.asset,mask:l.mask,channel:l.maskChannel};
         programs.set(l.id,item);
         const model=l.kind==='model';
+        const rig=model && assets.get(l.asset)?.rig;
         const vertex=model ? `
           layout(location=0) in vec3 position;
           layout(location=1) in vec3 normal;
           uniform float yaw,tilt;
+          ${rig?skinDeclarations:''}
           out vec3 N;
           void main(){
             float c=cos(yaw),s=sin(yaw),a=cos(tilt),b=sin(tilt);
             mat3 rot=mat3(1,0,0,0,a,b,0,-b,a)*mat3(c,0,-s,0,1,0,s,0,c);
             vec3 p=rot*position;
             N=rot*normal;
+            ${rig?skinPosition:''}
             gl_Position=vec4(p.xy,-p.z*.5,1.12-p.z*.35);
-          }` : `
+          }` : l.puppet ? puppetVertex : `
           out vec2 uv;
           void main(){
             uv=vec2((gl_VertexID<<1)&2,gl_VertexID&2);
@@ -185,13 +213,14 @@ enum EditorPlayer {
           if(model) {
             item.buffer=gl.createBuffer();
             gl.bindBuffer(gl.ARRAY_BUFFER,item.buffer);
-            const vertices=assets.get(l.asset);
+            const vertices=assets.get(l.asset).bytes;
             gl.bufferData(gl.ARRAY_BUFFER,vertices,gl.STATIC_DRAW);
             item.count=vertices.byteLength/24;
+            if(rig) setupRig(item,rig);
           }
           item.program=program;
           item.uniform={};
-          for(const name of ['time','phase','beat','color','resolution','pointer','yaw','tilt','source','matteImage','strength']) {
+          for(const name of ['time','phase','beat','color','resolution','pointer','yaw','tilt','localFrame','worldFrame','palette','source','matteImage','strength']) {
             item.uniform[name]=gl.getUniformLocation(program,name);
           }
         } catch(e) {
@@ -221,7 +250,9 @@ enum EditorPlayer {
           }
           gl.uniform1f(u.yaw,l.yaw*Math.PI/180+cursor*2*Math.PI*l.speed);
           gl.uniform1f(u.tilt,l.tilt*Math.PI/180);
+          if(p.rig) bindRig(p,l);
           gl.drawArrays(gl.TRIANGLES,0,p.count);
+          if(p.rig) { gl.disableVertexAttribArray(2); gl.disableVertexAttribArray(3); }
           gl.disableVertexAttribArray(0); gl.disableVertexAttribArray(1);
         } else {
           gl.disable(gl.DEPTH_TEST);
@@ -236,9 +267,11 @@ enum EditorPlayer {
           gl.uniform1f(u.beat,beat*l.audio);
           gl.uniform2f(u.pointer,...pointer);
           gl.uniform2f(u.resolution,width,height);
-          gl.drawArrays(gl.TRIANGLES,0,3);
+          if(l.puppet) drawPuppet(p,l,w,h);
+          else gl.drawArrays(gl.TRIANGLES,0,3);
         }
-        ctx.drawImage(glCanvas,0,canvas.height-height,width,height,0,0,w,h);
+        const margin=l.puppet ? .25 : 0;
+        ctx.drawImage(glCanvas,0,canvas.height-height,width,height,-w*margin,-h*margin,w*(1+2*margin),h*(1+2*margin));
       }
       function particles(l,w,h,scale,t) {
         const rain=l.particle==='rain', stars=l.particle==='stars', up=l.particle==='embers';
@@ -256,6 +289,56 @@ enum EditorPlayer {
           ctx.fill();
         }
       }
+      // The editor never registers host listeners. Show synthetic frequencies
+      // while positioning the layer, and advance them with Simulate Audio.
+      const spectra=new Map();
+      function levels(l,bins) {
+        const {bars,channel,smoothing,gain}=l.spectrum;
+        let data=spectra.get(l.id);
+        if(!data || data.length!==bars) { data=new Float32Array(bars); spectra.set(l.id,data); }
+        for(let i=0;i<bars;i++) {
+          let peak=0;
+          const end=Math.floor((i+1)*64/bars);
+          for(let j=Math.floor(i*64/bars);j<end;j++) {
+            const sample=channel==='left' ? bins[j] : channel==='right' ? bins[j+64] : Math.max(bins[j],bins[j+64]);
+            if(Number.isFinite(sample)) peak=Math.max(peak,sample);
+          }
+          const target=clamp(peak*gain,0,1);
+          data[i]=target>=data[i] ? target : lerp(target,data[i],smoothing);
+        }
+      }
+      function spectrum(l,w,h) {
+        const {bars,gap,style,gain,channel}=l.spectrum;
+        const data=spectra.get(l.id);
+        if(!editor && !data) return;
+        const phase=audio ? cursor*Math.PI*2 : 0;
+        const radius=Math.min(w,h)/2;
+        ctx.beginPath();
+        for(let i=0;i<bars;i++) {
+          const sample=editor ? clamp(gain*(.15+.39*random(i+2))*(.7+.3*Math.sin(i*.68+phase*5+
+            (channel==='right'?1.5:channel==='left'?0:.75))),0,1) : (data[i]??0);
+          if(style==='radial') {
+            const angle=i*2*Math.PI/bars;
+            const step=1.2*Math.PI*radius/bars;
+            ctx.save();
+            ctx.translate(w/2,h/2); ctx.rotate(angle);
+            ctx.rect(-step*(1-gap)/2,-radius*(.40+.6*sample),step*(1-gap),radius*.6*sample);
+            ctx.restore();
+          } else {
+            const step=w/bars, height=h*sample;
+            ctx.rect(step*(i+gap/2),(h-height)*(style==='centered'?.5:1),step*(1-gap),height);
+          }
+        }
+        ctx.fill();
+      }
+      let media=editor ? {title:'Northern Lights',artist:'Example Artist',albumTitle:'Midnight Skies'} : {};
+      let mediaEnabled=true, stopped=false;
+      \#(albumArt)
+      function mediaText(l) {
+        if(!mediaEnabled || stopped) return l.text;
+        return (l.mediaField==='titleAndArtist' ? [media.title,media.artist].filter(Boolean).join(' — ') :
+          media[l.mediaField]) || l.text;
+      }
       function layerContent(l,b) {
         const {w,h}=b, t=cursor*scene.duration*l.speed;
         if(l.crop!=='none') {
@@ -269,7 +352,7 @@ enum EditorPlayer {
         if(l.glow) { ctx.shadowBlur=l.glow*b.scale; ctx.shadowColor=ctx.fillStyle; }
         switch(l.kind) {
         case 'image': case 'video': {
-          if(l.fragment || l.mask) { gpu(l,w,h,t); break; }
+          if(l.fragment || l.mask || l.puppet) { gpu(l,w,h,t); break; }
           const asset=assets.get(l.asset);
           if (asset && (l.kind==='image'?asset.naturalWidth:asset.readyState>=2)) ctx.drawImage(asset,0,0,w,h);
           break;
@@ -283,9 +366,13 @@ enum EditorPlayer {
             ctx.fill();
           }
           break;
-        case 'text': case 'clock': {
+        case 'spectrum': spectrum(l,w,h); break;
+        case 'text': case 'clock': case 'nowPlaying': {
           ctx.textAlign='center';ctx.textBaseline='middle';
-          const lines=l.kind==='clock'?[new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})]:l.text.split('\n');
+          if(l.kind==='nowPlaying' && l.mediaField==='albumArt' && drawCover(w,h)) break;
+          const text=l.kind==='nowPlaying' ? mediaText(l) : l.text;
+          if(l.lettering) { drawLettering(l,w,h,text); break; }
+          const lines=l.kind==='clock'?[new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})]:text.split('\n');
           const step=h/lines.length;
           ctx.font='600 '+step*.82+'px '+JSON.stringify(l.font)+', sans-serif';
           lines.forEach((line,i)=>ctx.fillText(line,w/2,step*(i+.5),w));
@@ -295,7 +382,49 @@ enum EditorPlayer {
         case 'shader': case 'model': gpu(l,w,h,t); break;
         }
       }
-      const shown=l=>solo ? l.id===solo : (overrides['layer'+l.id.replaceAll('-','')] ?? l.visible);
+      const shown=l=>solo ? l.id===solo : l.visible;
+      // Only the draft's typed bindings can assign values. A host event contains
+      // just the changed properties, and never chooses a layer or field name.
+      function readValue(p,v) {
+        switch(p.kind) {
+        case 'bool': if(typeof v==='boolean') return v; break;
+        case 'textinput':
+          if(typeof v==='string' && v.length<=4096 && new TextEncoder().encode(v).length<=4096) return v;
+          break;
+        case 'combo': if(p.options.some(o=>o.value===v)) return v; break;
+        case 'slider':
+          if(Number.isFinite(v)) return clamp(p.rawConfiguration.fraction?v:Math.round(v),p.minimum,p.maximum);
+          break;
+        case 'color':
+          if(typeof v!=='string' || !v.trim() || v.length>128) break;
+          const rgb=v.trim().split(/\s+/).map(Number);
+          if(rgb.length===3 && rgb.every(Number.isFinite))
+            return rgb.reduce((n,c)=>n*256+Math.round(clamp(c,0,1)*255),0);
+          break;
+        }
+      }
+      function applyControls(controls,values,preview) {
+        if(preview) overrides.clear();
+        for(const {property:p} of controls) {
+          if(!Object.hasOwn(values,p.id)) continue;
+          const v=preview ? values[p.id] : values[p.id]?.value;
+          if(v===null || v===p.value) overrides.delete(p.id);
+          else {
+            const parsed=readValue(p,v);
+            if(parsed!==undefined) overrides.set(p.id,parsed);
+          }
+        }
+        if(!overrides.size) { scene=authored; return; }
+        const layers=authored.layers.map(l=>l.spectrum ? {...l,spectrum:{...l.spectrum}} : {...l});
+        const targets=new Map(layers.map(l=>[l.id,l]));
+        for(const {layer,field,property:p} of controls) {
+          if(!overrides.has(p.id)) continue;
+          const target=targets.get(layer);
+          const destination=target.spectrum && Object.hasOwn(target.spectrum,field) ? target.spectrum : target;
+          destination[field]=overrides.get(p.id);
+        }
+        scene={...authored,layers};
+      }
       function transform(b) {
         ctx.translate(b.x,b.y);
         ctx.rotate(b.angle);
@@ -360,16 +489,19 @@ enum EditorPlayer {
       function scheduleClock(){
         clockTimer=setTimeout(()=>{draw(); scheduleClock();},60010-Date.now()%60000);
       }
-      function transport(value,position) {
-        play=value; last=0;
-        if(position!=null) cursor=position;
+      function scheduleFrames() {
         clearTimeout(clockTimer);
-        const animate=editor || scene.layers.some(l=>l.keys.length>1 || l.audio || l.parallax || l.fragment ||
-          l.kind==='video' || (l.speed && (l.kind==='particles'||l.kind==='model')));
+        const animate=editor || scene.layers.some(l=>l.keys.length>1 || l.puppet || l.lettering?.scroll || l.audio || l.parallax || l.fragment ||
+          (l.modelMotion?.clip>=0 && l.modelMotion.rate!==0) || l.kind==='video' || (l.kind==='spectrum' && audioEnabled) || (l.speed && (l.kind==='particles'||l.kind==='model')));
         if(!play || !animate) {
           cancelAnimationFrame(handle); handle=0;
           if(play && scene.layers.some(l=>l.kind==='clock')) scheduleClock();
-        } else if(!handle) handle=requestAnimationFrame(tick);
+        } else if(!handle) { last=0; handle=requestAnimationFrame(tick); }
+      }
+      function transport(value,position) {
+        play=value; last=0;
+        if(position!=null) cursor=position;
+        scheduleFrames();
         for(const a of assets.values()) {
           if (!(a instanceof HTMLVideoElement)) continue;
           if(position!=null && Number.isFinite(a.duration)) a.currentTime=(position*scene.duration)%a.duration;
@@ -377,20 +509,21 @@ enum EditorPlayer {
         }
         draw();
       }
-      function update(graph,added,selection,position,running,simulate,preview=false,isolate=null) {
+      function update(graph,added,selection,position,running,simulate,preview=false,isolate=null,controls=[],values={}) {
         if(editor) {
           if(running || interactive!==preview || solo!==isolate) drag=null;
           solo=graph.layers.some(l=>l.id===isolate) ? isolate : null;
           interactive=preview;
           if(!interactive) pointer=[.5,.5];
         }
-        scene=graph; selected=selection; audio=simulate;
+        authored=scene=graph; selected=selection; audio=simulate;
+        if(editor) applyControls(controls,values,true);
         if(editor && !audio) beat=0;
         for(const id of programs.keys()) {
-          if(!scene.layers.some(l=>l.id===id && l.visible && (l.kind==='model'||l.kind==='shader'||l.fragment||l.mask))) release(id);
+          if(!scene.layers.some(l=>l.id===id && l.visible && (l.kind==='model'||l.kind==='shader'||l.fragment||l.mask||l.puppet))) release(id);
         }
         for(const [id,texture] of textures) {
-          if(!scene.layers.some(l=>l.mask===id || (l.asset===id && (l.fragment||l.mask)))) {
+          if(!scene.layers.some(l=>l.mask===id || (l.asset===id && (l.fragment||l.mask||l.puppet)))) {
             gl.deleteTexture(texture); textures.delete(id);
           }
         }
@@ -405,7 +538,8 @@ enum EditorPlayer {
           if(data.kind==='model') {
             const binary=atob(data.bytes), bytes=new Uint8Array(binary.length);
             for(let i=0;i<bytes.length;i++) bytes[i]=binary.charCodeAt(i);
-            assets.set(id,bytes);
+            if(data.rig) data.rig.influences=Uint8Array.from(atob(data.rig.influences),c=>c.charCodeAt(0));
+            assets.set(id,{bytes,rig:data.rig});
           } else {
             const video=data.kind==='video', a=video?document.createElement('video'):new Image();
             let type=data.bytes.startsWith('/9j/')?'image/jpeg':'image/png';
@@ -469,6 +603,7 @@ enum EditorPlayer {
       };
       canvas.onpointercancel=()=>{ drag=null; draw(); };
       window.addEventListener('resize',resize);
+      let audioEnabled=true;
       if(editor) {
         document.body.style.background='#171717';
         // Zooming out reveals origins beyond the wallpaper crop. Route the
@@ -485,30 +620,61 @@ enum EditorPlayer {
           if(drag) drag=null;
           if(!play) draw();
         },poster(){
-          const prev=selected, isolated=solo, previousPointer=pointer;
-          selected=null; solo=null; pointer=[.5,.5];
+          const prev=selected, isolated=solo, previousPointer=pointer, previousScene=scene;
+          selected=null; solo=null; pointer=[.5,.5]; scene=authored;
           try {
             draw();
             const target=document.createElement('canvas');
             target.width=640;target.height=Math.min(1280,Math.max(1,Math.round(640*canvas.height/canvas.width)));
             target.getContext('2d').drawImage(canvas,0,0,target.width,target.height);
             return target.toDataURL('image/jpeg',.9).split(',')[1];
-          } finally { selected=prev; solo=isolated; pointer=previousPointer; draw(); }
+          } finally { selected=prev; solo=isolated; pointer=previousPointer; scene=previousScene; draw(); }
         }};
       } else {
         update(draft.scene,draft.assets,null,0,true,false);
         delete draft.assets;
-        if(scene.layers.some(l=>l.audio>0)) window.wallpaperRegisterAudioListener?.(bins=>{
-          beat=clamp(Math.max(...bins.slice(0,16)),0,1);
+        if(scene.layers.some(l=>l.kind==='nowPlaying')) {
+          window.wallpaperRegisterMediaStatusListener?.(event=>{
+            artworkAllowed=mediaEnabled=event?.enabled===true;
+            if(!mediaEnabled) media={};
+            syncCover();
+            draw();
+          });
+          window.wallpaperRegisterMediaPropertiesListener?.(event=>{
+            media={};
+            if(mediaEnabled) for(const key of ['title','artist','albumTitle']) {
+              if(typeof event?.[key]==='string') media[key]=event[key].slice(0,512).replace(/[\r\n]/g,' ');
+            }
+            if(play) draw();
+          });
+          window.wallpaperRegisterMediaPlaybackListener?.(event=>{
+            stopped=event?.state===(window.wallpaperMediaIntegration?.PLAYBACK_STOPPED??0);
+            syncCover();
+            draw();
+          });
+        }
+        if(scene.layers.some(l=>l.audio>0 || l.kind==='spectrum')) window.wallpaperRegisterAudioListener?.(bins=>{
+          if(!play || !audioEnabled || bins?.length!==128) return;
+          // The two stereo channels occupy separate 64-bin ranges.
+          let bass=0;
+          for(let i=0;i<16;i++) bass=Math.max(bass,bins[i],bins[i+64]);
+          beat=Number.isFinite(bass) ? clamp(bass,0,1) : 0;
+          for(const l of scene.layers) if(l.kind==='spectrum') levels(l,bins);
         });
         window.wallpaperPropertyListener={
           applyUserProperties(props){
-            if(props.motion) motion=clamp(Number(props.motion.value)||0,0,3);
-            for(const key of Object.keys(props)) if(key.startsWith('layer')) overrides[key]=!!props[key].value;
+            if(Number.isFinite(props.motion?.value)) motion=clamp(props.motion.value,0,3);
+            if(typeof props.audioprocessing?.value==='boolean') {
+              audioEnabled=props.audioprocessing.value;
+              if(!audioEnabled) { beat=0; spectra.clear(); }
+            }
+            applyControls(draft.controls,props,false);
+            syncCover();
+            scheduleFrames();
             draw();
           },
-          applyGeneralProperties(props){ if(props.fps) fps=clamp(props.fps,1,120); },
-          setPaused(value){ transport(!value,null); }
+          applyGeneralProperties(props){ if(Number.isFinite(props.fps)) fps=clamp(props.fps,1,120); },
+          setPaused(value){ if(value) { beat=0; spectra.clear(); } transport(!value,null); }
         };
       }
     })();

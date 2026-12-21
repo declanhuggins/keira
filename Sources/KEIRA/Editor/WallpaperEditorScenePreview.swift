@@ -1,4 +1,5 @@
 import SwiftUI
+import CoreImage
 import IOSurface
 
 /// The editor owns one muted, isolated renderer. Finish each project switch
@@ -10,6 +11,7 @@ final class EditorScenePreview {
     private(set) var updating = false
     private(set) var paused = false
     @ObservationIgnored var soloID: Int?
+    @ObservationIgnored var options: EditorSceneOptions?
     @ObservationIgnored private var interactive = false
     @ObservationIgnored private var pointerEnabled = false
     @ObservationIgnored private var pressed = false
@@ -20,6 +22,8 @@ final class EditorScenePreview {
     @ObservationIgnored private var pending: [EditorSceneLayout.Layer]?
     @ObservationIgnored private var project: WallpaperProject?
     @ObservationIgnored private var surfaceID: UInt32?
+    @ObservationIgnored private var rendered: (image: CIImage, layers: [EditorSceneLayout.Layer], options: EditorSceneOptions?)?
+
     @ObservationIgnored private var copy: EditorSceneCopy?
     @ObservationIgnored private weak var store: WallpaperStore?
 
@@ -61,9 +65,10 @@ final class EditorScenePreview {
                 var candidate: WallpaperProject?
                 defer { if let candidate { try? FileManager.default.removeItem(at: candidate.directoryURL) } }
                 do {
-                    let soloID = self.soloID, freeze = !self.interactive
+                    let soloID = self.soloID, freeze = !self.interactive, options = self.options
                     let build = Task.detached(priority: .userInitiated) {
-                        try copy.publish(edits, title: "Editor Preview", into: root, soloID: soloID, freezeParallax: freeze)
+                        try copy.publish(edits, title: "Editor Preview", into: root, soloID: soloID,
+                                         freezeParallax: freeze, options: options)
                     }
                     let next = try await withTaskCancellationHandler {
                         try await build.value
@@ -82,6 +87,7 @@ final class EditorScenePreview {
                     }
                     if let old = self.project { try? FileManager.default.removeItem(at: old.directoryURL) }
                     self.project = next
+                    self.rendered = soloID == nil ? (CIImage(ioSurface: surface), edits, options) : nil
                     if self.pointerEnabled {
                         session.runtime.previewPointer(self.lastPoint, phase: self.pressed ? "down" : "move")
                     }
@@ -127,6 +133,14 @@ final class EditorScenePreview {
         if pointerEnabled { session?.runtime.previewPointer(lastPoint, phase: "move") }
     }
 
+    /// Do not publish the previous frame during a rebuild, solo isolation or a
+    /// transient animation scrub. The starter thumbnail remains the fallback.
+    func poster(for layers: [EditorSceneLayout.Layer]) -> CIImage? {
+        guard !updating, error == nil, soloID == nil, let rendered,
+              rendered.layers == layers, rendered.options == options else { return nil }
+        return rendered.image
+    }
+
     func togglePlayback() {
         guard let session else { return }
         paused.toggle()
@@ -150,6 +164,7 @@ final class EditorScenePreview {
         view?.isPaused = true
         view = nil
         surfaceID = nil
+        rendered = nil
         error = nil
         paused = false
         updating = false

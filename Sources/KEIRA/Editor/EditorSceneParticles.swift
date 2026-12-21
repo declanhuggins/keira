@@ -28,6 +28,11 @@ struct EditorSceneParticles: Sendable, Equatable {
         }
     }
 
+    private var original: EditorParticleComponents?
+    private(set) var canReplace = false
+    var replacement: EditorSceneAsset?
+    var system: EditorParticleComponents? { replacement?.particleComponents ?? original }
+
     var enabled: Parameter?
     var fields = [Field: Parameter]()
     var color: Parameter?
@@ -41,6 +46,8 @@ struct EditorSceneParticles: Sendable, Equatable {
 
     init(object: Object) {
         guard let instance = Self.instance(object) else { return }
+        canReplace = object["particle"] is String
+        original = EditorParticleComponents.decode(object)
         func read(_ key: String, _ value: Any, count: Int = 1) -> Parameter? {
             guard let parameter = Parameter(pass: 0, name: key, raw: value), parameter.values.count == count else {
                 return nil
@@ -63,8 +70,36 @@ struct EditorSceneParticles: Sendable, Equatable {
         }
     }
 
+    func inputRange(for field: Field) -> ClosedRange<Double> {
+        guard let system else { return field.range }
+        switch field {
+        case .lifetime: return 0.0001...min(100, 600 / system.lifetime.high)
+        case .size: return 0...min(1000, 65536 / (system.diameter.high * max(1, system.endSize)))
+        default: return field.range
+        }
+    }
+
+    func validateComponents() throws {
+        guard let system, enabled?.values.first != 0 else { return }
+        let diameter = (fields[.size]?.values.first ?? 1) * system.diameter.high * max(1, system.endSize)
+        guard diameter <= 65536 else { throw EditorFailure("Reduce the particle size or its instance override.") }
+        let lifetime = (fields[.lifetime]?.values.first ?? 1) * system.lifetime.high
+        guard lifetime > 0, lifetime <= 600 else {
+            throw EditorFailure("Adjust the lifetime override so particles live for more than 0 and at most 600 seconds.")
+        }
+    }
+
     func apply(to object: inout Object) throws {
         guard var instance = Self.instance(object) else { return }
+        try validateComponents()
+        if let replacement {
+            let next = replacement.object
+            guard canReplace, next["particle"] != nil, next["keiraparticles"] != nil else {
+                throw EditorFailure("This particle system cannot be replaced.")
+            }
+            object["particle"] = next["particle"]
+            object["keiraparticles"] = next["keiraparticles"]
+        }
         var changed = false
         func set(_ parameter: Parameter?) throws {
             guard let parameter, parameter.initial != parameter.values else { return }
@@ -87,7 +122,7 @@ struct EditorSceneParticleInspector: View {
     private var active: Bool { particles.enabled?.values.first != 0 }
 
     var body: some View {
-        Section("Particles") {
+        Section("Instance Overrides") {
             if particles.enabled != nil {
                 Toggle("Override Emitter", isOn: Binding(get: { active }, set: {
                     particles.enabled?.values = [$0 ? 1 : 0]
@@ -96,13 +131,14 @@ struct EditorSceneParticleInspector: View {
             if active {
                 ForEach(EditorSceneParticles.Field.allCases, id: \.self) { field in
                     if let parameter = particles.fields[field] {
+                        let range = particles.inputRange(for: field)
                         let value = Binding<Double>(get: { particles.fields[field]?.values.first ?? 1 }, set: {
-                            if field.range.contains($0) { particles.fields[field]?.values = [$0] }
+                            if range.contains($0) { particles.fields[field]?.values = [$0] }
                         })
-                        let upper = max(parameter.initial[0], field == .alpha ? 1 : 4)
-                        let lower = field == .speed ? min(-4, parameter.initial[0]) : 0
+                        let upper = min(range.upperBound, max(parameter.initial[0], field == .alpha ? 1 : 4))
+                        let lower = field == .speed ? min(-4, parameter.initial[0]) : range.lowerBound
                         EditorSliderRow(field.label, value: value, in: lower...upper, percent: field == .alpha,
-                                        inputRange: field.range, linked: parameter.bound)
+                                        inputRange: range, linked: parameter.bound)
                     }
                 }
                 if let color = particles.color {

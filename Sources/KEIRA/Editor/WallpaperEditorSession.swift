@@ -12,6 +12,12 @@ final class EditorSession {
     var documentID = UUID()
     var interactive = false
     var simulateAudio = false
+    var propertyPreview: [String: JSONValue] = [:]
+    var showNewScene = false
+    var showSubmission = false
+    var web: EditorWebSession? {
+        willSet { if web !== newValue { web?.stop() } }
+    }
     var showsInspector = true
     var showsTimeline = true
     var showCode = false
@@ -44,7 +50,7 @@ final class EditorSession {
     }
 
     var selected: EditorLayer? { project.scene.layers.first { $0.id == selectedID } }
-    var dirty: Bool { packed?.dirty ?? (project != saved) }
+    var dirty: Bool { web?.dirty ?? packed?.dirty ?? (project != saved) }
     var playing: Bool { started != nil }
     var capacity: Bool { project.scene.layers.count < EditorProject.maxLayers }
 
@@ -70,7 +76,7 @@ final class EditorSession {
     }
 
     func updateWindow() {
-        window?.title = "Wallpaper Editor — " + (packed?.title ?? file?.lastPathComponent ?? project.scene.title)
+        window?.title = "Wallpaper Editor — " + (web?.title ?? packed?.title ?? file?.lastPathComponent ?? project.scene.title)
         window?.representedURL = file
         window?.isDocumentEdited = dirty
     }
@@ -103,6 +109,10 @@ final class EditorSession {
             status = "Shorten this field. Titles and names allow 512 bytes, text allows 4,096."
             return
         }
+        guard value.scene.controlCount <= ProjectParser.maximumPropertyCount else {
+            status = "This project already has 512 playback controls."
+            return
+        }
         guard value.scene.layers.lazy.filter(\.usesGPU).count <= 12 else {
             status = "The project already uses 12 GPU layers."
             return
@@ -128,6 +138,16 @@ final class EditorSession {
             if item.keys.isEmpty { item.pose = pose }
             else { item.setKey(pose, at: position) }
         }
+    }
+
+    func setPuppetPreview(_ draft: EditorProject) {
+        project = draft
+        selectedID = nil
+    }
+
+    func applyPaintedMask(_ mask: EditorPaintedMask, to layerID: UUID) throws {
+        let value = try project.applying(mask: mask, to: layerID)
+        commit(value, selection: layerID, action: "Paint Mask")
     }
 
     func insert(_ layer: EditorLayer) {
@@ -249,6 +269,19 @@ final class EditorSession {
     func confirmReplacement(afterSaving: (() -> Void)? = nil) -> Bool {
         guard !busy else { return false }
         guard dirty else { return true }
+        if let web {
+            let alert = NSAlert()
+            alert.messageText = "Export changes to “\(web.title)”?"
+            alert.informativeText = "Your unsaved source edits will be lost."
+            for title in ["Export…", "Cancel", "Don’t Save"] { alert.addButton(withTitle: title) }
+            switch alert.runModal() {
+            case .alertFirstButtonReturn:
+                web.export(afterSaving: afterSaving ?? { [weak self] in self?.window?.performClose(nil) })
+            case .alertThirdButtonReturn: return true
+            default: break
+            }
+            return false
+        }
         if let packed {
             let alert = NSAlert()
             alert.messageText = "Save “\(packed.title)” to your library?"
@@ -280,6 +313,8 @@ final class EditorSession {
 
     private func reset(_ value: EditorProject, url: URL?) {
         layerClipboard = nil
+        propertyPreview.removeAll()
+        web = nil
         packed = nil
         undo.removeAllActions()
         seek(0)
@@ -315,7 +350,14 @@ final class EditorSession {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [draftType]
         panel.prompt = addLayers ? "Add Layers" : "Open Draft"
-        guard panel.runModal() == .OK, let url = panel.url, addLayers || confirmReplacement() else { return }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        loadDraft(url, addLayers: addLayers)
+    }
+
+    private func loadDraft(_ url: URL, addLayers: Bool) {
+        guard !busy, addLayers || confirmReplacement(afterSaving: { [weak self] in
+            self?.loadDraft(url, addLayers: false)
+        }) else { return }
         let source = project
         busy = true
         Task {
@@ -349,20 +391,44 @@ final class EditorSession {
     func chooseMedia() {
         let panel = NSOpenPanel()
         panel.prompt = "Add Layers"
-        panel.message = "Add images, MP4s, local image or video project.json files, OBJ or binary glTF models."
+        panel.message = "Add images, MP4s, local image or video project.json files, OBJ, binary FBX or binary glTF models."
         panel.allowedContentTypes = [.png,.jpeg,.heic,.tiff,.webP,.mpeg4Movie,.json]
-            + ["m4v","obj","glb"].compactMap { UTType(filenameExtension: $0) }
+            + ["m4v","obj","glb","fbx"].compactMap { UTType(filenameExtension: $0) }
         panel.allowsMultipleSelection = true
         guard panel.runModal() == .OK else { return }
         addFiles(panel.urls)
     }
 
+    func create(_ start: EditorStart) {
+        guard confirmReplacement(afterSaving: { [weak self] in self?.create(start) }) else { return }
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                let imported = try await Task.detached(priority: .userInitiated) { try start.prepare() }.value
+                try openProject(imported)
+            } catch { present(error) }
+        }
+    }
+
+    func importHTML(_ url: URL) {
+        guard url.isFileURL, EditorWebProject.isHTML(url) else { return }
+        let alert = NSAlert()
+        alert.messageText = "Copy the contents of “\(url.deletingLastPathComponent().lastPathComponent)”?"
+        alert.informativeText = "Use a dedicated Web project folder. Files and subfolders will be bundled with your export. Hidden items and node_modules are skipped. Review the files before sharing."
+        alert.addButton(withTitle: "Import Folder")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        create(.web(url))
+    }
+
     func importWallpaper() {
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.json]
+        panel.allowedContentTypes = [.json, .html]
         panel.prompt = "Import Project"
-        panel.message = "Choose project.json for a wallpaper you have permission to edit."
+        panel.message = "Choose project.json or an HTML file in a dedicated Web project folder."
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        if EditorWebProject.isHTML(url) { return importHTML(url) }
         guard url.lastPathComponent.lowercased() == "project.json" else {
             present(EditorFailure("Choose the wallpaper’s project.json.")); return
         }
@@ -385,30 +451,38 @@ final class EditorSession {
                 let imported = try await Task.detached(priority: .userInitiated) {
                     try EditorWallpaperImport.load(wallpaper, manifest: manifest)
                 }.value
-                switch imported {
-                case .packed(let copy):
-                    guard let library else { throw SceneOutputError.unsupported }
-                    reset(EditorProject(), url: nil)
-                    let state = PackedSceneSession(copy: copy, store: library, editor: self)
-                    packed = state
-                    updateWindow()
-                case .draft(let result):
-                    guard confirmShaders(result.project) else { return }
-                    if result.skipped > 0 {
-                        let alert = NSAlert()
-                        alert.messageText = "Start a draft with \(result.project.scene.layers.count) layers?"
-                        alert.informativeText = "Skipped \(result.skipped) unsupported layers. Keira imports static text, loose images and video projects. Effects, scripts, audio and animation are omitted. Your original stays untouched."
-                        alert.addButton(withTitle: "Create Draft")
-                        alert.addButton(withTitle: "Cancel")
-                        guard alert.runModal() == .alertFirstButtonReturn else { return }
-                    }
-                    reset(result.project, url: nil)
-                    saved = EditorProject()
-                    updateWindow()
-                }
-                opened = true
+                opened = try openProject(imported)
             } catch { present(error) }
         }
+    }
+
+    @discardableResult
+    func openProject(_ imported: EditorWallpaperImport) throws -> Bool {
+        switch imported {
+        case .packed(let copy):
+            guard let library else { throw SceneOutputError.unsupported }
+            reset(EditorProject(), url: nil)
+            packed = PackedSceneSession(copy: copy, store: library, editor: self)
+            updateWindow()
+        case .web(let copy):
+            reset(EditorProject(), url: nil)
+            web = EditorWebSession(project: copy, editor: self)
+            updateWindow()
+        case .draft(let result):
+            guard confirmShaders(result.project) else { return false }
+            if result.skipped > 0 {
+                let alert = NSAlert()
+                alert.messageText = "Start a draft with \(result.project.scene.layers.count) layers?"
+                alert.informativeText = "Skipped \(result.skipped) unsupported layers. Keira imports static text, loose images and video projects. Effects, scripts, audio and animation are omitted. Your original stays untouched."
+                alert.addButton(withTitle: "Create Draft")
+                alert.addButton(withTitle: "Cancel")
+                guard alert.runModal() == .alertFirstButtonReturn else { return false }
+            }
+            reset(result.project, url: nil)
+            saved = EditorProject()
+            updateWindow()
+        }
+        return true
     }
 
     func addFiles(_ urls: [URL]) {
@@ -459,6 +533,8 @@ final class EditorSession {
 
     func closed() {
         layerClipboard = nil
+        propertyPreview.removeAll()
+        web = nil
         packed = nil
         started = nil
         getPoster = nil

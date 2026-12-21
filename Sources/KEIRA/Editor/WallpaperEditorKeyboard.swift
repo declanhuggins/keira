@@ -63,7 +63,7 @@ struct EditorLayerClipboard {
 @MainActor
 extension EditorSession {
     func performLayerCommand(_ command: EditorLayerCommand, pasteboard: NSPasteboard = .general) {
-        guard !busy, !interactive else { return }
+        guard web == nil, !busy, !interactive else { return }
         do {
             switch command {
             case .undo: if undo.canUndo { undo.undo() }
@@ -98,7 +98,7 @@ extension EditorSession {
                 case .packed(let layer):
                     guard let packed, layer.parentID.map({ id in packed.layers.contains { $0.objectID == id } }) ?? true
                     else { return }
-                    try EditorSceneAsset.validate((packed.layers + [layer]).compactMap(\.asset))
+                    try EditorSceneAsset.validate((packed.layers + [layer]).flatMap(\.projectAssets))
                     packed.insert(duplicate: layer)
                 default: return
                 }

@@ -42,24 +42,27 @@ enum EditorFiles {
         defer { try? fm.removeItem(at: staging) }
         try draft.write(to: staging.appendingPathComponent("Source.keira"))
         try EditorPlayer.html(project).write(to: staging.appendingPathComponent("index.html"), atomically: false, encoding: .utf8)
-        var properties: [String: Any] = [
-            "motion": ["type": "slider", "text": "Animation speed", "value": 1, "min": 0,
-                       "max": 3, "step": 0.05, "precision": 2, "order": 0]
+        var properties: [String: JSONValue] = [
+            "motion": .object(["type": .string("slider"), "text": .string("Animation speed"), "value": .number(1),
+                "min": .number(0), "max": .number(3), "step": .number(0.05), "precision": .number(3),
+                "fraction": .bool(true), "order": .number(0)])
         ]
-        for (i, layer) in scene.layers.enumerated() where layer.exposesVisibility {
-            let id = "layer" + layer.id.uuidString.replacingOccurrences(of: "-", with: "")
-            properties[id] = ["type": "bool", "value": layer.visible, "text": layer.name, "order": i+1]
+        for (i, control) in scene.webControls.enumerated() {
+            properties[control.id] = control.manifest(order: i + 1)
         }
-        var manifest: [String: Any] = [
-            "title": title, "type": "web", "version": 1, "file": "index.html", "contentrating": scene.rating,
-            "general": ["properties": properties, "supportsaudioprocessing": scene.layers.contains { $0.audio > 0 }]
+        var manifest: [String: JSONValue] = [
+            "title": .string(title), "type": .string("web"), "version": .number(1), "file": .string("index.html"),
+            "contentrating": .string(scene.rating),
+            "general": .object(["properties": .object(properties), "supportsaudioprocessing": .bool(scene.layers.contains { $0.audio > 0 || $0.kind == .spectrum })])
         ]
         if let preview {
             _ = try EditorMedia.imageSize(preview)
             try preview.write(to: staging.appendingPathComponent("preview.jpg"))
-            manifest["preview"] = "preview.jpg"
+            manifest["preview"] = .string("preview.jpg")
         }
-        try JSONSerialization.data(withJSONObject: manifest, options: [.prettyPrinted,.sortedKeys])
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try encoder.encode(manifest)
             .write(to: staging.appendingPathComponent("project.json"))
         let chars = title.unicodeScalars.prefix(50).filter {
             CharacterSet.alphanumerics.contains($0) || " -_".unicodeScalars.contains($0)

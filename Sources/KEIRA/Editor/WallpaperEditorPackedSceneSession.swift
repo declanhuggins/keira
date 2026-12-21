@@ -10,6 +10,9 @@ final class PackedSceneSession {
     @ObservationIgnored var makeRenderer: () -> PreviewSceneSession = { PreviewSceneSession() }
     var title: String
     private(set) var layers: [Layer]
+    private(set) var options: EditorSceneOptions
+    private var savedOptions: EditorSceneOptions
+    private(set) var lockedIDs = Set<Int>()
     var selection: Int?
     private(set) var soloID: Int? {
         didSet { preview.soloID = soloID }
@@ -26,7 +29,9 @@ final class PackedSceneSession {
         self.copy = copy
         self.store = store
         self.editor = editor
-        let initialTitle = String(copy.source.title.prefix(100)) + " — Edit"
+        options = copy.scene.options
+        savedOptions = copy.scene.options
+        let initialTitle = copy.isNewScene ? copy.source.title : String(copy.source.title.prefix(100)) + " — Edit"
         title = initialTitle
         savedTitle = initialTitle
         let initial = copy.scene.layers
@@ -39,34 +44,55 @@ final class PackedSceneSession {
             ?? initial.last(where: { $0.origin != nil && !$0.child })?.id ?? initial.last?.id
     }
 
-    var dirty: Bool { layers != (saved ?? copy.scene.layers) || title != savedTitle }
+    var dirty: Bool {
+        (copy.isNewScene && saved == nil) || layers != (saved ?? copy.scene.layers) ||
+            title != savedTitle || options != savedOptions
+    }
+
+    // Locks belong to this workspace. Keep IDs across undo and redo. Fresh
+    // layers (including duplicates) always receive new, unlocked IDs.
+    var selectionLocked: Bool { selection.map(lockedIDs.contains) ?? false }
+
+    func toggleLock(_ id: Int) {
+        guard layers.contains(where: { $0.id == id }) else { return }
+        if !lockedIDs.insert(id).inserted { lockedIDs.remove(id) }
+        previousEdit = nil
+    }
+
     var selected: Layer? { layers.first { $0.id == selection } }
     var canInsert: Bool { layers.count < 2048 }
     var canRemove: Bool {
-        guard let selected, layers.count > 1 else { return false }
+        guard !selectionLocked, let selected, layers.count > 1 else { return false }
         guard let id = selected.objectID else { return true }
         return !layers.contains { $0.parentID == id }
     }
 
     func startPreview() {
+        preview.options = options
         preview.start(copy: copy, store: store, layers: layers, renderer: makeRenderer())
         preview.setInteractive(editor?.interactive == true, layers: layers)
     }
 
-    private func commit(_ value: [Layer], select id: Int?, action: String, key: String? = nil) {
-        guard let editor, !editor.busy, layers != value else { return }
-        let old = layers, oldSelection = selection
+    private func commit(_ value: [Layer], select id: Int?, action: String, key: String? = nil,
+                        options newOptions: EditorSceneOptions? = nil) {
+        let nextOptions = newOptions ?? options
+        guard let editor, !editor.busy, layers != value || options != nextOptions else { return }
+        let old = layers, oldSelection = selection, oldOptions = options
         let undo = editor.undo
         let grouping = !undo.isUndoing && !undo.isRedoing
         let now = Date()
         let coalescing = previousEdit.map { key == $0.0 && ($0.0.hasPrefix("drag-") || now.timeIntervalSince($0.1) < 0.45) } ?? false
         if !grouping || !coalescing {
             if grouping { undo.beginUndoGrouping() }
-            undo.registerUndo(withTarget: self) { target in target.commit(old, select: oldSelection, action: action) }
+            undo.registerUndo(withTarget: self) { target in
+                target.commit(old, select: oldSelection, action: action, options: oldOptions)
+            }
             undo.setActionName(action)
             if grouping { undo.endUndoGrouping() }
         }
         previousEdit = key.map { ($0, now) }
+        options = nextOptions
+        preview.options = options
         layers = value
         if let soloID, !value.contains(where: { $0.id == soloID }) { self.soloID = nil }
         selection = id
@@ -75,8 +101,19 @@ final class PackedSceneSession {
         preview.request(value)
     }
 
+    func applyTimeline(_ edits: [Layer]) {
+        guard edits.count == layers.count, zip(layers, edits).allSatisfy({
+            $0.id == $1.id && (!lockedIDs.contains($0.id) || $0 == $1)
+        }) else { return }
+        commit(edits, select: selection, action: "Edit Combined Timeline")
+    }
+
+    func changeOptions(_ options: EditorSceneOptions, key: String? = nil) {
+        commit(layers, select: selection, action: "Edit Scene", key: key, options: options)
+    }
+
     func change(_ item: Layer, key: String? = nil) {
-        guard let index = layers.firstIndex(where: { $0.id == item.id }), layers[index] != item else { return }
+        guard !lockedIDs.contains(item.id), let index = layers.firstIndex(where: { $0.id == item.id }), layers[index] != item else { return }
         var value = layers
         value[index] = item
         commit(value, select: item.id, action: "Edit Layer", key: key)
@@ -95,12 +132,19 @@ final class PackedSceneSession {
         return Binding(get: { source.wrappedValue ?? fallback }, set: { source.wrappedValue = $0 })
     }
 
-    func insert(asset: EditorSceneAsset? = nil, duplicate: Layer? = nil) {
+    func insert(asset: EditorSceneAsset? = nil, duplicate: Layer? = nil, origin: CGPoint? = nil,
+                light: EditorSceneLight.Kind? = nil, path: Bool = false) {
         guard canInsert else { return }
+        if light != nil || duplicate?.kind == "light" {
+            guard layers.filter({ $0.kind == "light" }).count < 16 else { return }
+        }
         var objectID = 1
         while reserved.contains(objectID) { objectID += 1 }
         reserved.insert(objectID)
         var layer = copy.scene.newLayer(id: nextID, objectID: objectID, asset: asset)
+        if let light { layer = copy.scene.newLight(id: nextID, objectID: objectID, kind: light) }
+        if path { layer = copy.scene.newRoute(id: nextID, objectID: objectID) }
+        if let origin, CGRect(origin: .zero, size: copy.scene.size).contains(origin) { layer.origin = origin }
         if var duplicate {
             duplicate.id = nextID
             duplicate.objectID = objectID
@@ -115,15 +159,29 @@ final class PackedSceneSession {
     func chooseImage() {
         guard let editor, !editor.busy, canInsert else { return }
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.png, .jpeg]
+        panel.allowedContentTypes = [.png, .jpeg, .heic, .webP, .tiff]
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        addImage(url)
+    }
+
+    func addImage(_ url: URL, at point: CGPoint? = nil) {
+        addAsset(at: point) { try EditorSceneAsset(url: url) }
+    }
+
+    func addParticles(_ preset: EditorSceneParticleTemplate) {
+        let canvas = copy.scene.size
+        addAsset { try EditorSceneAsset(particle: preset, canvas: canvas) }
+    }
+
+    private func addAsset(at origin: CGPoint? = nil, _ prepare: @escaping @Sendable () throws -> EditorSceneAsset) {
+        guard let editor, !editor.busy, canInsert else { return }
         editor.busy = true
         Task {
             do {
-                let asset = try await Task.detached(priority: .userInitiated) { try EditorSceneAsset(url: url) }.value
-                try EditorSceneAsset.validate(layers.compactMap(\.asset) + [asset])
+                let asset = try await Task.detached(priority: .userInitiated, operation: prepare).value
+                try EditorSceneAsset.validate(layers.flatMap(\.projectAssets) + [asset])
                 editor.busy = false
-                insert(asset: asset)
+                insert(asset: asset, origin: origin)
             } catch {
                 editor.busy = false
                 editor.present(error)
@@ -139,7 +197,7 @@ final class PackedSceneSession {
     }
 
     func move(_ offset: Int) {
-        guard let index = layers.firstIndex(where: { $0.id == selection }),
+        guard !selectionLocked, let index = layers.firstIndex(where: { $0.id == selection }),
               layers.indices.contains(index + offset) else { return }
         var next = layers
         next.swapAt(index, index + offset)
@@ -151,6 +209,7 @@ final class PackedSceneSession {
               (0...layers.count).contains(destination) else { return }
         // The list shows the front layer first. The Scene draws it last.
         var rows = Array(layers.reversed())
+        guard offsets.allSatisfy({ !lockedIDs.contains(rows[$0].id) }) else { return }
         rows.move(fromOffsets: offsets, toOffset: destination)
         commit(Array(rows.reversed()), select: selection, action: "Reorder Layers")
     }
@@ -166,14 +225,16 @@ final class PackedSceneSession {
         editor.busy = true
         message = "Saving a local Scene…"
         let root = KEIRAFileSystemPaths.current.importedWallpapersRoot
-        let edits = layers, name = title
+        let edits = layers, name = title, sceneOptions = options
+        let poster = copy.isNewScene ? preview.poster(for: edits) : nil
         Task {
             do {
                 _ = try await Task.detached(priority: .userInitiated) { [copy] in
-                    try copy.publish(edits, title: name, into: root)
+                    try copy.publish(edits, title: name, into: root, options: sceneOptions, poster: poster)
                 }.value
                 saved = edits
                 savedTitle = name
+                savedOptions = sceneOptions
                 previousEdit = nil
                 editor.window?.isDocumentEdited = false
                 if store.isRefreshing { await store.refreshAndWait() }

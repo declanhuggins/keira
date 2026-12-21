@@ -45,6 +45,7 @@ struct EditorSceneAnimation: Equatable, Sendable {
         var step = false
         var front = Handle.linear
         var back = Handle.linear
+        var cue: String?
     }
 
     struct Track: Equatable, Sendable {
@@ -53,6 +54,7 @@ struct EditorSceneAnimation: Equatable, Sendable {
         var mode = "mirror"
         var wrapLoop = false
         var startPaused = false
+        var combined = false
         let relative: Bool
         var channels: [[Key]]
         var baseOrigin: CGPoint?
@@ -75,6 +77,7 @@ struct EditorSceneAnimation: Equatable, Sendable {
             mode = options["mode"] as? String ?? "loop"
             wrapLoop = options["wraploop"] as? Bool ?? false
             startPaused = options["startpaused"] as? Bool ?? false
+            combined = options["keiracombined"] as? Bool == true
             // For transforms, presence alone signals relative mode, even false.
             relative = field == .alpha ? (raw["relative"] as? Bool == true) : raw["relative"] != nil
             channels = []
@@ -86,7 +89,8 @@ struct EditorSceneAnimation: Equatable, Sendable {
                 for (index, entry) in entries.enumerated() {
                     guard let frame = entry["frame"] as? Double, let value = entry["value"] as? Double else { return nil }
                     keys.append(Key(source: index, frame: frame, value: value, step: entry["step"] as? Bool ?? false,
-                                    front: .init(entry["front"]), back: .init(entry["back"])))
+                                    front: .init(entry["front"]), back: .init(entry["back"]),
+                                    cue: entry["keiracue"] as? String))
                 }
                 channels.append(keys)
             }
@@ -100,7 +104,8 @@ struct EditorSceneAnimation: Equatable, Sendable {
             for keys in channels {
                 var prior = -1.0
                 for key in keys {
-                    guard (0...length).contains(key.frame), key.frame > prior, abs(key.value) <= 16_777_216 else { return false }
+                    guard (0...length).contains(key.frame), key.frame > prior,
+                          (key.cue?.utf8.count ?? 0) <= 128, abs(key.value) <= 16_777_216 else { return false }
                     for handle in [key.front, key.back] {
                         guard (0...1).contains(handle.control.x), abs(handle.control.y) <= 16_777_216 else { return false }
                     }
@@ -182,6 +187,7 @@ struct EditorSceneAnimation: Equatable, Sendable {
             if mode != original?.mode { options["mode"] = mode }
             if wrapLoop != original?.wrapLoop { options["wraploop"] = wrapLoop }
             if startPaused != original?.startPaused { options["startpaused"] = startPaused }
+            if combined != (original?.combined ?? false) { options["keiracombined"] = combined ? true : nil }
             result["options"] = options
             if original == nil, relative { result["relative"] = true }
             for (axis, keys) in channels.enumerated() where keys != original?.channels[axis] {
@@ -191,6 +197,7 @@ struct EditorSceneAnimation: Equatable, Sendable {
                     var entry = key.source.flatMap { entries.indices.contains($0) ? entries[$0] : nil } ?? [:]
                     entry["frame"] = key.frame
                     entry["value"] = key.value
+                    if key.cue != nil || entry["keiracue"] is String { entry["keiracue"] = key.cue }
                     if key.step || entry["step"] != nil { entry["step"] = key.step }
                     for (name, handle, sign) in [("back", key.back, -1.0), ("front", key.front, 1.0)] {
                         guard Key.Handle(entry[name]) != handle else { continue }
@@ -302,7 +309,11 @@ struct EditorSceneAnimationInspector: View {
                 }
                 if let track = animation.tracks[field] {
                     controls(field, track)
-                } else if animation.protected.contains(field) {
+                } else if field == .alpha, layer.controls.labels[.alpha] != nil {
+                    Text("Turn off the Opacity playback control to animate opacity.")
+                        .font(.callout).foregroundStyle(.secondary)
+                } else if animation.protected.contains(field) || layer.linkedFields.contains(field.rawValue) ||
+                            EditorSceneScripts.Field(rawValue: field.rawValue).flatMap({ layer.scripts.source($0) }) != nil {
                     Text("The original script or custom timeline controls this property.")
                         .font(.callout).foregroundStyle(.secondary)
                 } else {
@@ -334,19 +345,24 @@ struct EditorSceneAnimationInspector: View {
         let cursor = min(frame, track.length)
         let index = keys.firstIndex { $0.frame == cursor }
         let conversion = field == .angles ? layer.angleUnit : 1
-        Picker("Playback", selection: binding(field, track, \.mode)) {
-            Text("Loop").tag("loop")
-            Text("Reverse at End").tag("mirror")
-            Text("Once").tag("single")
-            Text("Time of Day").tag("timeofday")
-        }
-        TextField("Frames", value: binding(field, track, \.length), format: .number)
-        TextField("FPS", value: binding(field, track, \.fps), format: .number)
-        if track.mode == "loop" {
-            Toggle("Blend Across Loop", isOn: binding(field, track, \.wrapLoop))
-        }
-        if track.startPaused {
-            Toggle("Start Paused", isOn: binding(field, track, \.startPaused))
+        if track.combined {
+            Text("Combined timeline · \(track.length.formatted()) frames at \(track.fps.formatted()) FPS")
+                .font(.callout).foregroundStyle(.secondary)
+        } else {
+            Picker("Playback", selection: binding(field, track, \.mode)) {
+                Text("Loop").tag("loop")
+                Text("Reverse at End").tag("mirror")
+                Text("Once").tag("single")
+                Text("Time of Day").tag("timeofday")
+            }
+            TextField("Frames", value: binding(field, track, \.length), format: .number)
+            TextField("FPS", value: binding(field, track, \.fps), format: .number)
+            if track.mode == "loop" {
+                Toggle("Blend Across Loop", isOn: binding(field, track, \.wrapLoop))
+            }
+            if track.startPaused {
+                Toggle("Start Paused", isOn: binding(field, track, \.startPaused))
+            }
         }
         Toggle("Preview Frame", isOn: $scrubbing)
             .help("Hold this property at the selected frame while the rest of the Scene plays.")

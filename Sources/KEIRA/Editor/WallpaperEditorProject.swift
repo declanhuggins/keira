@@ -32,7 +32,7 @@ struct EditorPose: Codable, Equatable, Sendable {
 
 struct EditorKeyframe: Codable, Equatable, Identifiable, Sendable {
     enum Curve: String, Codable, CaseIterable, Sendable {
-        case linear, smooth, hold
+        case linear, smooth, hold, path
     }
     var id = UUID()
     var time: Double
@@ -42,7 +42,9 @@ struct EditorKeyframe: Codable, Equatable, Identifiable, Sendable {
 
 struct EditorLayer: Codable, Identifiable, Equatable, Sendable {
     enum Kind: String, Codable, CaseIterable, Sendable {
-        case image, video, text, clock, shape, particles, shader, model
+        case image, video, text, clock, shape, particles, shader, model, spectrum, nowPlaying
+
+        var title: String { self == .nowPlaying ? "Now Playing" : rawValue.capitalized }
 
         var symbol: String {
             switch self {
@@ -50,6 +52,8 @@ struct EditorLayer: Codable, Identifiable, Equatable, Sendable {
             case .video: "film"
             case .text: "textformat"
             case .clock: "clock"
+            case .spectrum: "waveform"
+            case .nowPlaying: "music.note"
             case .shape: "square.on.circle"
             case .particles: "sparkles"
             case .shader: "function"
@@ -88,6 +92,8 @@ struct EditorLayer: Codable, Identifiable, Equatable, Sendable {
     var color = 0xFFFFFF
     var text = "Hello, world"
     var font = "Helvetica Neue"
+    var spectrum: EditorSpectrum?
+    var mediaField: EditorMediaField?
     var shape: Shape = .ellipse
     var particle: Particle = .stars
     var count = 160
@@ -96,21 +102,36 @@ struct EditorLayer: Codable, Identifiable, Equatable, Sendable {
     var wind = 0.0
     var tilt = 0.0
     var yaw = 0.0
+    var modelMotion: EditorModelMotion?
     var glow = 0.0
     var parallax = 0.0
     var audio = 0.0
     var exposesVisibility = false
+    var webBindings: [EditorWebBinding]?
     var fragment = ""
     var crop: Crop = .none
     var mask: UUID?
+    var paintedFor: UUID?
+    var puppet: EditorPuppet?
+    var lettering: EditorLettering?
     var maskChannel: Mask = .luminance
     var strength = 0.5
     var usesTexture: Bool { kind == .image || kind == .video }
-    var usesGPU: Bool { kind == .shader || kind == .model || mask != nil || !fragment.isEmpty }
+    var usesGPU: Bool { kind == .shader || kind == .model || mask != nil || puppet != nil || !fragment.isEmpty }
 
     static func make(_ kind: Kind, name: String? = nil) -> Self {
-        var layer = Self(name: name ?? kind.rawValue.capitalized, kind: kind)
+        var layer = Self(name: name ?? kind.title, kind: kind)
         switch kind {
+        case .nowPlaying:
+            layer.pose.width = 60
+            layer.pose.height = 12
+            layer.text = ""
+            layer.mediaField = .title
+        case .spectrum:
+            layer.pose.width = 70
+            layer.pose.height = 25
+            layer.color = 0x68C7FF
+            layer.spectrum = EditorSpectrum()
         case .text, .clock:
             layer.pose.width = 60
             layer.pose.height = 16
@@ -164,14 +185,9 @@ struct EditorLayer: Codable, Identifiable, Equatable, Sendable {
     func sample(_ time: Double) -> EditorPose {
         guard let first = keys.first else { return pose }
         if time <= first.time { return first.pose }
-        for (start, end) in zip(keys, keys.dropFirst()) where time < end.time {
-            var u = (time - start.time) / (end.time - start.time)
-            switch start.curve {
-            case .hold: u = 0
-            case .linear: break
-            case .smooth: u = u * u * (3 - 2 * u)
-            }
-            return start.pose.interpolated(to: end.pose, fraction: u)
+        for i in 1..<keys.count where time < keys[i].time {
+            let start = keys[i-1], end = keys[i]
+            return segment(i - 1, fraction: (time - start.time) / (end.time - start.time))
         }
         return keys.last?.pose ?? pose
     }
@@ -195,7 +211,12 @@ struct EditorLayer: Codable, Identifiable, Equatable, Sendable {
     }
 
     var isValid: Bool {
-        guard pose.isValid, name.utf8.count <= 512, text.utf8.count <= 4_096,
+        guard modelMotion == nil || (kind == .model && modelMotion?.valid == true),
+              (kind == .spectrum ? spectrum?.isValid == true : spectrum == nil),
+              (kind == .nowPlaying) == (mediaField != nil),
+              puppet.map({ kind == .image && $0.isValid }) ?? true,
+              lettering.map({ kind == .text && $0.isValid }) ?? true,
+              pose.isValid, hasValidBindings, name.utf8.count <= 512, text.utf8.count <= 4_096,
               font.utf8.count <= 256, fragment.utf8.count <= 16_384,
               (0...0xFFFFFF).contains(color), (1...2_000).contains(count),
               (0.1...50).contains(size), (-5...5).contains(speed),
@@ -240,6 +261,7 @@ struct EditorAsset: Codable, Equatable, Sendable {
     }
     let kind: Kind
     let bytes: Data
+    var rig: EditorModelRig? = nil
 }
 
 struct EditorProject: Codable, Equatable, Sendable {
@@ -312,7 +334,10 @@ struct EditorProject: Codable, Equatable, Sendable {
               scene.layers.count <= Self.maxLayers,
               Set(scene.layers.map(\.id)).count == scene.layers.count,
               scene.layers.allSatisfy(\.isValid) else { throw EditorFailure("The canvas, layers or timeline contain invalid values.") }
-        guard assets.count <= Self.maxLayers, assets.values.reduce(0, { $0 + $1.bytes.count }) <= Self.maxMedia
+        guard scene.controlCount <= ProjectParser.maximumPropertyCount else {
+            throw EditorFailure("Use at most \(ProjectParser.maximumPropertyCount - 1) layer properties per wallpaper.")
+        }
+        guard assets.count <= Self.maxLayers, assets.values.reduce(0, { $0 + $1.bytes.count + ($1.rig?.influences.count ?? 0) }) <= Self.maxMedia
         else { throw EditorFailure("Keep imported media under 48 MB per project.") }
         var pixels = 0
         var triangles = 0
@@ -324,6 +349,9 @@ struct EditorProject: Codable, Equatable, Sendable {
                 guard let key = layer.asset?.uuidString, let media = assets[key], media.kind == kind else {
                     throw EditorFailure("Missing or mismatched media on “\(layer.name)”.")
                 }
+                if let motion = layer.modelMotion {
+                    guard let rig = media.rig, motion.clip == -1 || rig.clips.indices.contains(motion.clip) else { throw EditorModelRig.invalid }
+                }
             } else if layer.asset != nil {
                 throw EditorFailure("This layer cannot contain media.")
             }
@@ -331,6 +359,7 @@ struct EditorProject: Codable, Equatable, Sendable {
         let used = Set(scene.layers.compactMap { $0.asset?.uuidString })
         guard used == Set(assets.keys) else { throw EditorFailure("Unexpected attachments in this draft.") }
         for media in assets.values {
+            guard media.rig == nil || media.kind == .model else { throw EditorModelRig.invalid }
             switch media.kind {
             case .image:
                 let dimensions = try EditorMedia.imageSize(media.bytes)
@@ -338,6 +367,7 @@ struct EditorProject: Codable, Equatable, Sendable {
             case .video: try EditorMedia.validateVideo(media.bytes)
             case .model:
                 try EditorMesh.validate(media.bytes)
+                try media.rig?.validate(vertices: media.bytes.count / 24)
                 triangles += media.bytes.count / EditorMesh.triangleBytes
             }
         }

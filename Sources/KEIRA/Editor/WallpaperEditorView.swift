@@ -9,13 +9,17 @@ struct WallpaperEditorView: View {
 
     var body: some View {
         Group {
-            if let scene = session.packed {
+            if let web = session.web {
+                EditorWebWorkspace(state: web, editor: session).id(ObjectIdentifier(web))
+            } else if let scene = session.packed {
                 WallpaperEditorPackedScene(state: scene, editor: session).id(ObjectIdentifier(scene))
             } else {
                 draft
             }
         }
         .disabled(session.busy)
+        .sheet(isPresented: $session.showSubmission) { EditorWorkshopSheet(session: session) }
+        .sheet(isPresented: $session.showNewScene) { EditorNewSceneSheet(session: session) }
         .onChange(of: session.documentID) { viewport.fit(); soloID = nil }
         .onChange(of: scene.layers.map(\.id)) { _, ids in
             if let soloID, !ids.contains(soloID) { self.soloID = nil }
@@ -49,18 +53,7 @@ struct WallpaperEditorView: View {
 
     private var controls: some View {
         HStack(spacing: 10) {
-            Menu {
-                Button("New Blank Wallpaper…") { session.newDocument() }
-                Button("New from Northern Lights…") { session.newDocument(example: true) }
-                Button("Open Draft…") { session.openDraft() }
-                Button("Import Wallpaper Project…") { session.importWallpaper() }
-                Divider()
-                Button("Save As…") { _ = session.save(as: true) }
-                    .keyboardShortcut("s", modifiers: [.command, .shift])
-                Button("Save Selected Layer As…") { session.saveLayer() }.disabled(session.selected == nil)
-            } label: { Label("Draft", systemImage: "doc") }
-            .fixedSize()
-
+            EditorProjectMenu(session: session)
             Button { _ = session.save() } label: { Label("Save", systemImage: "square.and.arrow.down") }
                 .keyboardShortcut("s")
             ControlGroup {
@@ -99,9 +92,9 @@ struct WallpaperEditorView: View {
                 Label("From Draft…", systemImage: "doc.on.doc")
             }
             Divider()
-            ForEach([EditorLayer.Kind.text, .clock, .shape, .particles, .shader], id: \.self) { kind in
+            ForEach([EditorLayer.Kind.text, .clock, .nowPlaying, .spectrum, .shape, .particles, .shader], id: \.self) { kind in
                 Button { session.insert(.make(kind)) } label: {
-                    Label(kind.rawValue.capitalized, systemImage: kind.symbol)
+                    Label(kind.title, systemImage: kind.symbol)
                 }
             }
         } label: { Label("Add Layer", systemImage: "plus") }
@@ -193,7 +186,7 @@ struct WallpaperEditorView: View {
                 if scene.layers.isEmpty {
                     VStack(spacing: 10) {
                         Image(systemName: "photo.stack").font(.largeTitle)
-                        Text("Drop an image, MP4, OBJ or GLB").font(.headline)
+                        Text("Drop an image, MP4, OBJ, FBX or GLB").font(.headline)
                         Text("Or use Add Layer to begin.").font(.callout)
                     }.foregroundStyle(.white).shadow(radius: 3).allowsHitTesting(false)
                 }
@@ -201,7 +194,11 @@ struct WallpaperEditorView: View {
             .overlay { if targeted { Rectangle().strokeBorder(Color.accentColor, lineWidth: 3) } }
             .dropDestination(for: URL.self) { urls, _ in
                 guard !urls.isEmpty, !session.busy, urls.allSatisfy(\.isFileURL) else { return false }
-                session.addFiles(urls)
+                if urls.count == 1, let url = urls.first, EditorWebProject.isHTML(url) {
+                    session.importHTML(url)
+                } else {
+                    session.addFiles(urls)
+                }
                 return true
             } isTargeted: { targeted = $0 }
             if !session.renderError.isEmpty {
@@ -248,6 +245,7 @@ struct WallpaperEditorView: View {
 
 struct WallpaperEditorTimeline: View {
     let session: EditorSession
+    @State private var pathLayer: EditorLayer?
     private var keys: [EditorKeyframe] { session.selected?.keys ?? [] }
     private var duration: Double { session.project.scene.duration }
 
@@ -263,6 +261,11 @@ struct WallpaperEditorTimeline: View {
                 } label: {
                     Label(index == nil ? "Add Key" : "Remove Key", systemImage: index == nil ? "diamond" : "diamond.fill")
                 }.disabled(session.selected?.locked != false || session.playing).labelStyle(.titleAndIcon)
+                Button("Motion Path…", systemImage: "point.topleft.down.to.point.bottomright.curvepath") {
+                    pathLayer = session.selected
+                }
+                .help("Draw or edit the position track")
+                .disabled(session.selected?.locked != false || session.playing || session.interactive)
                 if let index, keys.indices.contains(index), !session.playing {
                     let key = keys[index]
                     Picker("Curve", selection: Binding(get: { key.curve }, set: { value in
@@ -283,6 +286,9 @@ struct WallpaperEditorTimeline: View {
                     .help("Next keyframe")
             }.controlSize(.small).labelStyle(.iconOnly)
         }.padding(12)
+        .sheet(item: $pathLayer) { layer in
+            EditorMotionPathSheet(session: session, layer: layer)
+        }
     }
 
     private func transport(cursor: Double) -> some View {
