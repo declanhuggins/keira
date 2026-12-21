@@ -33,6 +33,7 @@ struct SteamWorkshopItem: Identifiable, Hashable, Sendable {
     var hasFullDetails = false
     var isCollection = false
     var collectionYear: Int?
+    var isSetShortcut = false
     var itemCount: Int?
     var votes: Votes?
     var fileSize: Int64?

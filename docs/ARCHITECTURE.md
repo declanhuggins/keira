@@ -136,13 +136,31 @@ schedule on first-load failure. Seasonal IDs and historical yearly covers are
 desktop definitions outside the public feed. Future yearly cards use date
 ranges and a qualifying Steam result for the cover.
 
-Guest and Steam modes share a public listing client. It requests only
-Steam Community's Wallpaper Engine browse page over HTTPS, without a Web API
-key, browser cookies or redirects. It parses the bounded JSON snapshot in
+The Sets page and Discover shelf interleave desktop and Explore picks with
+the first page of community sets. The current season leads during its date
+window. The remaining picks rotate daily, with annual queries in descending
+order and community sets in Steam rank order. The mixed shelf and its cursor
+are reused for two minutes. Explicit rankings skip the mix.
+
+Guest and Steam modes share a public listing client. It requests Steam
+Community's Wallpaper Engine browse page over HTTPS without a Web API key,
+browser cookies or redirects. It parses the bounded JSON snapshot in
 the page without executing scripts, checks the app, page, file types and tags,
 and applies the same rating checks as keyed results. Search terms and filters
 go directly to Steam. Public pages use numeric pagination. Both listing routes
 reuse up to eight recent first pages for two minutes, cleared on mode changes.
+Public annual queries check that Steam applied the requested date range and
+that each result was published during the requested year.
+
+For a known developer set with no rating, a local shortcut can show the
+built-in title and a separately verified Everyone-rated wallpaper cover.
+The parent artwork and description stay hidden in restricted mode. For the
+five seasonal sets and Tim's Audio Visualizers, Steam can omit the parent
+from its API while still listing members on the public collection page.
+On opening one of these six sets, Keira can read up to 1 MiB from its fixed
+Steam Community page without credentials or redirects. It checks the author,
+app and collection and extracts only ordered member IDs. Steam resolves each
+member separately and ordinary visibility and rating checks still apply.
 
 If the public listing format is unavailable, Discover combines built-in
 developer sets and calendar cover IDs with optional Explore recommendations.

@@ -18,6 +18,7 @@ struct WorkshopRecommendations: Equatable, Sendable {
 
     var creators: [Creator] = []
     var collections: [String] = []
+    var collectionCovers: [String: String] = [:]
     var topics: [Topic] = []
 
     static let endpoint = URL(string: "https://www.wallpaperengineapi.com/api/explore/v1")!
@@ -66,6 +67,9 @@ struct WorkshopRecommendations: Equatable, Sendable {
                 guard result.collections.count < 64, WorkshopLinks(id) != nil,
                       !result.collections.contains(id) else { continue }
                 result.collections.append(id)
+                if let cover = row["coversubmission"] as? String, WorkshopLinks(cover) != nil {
+                    result.collectionCovers[id] = cover
+                }
             case "keyword":
                 guard result.topics.count < 128,
                       let keyword = (row["keyword"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
