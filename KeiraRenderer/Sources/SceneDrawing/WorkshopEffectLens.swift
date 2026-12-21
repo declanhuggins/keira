@@ -6,6 +6,7 @@ import CoreImage
 /// Flare offsets are normalized to layer coordinates and use host input.
 struct WorkshopLens {
     private let flare: Bool
+    private let radiusScale: Double
     private let inputs: [Track]
     private let texture: Texture?
     private let secondary: Texture?
@@ -29,6 +30,9 @@ struct WorkshopLens {
             try bindings.track(values, key, Vector(repeating: fallback))
         }
         flare = values["Sun Scale"] != nil
+        // Effective radii in authored pixels for the seven-pass and
+        // five-pass layouts, before downscaling a rendered project layer.
+        radiusScale = (flags["PRECISE"] as? Int) == 1 ? 16 : 12
         if flare {
             guard raw.count <= 2, values["Position offset"] != nil else { throw SceneDrawingError.invalid("sun flare") }
             inputs = try [
@@ -70,7 +74,7 @@ struct WorkshopLens {
         } else {
             // Project layers read the rendered canvas. Convert the authored
             // radius to those pixels before enforcing the filter budget.
-            let radius = (controls[1].x * 12 * canvasScale).clamped(to: 0...32)
+            let radius = (controls[1].x * radiusScale * canvasScale).clamped(to: 0...32)
             guard radius > 0.01 else { return input }
             let power = controls[2].x.clamped(to: 0.5...5)
             var source = input.clampedToExtent()

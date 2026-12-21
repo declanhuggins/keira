@@ -188,6 +188,19 @@ and animation phase require [comparisons with matched desktop frames](SCENE_AB_T
 
 ### Compositing
 
+Two-pass precise blur uses a fixed, separable Gaussian on Metal. Each pass
+sets the sample spacing along its own axis. The second pass combines the
+result with the original using the painted mask. Nonintegral or oversized
+inputs use an approximate Core Image blur. The five- and seven-pass Workshop
+bokeh layouts use different effective radii, both approximations.
+
+In exported 2D scenes the camera preserves signed mouse influence through
+±4. Long delays use an estimated settling time. Cursor ripple treats white
+collision regions as obstacles when placing and displaying waves. Reflection
+and click-only ripple inputs remain incomplete. Transparent solid layers
+can serve as pivots while ancestor fades and visibility still apply.
+Unkeyed bones on a sparse puppet track retain the underlying pose.
+
 The image and text compositors support 32 numbered layer blend modes.
 They apply color operations to unassociated RGB, then combine coverage in
 premultiplied form. The fluid solver supports a single emitter with static
@@ -249,6 +262,20 @@ limits are 65,536 simulated births, 2,097,152 simulation operations, 256
 draw runs and 134,217,728 pixels of sprite coverage. Animated emission
 uses sampled timing. Upright single-page sprite sheets select cells per
 particle, using seeded random selection or a lifetime-relative sequence.
+Rope trails sample each particle's trajectory in seconds and map one
+texture across the path. Neighboring sections share their edges. The
+viewport scales trail width independently of the emitter transform.
+The Metal pass prefilters small immutable sprites up to 2,048 pixels on
+each axis. Partial atlas cells sample only the original level to avoid
+bleeding across frames. All retained levels count toward the cache budget.
+
+World-space 2D emitters rotate the launch with the layer while gravity
+stays in scene coordinates. Exported box emitters with omitted bounds
+use a finite default volume. Explicit zero bounds still emit at a point.
+A turbulent velocity initializer with both speed bounds omitted uses
+100–250 scene units per second. Random seeds and warm-up phase can differ
+from the desktop player.
+
 Adjacent compatible sprite systems preserve draw order on one attachment.
 Refraction, canvas reads and mesh batches separate those draws.
 Effects can fuse up to eight compatible operations

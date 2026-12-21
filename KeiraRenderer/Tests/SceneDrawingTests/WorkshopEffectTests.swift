@@ -327,6 +327,45 @@ final class WorkshopEffectTests: XCTestCase {
         XCTAssertEqual(red(96, 40), 0)
     }
 
+    func testSevenPassBokehKeepsAdditionalBlurAndScalesWithCanvas() throws {
+        let names = ["downsample", "coc", "gaussian_precise_x", "gaussian_precise_y", "bokeh", "gaussian_x", "gaussian_y"]
+        let outputs = ["small", "depth", "fullX", "fullY", "light", "small"]
+        let edges: [[(Int, String)]] = [
+            [(0, "in")], [(0, "small")], [(0, "in"), (2, "depth")],
+            [(0, "fullX"), (1, "in"), (2, "depth")], [(0, "small"), (1, "depth")],
+            [(0, "light"), (2, "depth")], [(0, "small"), (1, "fullY"), (2, "depth")]
+        ]
+        var docs = [String: Object](), stages = [Object]()
+        for (i, name) in names.enumerated() {
+            let material = "materials/" + prefix + name + ".json"
+            let shader = name.hasPrefix("gaussian") ? "gaussian" : name
+            docs[material] = ["passes": [["shader": prefix + shader]]]
+            let bindings: [Object] = edges[i].map { ["index": $0.0, "name": $0.1] }
+            var stage: Object = ["material": material, "bind": bindings]
+            if i < outputs.count { stage["target"] = outputs[i] }
+            stages.append(stage)
+        }
+        docs[path] = ["fbos": outputs.prefix(5).map { ["name": $0] }, "passes": stages]
+        let resources = try fixture(docs)
+        let values: Object = ["Aperture": 1, "Gamma": 1]
+        let final: Object = ["constantshadervalues": ["Opacity": 1], "combos": ["VERTICAL": 1]]
+        let passes: [Object] = [[:], [:], [:], [:], ["constantshadervalues": values], [:], final]
+        let resolved = try XCTUnwrap(WorkshopEffect.resolve(path: path, effect: ["file": path, "passes": passes],
+                                                           resources: resources))
+        let lens = try WorkshopLens(passes: XCTUnwrap(resolved["passes"] as? [Object]),
+                                    bindings: Bindings([:]), resources: resources)
+        let basic = try WorkshopLens(passes: [["constantshadervalues": values]],
+                                     bindings: Bindings([:]), resources: resources)
+        let black = CIImage(color: .black).cropped(to: filterBox)
+        let input = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 32, height: 64)).composited(over: black)
+        func sample(_ lens: WorkshopLens, _ scale: Double) throws -> UInt8 {
+            let output = try lens.apply(to: input, time: 0, pointer: .zero, canvasScale: scale)
+            return pixels(output)[4 * (32 * 64 + 38)]
+        }
+        XCTAssertGreaterThan(try sample(lens, 1), try sample(basic, 1))
+        XCTAssertEqual(try sample(lens, 0.75), try sample(basic, 1))
+    }
+
     func testDepthOfFieldCollapsesOnlyKnownPassLayoutAndSoftensEdges() throws {
         let names = ["downsample", "coc", "bokeh_blur", "gaussian_x", "gaussian_y"]
         let edges: [[(Int, String)]] = [[(0, "in")], [(0, "in")], [(0, "small"), (1, "depth")],
@@ -613,6 +652,32 @@ extension WorkshopEffectTests {
         XCTAssertTrue(try frame(0, 0.1) == base)
         XCTAssertFalse(try frame(0.1, 0.34) == base)
         XCTAssertTrue(try frame(0, 0.34) == base)
+    }
+
+    func testCursorRipplesUseImageCoordinatesAndBlockPaintedCollisions() throws {
+        let bank = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 32, width: 64, height: 32))
+        let mask = bank.composited(over: CIImage(color: .black).cropped(to: filterBox))
+        let resources = try fixture([:], images: ["bank.png": mask])
+        let passes: [Object] = [["constantshadervalues": ["ripplescale": 1]],
+                                ["textures": [NSNull(), "bank.png"]],
+                                ["constantshadervalues": ["ripplestrength": 1]]]
+        let filter = try WorkshopFilter(name: "cursorripple", passes: passes, bindings: Bindings([:]), resources: resources)
+        func frame(_ time: Double, _ x: CGFloat, _ y: CGFloat) throws -> [UInt8] {
+            let image = try filter.apply(to: splitImage, time: time, pointer: CGPoint(x: x, y: y),
+                                         spectrum: [], canvas: splitImage)
+            return pixels(image)
+        }
+        let original = pixels(splitImage)
+        _ = try frame(0, 0.1, 0.55)
+        // A ring centered just above the water would otherwise leak into it.
+        let dry = try frame(0.1, 0.34, 0.55)
+        XCTAssertLessThanOrEqual(zip(dry, original).map { abs(Int($0) - Int($1)) }.max() ?? 0, 1)
+        _ = try frame(0, 0.1, 0.25)
+        XCTAssertFalse(try frame(0.1, 0.34, 0.25) == original)
+        // Sub-threshold steps must still accumulate into a visible ripple.
+        _ = try frame(0, 0.337, 0.25)
+        XCTAssertTrue(try frame(0.01, 0.3385, 0.25) == original)
+        XCTAssertFalse(try frame(0.02, 0.34, 0.25) == original)
     }
 
     func testRefractionUsesCanvasAndNormalTexture() throws {

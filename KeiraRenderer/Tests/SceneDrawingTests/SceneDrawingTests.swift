@@ -384,6 +384,26 @@ final class SceneDrawingTests: XCTestCase {
         XCTAssertThrowsError(try Track(.zero, timeline: timeline, width: 1, relative: false))
     }
 
+    func testExportedParallaxPreservesReverseGainAndSettlesIndependentlyOfFrameRate() throws {
+        let marker: Object = ["image": "red.png", "size": "4 4", "origin": "50 40 0"]
+        let options: Object = ["orthogonalprojection": ["width": 100, "height": 80],
+                               "cameraparallax": true, "cameraparallaxamount": 0.2,
+                               "cameraparallaxdelay": 2, "cameraparallaxmouseinfluence": -3]
+        let doc: Object = ["camera": ["eye": "0 0 1", "up": "0 1 0"], "general": options, "objects": [base, marker]]
+        let url = try write("scene.json", doc)
+        for steps in [1, 24] {
+            let scene = try SceneComposition(archive: SceneArchive(manifestURL: url))
+            let pointer = CGPoint(x: 0, y: 0.5)
+            var frame = try scene.frame(at: 0, size: size, pointer: nil)
+            for tick in 1...steps {
+                let time = (2 * log(2.0) / 7.5) * Double(tick) / Double(steps)
+                frame = try scene.frame(at: time, size: size, pointer: pointer)
+            }
+            XCTAssertEqual(pixel(frame, 35, 40), [255, 0, 0, 255])
+            XCTAssertEqual(pixel(try scene.frame(at: 3, size: size, pointer: pointer), 20, 40), [255, 0, 0, 255])
+        }
+    }
+
     func testDelayedPointerAndUserConditionWithQuotedSpaces() throws {
         let item: Object = [
             "image": "red.png", "size": "4 4", "parallaxdepth": "4 0",

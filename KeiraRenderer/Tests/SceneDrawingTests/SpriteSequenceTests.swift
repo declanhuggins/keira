@@ -16,6 +16,31 @@ final class SpriteSequenceTests: XCTestCase {
                 .init(end: duration, source: page, bounds: right, orientation: orientation, displaySize: pixel.size)]
     }
 
+    func testMinificationPreservesThinHighlightsAndIsolatesAtlasCells() throws {
+        let pass = try SpritePass()
+        let canvas = CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: 2, height: 1))
+        // Bilinear sampling at the center misses this line entirely. The
+        // adjacent atlas tile must remain black regardless of minification.
+        let extent = CGRect(x: 0, y: 0, width: 32, height: 32)
+        let texture = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 4, height: 32))
+            .composited(over: CIImage(color: .black).cropped(to: extent))
+        for _ in 0..<2 {
+            let batch = pass.batch(canvas.extent, over: canvas, normalMap: nil, refraction: 0,
+                                   budget: ParticleFrameBudget())
+            batch.immutableSource = texture
+            let scale = CGAffineTransform(scaleX: 1.0 / 32, y: 1.0 / 32)
+            try batch.append(texture, scale, .white, 1, .normal)
+            try batch.appendTile(texture, scale.translatedBy(x: 32, y: 0), .white, 1, .normal,
+                                 page: texture, tile: SIMD4(0.5, 0, 1, 1))
+            let image = try pass.draw(batch, over: canvas, normalMap: nil, refraction: 0)
+            var pixels = [UInt8](repeating: 0, count: 8)
+            CIContext().render(image, toBitmap: &pixels, rowBytes: 8, bounds: canvas.extent, format: .RGBA8,
+                               colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+            XCTAssertEqual(Int(pixels[0]), 32, accuracy: 1)
+            XCTAssertEqual(pixels[4], 0)
+        }
+    }
+
     func testLifetimeAndTimedSequencesKeepFrameDelaysAndLoop() throws {
         let bindings = try Bindings([:])
         let life = try XCTUnwrap(SpriteSequence(frames(), spec: [:], bindings: bindings))

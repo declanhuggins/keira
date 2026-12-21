@@ -146,6 +146,9 @@ struct WorkshopFilter {
         let frame = WorkshopFrame(rect: box, values: tracks.mapValues { $0.at(time) },
                                   time: time.truncatingRemainder(dividingBy: 432_000),
                                   pointer: CGPoint(x: Double(pointer.x).clamped(to: 0...1), y: Double(pointer.y).clamped(to: 0...1)))
+        if let ripple {
+            return ripple.apply(input, frame: frame, collision: mask?.frame(at: time))
+        }
         if kind == .nitro, let renderer, renderer.texture(for: input) != nil, let noise, map == nil,
            referenceID == nil, box.origin == .zero, box == box.integral {
             return try renderer.nitro(input, noise: noise, mask: mask, frame: frame, writeAlpha: (flags["WRITEALPHA"] ?? 0) > 0)
@@ -172,15 +175,14 @@ struct WorkshopFilter {
         case .fadeout:
             let lifetime = frame.scalar("ageinseconds", 1).clamped(to: 0.001...432_000)
             result = input.tint(.white, alpha: max(0, 1 - time / lifetime))
-        case .transform, .skew, .irismovement, .swing, .cursorripple, .refraction, .cloudmotion, .periodicshake, .depthmap:
+        case .transform, .skew, .irismovement, .swing, .refraction, .cloudmotion, .periodicshake, .depthmap:
             result = try warp(input, frame: frame, canvas: canvas, map: map?.frame(at: time) ?? noise)
         case .layeredblur, .pyramidbloom, .lightbloom:
             result = bloom(input, frame: frame, sourceMask: map?.frame(at: time))
         default:
             result = try filter(input, frame: frame, map: map?.frame(at: time) ?? noise, spectrum: spectrum)
         }
-        // An idle cursor ripple has no waves. Preserve the exact backing
-        // texture instead of blending the image with itself through a mask.
+        // Preserve the exact backing texture when the filter is idle.
         if result === input { return input }
         // A translated or scaled source can have a smaller extent. Keep the
         // entire original layer so the next effect sees stable coordinates.

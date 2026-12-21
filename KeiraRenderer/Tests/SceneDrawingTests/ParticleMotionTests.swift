@@ -28,12 +28,12 @@ final class ParticleMotionTests: XCTestCase {
     private func scene(
         initializers: [Object] = [], operators: [Object] = [], emitter: Object? = nil,
         material: String = "red.png", maxCount: Int = 1000, overrides: Object = [:],
-        wind: Object = [:], scale: String = "1 1 1"
+        wind: Object = [:], scale: String = "1 1 1", flags: Int = 0
     ) throws -> SceneComposition {
         let system: Object = [
             "material": material, "emitter": [emitter ?? single], "maxcount": maxCount,
             "initializer": [["name": "lifetimerandom", "min": 4] as Object] + initializers,
-            "operator": operators
+            "operator": operators, "flags": flags
         ]
         let project: Object = [
             "general": wind.merging(["orthogonalprojection": ["width": 100, "height": 80]]) { $1 },
@@ -68,6 +68,27 @@ final class ParticleMotionTests: XCTestCase {
         }
     }
 
+    func testWorldGravityIgnoresLayerReflectionAndScaleButLaunchVelocityDoesNot() throws {
+        for flags in [0, 1, 4, 5] {
+            let project = try scene(initializers: [["name": "velocityrandom", "min": "4 0 0"]],
+                                    operators: [["name": "movement", "gravity": "8 -3 0"]],
+                                    scale: "-2 1 1", flags: flags)
+            let frame = try render(project, at: 2)
+            // The launch moves 16 units left. Gravity then contributes
+            // 16 units right in world space, or 32 left in local space.
+            XCTAssertEqual(red(frame, 50, 46), flags & 1 == 1 ? 255 : 0)
+            XCTAssertEqual(red(frame, 2, 46), flags & 1 == 1 ? 0 : 255)
+        }
+    }
+
+    func testOverlappingAlphaFadeUsesAuthoredFadeOutDuration() throws {
+        let project = try scene(initializers: [["name": "alpharandom", "min": 0.5]],
+                                operators: [["name": "alphafade", "fadeintime": 0.6, "fadeouttime": 0.1]])
+        for (time, value) in [(1.0, 53), (2.0, 106), (2.75, 44), (3.0, 35)] {
+            XCTAssertEqual(red(try render(project, at: time), 50, 40), value, accuracy: 1)
+        }
+    }
+
     private func render(_ scene: SceneComposition, at time: Double) throws -> [UInt8] {
         let frame = try scene.frame(at: time, size: size, pointer: nil)
         var bytes = [UInt8](repeating: 0, count: 100 * 80 * 4)
@@ -97,6 +118,19 @@ final class ParticleMotionTests: XCTestCase {
         XCTAssertEqual(red(trough, 38, 40), 64, accuracy: 2)
         XCTAssertEqual(red(trough, 41, 40), 0)
         XCTAssertEqual(try render(project, at: 0.75), crest)
+    }
+
+    func testGustLaunchSpeedWhenBoundsAreOmitted() throws {
+        func speeds(_ bounds: Object) throws -> [Double] {
+            let gust = try ParticleGust(bounds.merging(["scale": 0]) { $1 }, bindings: Bindings([:]))
+            var random = ParticleRandom(state: 12345)
+            return (0..<32).map { gust.sample(birth: Double($0), random: &random).y }
+        }
+        let implicit = try speeds([:])
+        XCTAssertEqual(implicit, try speeds(["speedmin": 100, "speedmax": 250]))
+        XCTAssertGreaterThan(Set(implicit).count, 1)
+        XCTAssertEqual(try speeds(["speedmin": 4]), try speeds(["speedmin": 4, "speedmax": 4]))
+        XCTAssertEqual(try speeds(["speedmax": 4]), try speeds(["speedmin": 1, "speedmax": 4]))
     }
 
     func testGustRespectsForwardOffsetAndMovementRequirement() throws {

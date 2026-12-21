@@ -102,12 +102,90 @@ struct ParticleRope {
         }
     }
 
+    /// The texture covers the full history. A young particle initially
+    /// exposes only the head of the texture. Adjacent sections share a
+    /// cross-section, even around a turn and under nonuniform layer scale.
+    func drawTrail(_ path: [Vector], firstFraction: Double, width: Double, tint: Vector, alpha: Double,
+                   image: CIImage, transform: CGAffineTransform, camera: CGAffineTransform?, blend: Blend,
+                   canvas: inout CIImage, batch: SpriteBatch?, sink: ParticleSink?) throws -> Bool {
+        guard path.count >= 2, width > 0, alpha > 0 else { return false }
+        guard width <= 65_536 else { throw SceneDrawingError.budget("rope width") }
+        let projection = camera ?? transform
+        let projected = width * sqrt(abs(projection.a * projection.d - projection.b * projection.c))
+        guard projected > 0, projected < 16_777_216 else { return false }
+        // Give a subpixel stroke a footprint even between pixel centers.
+        // Preserve its integrated opacity as the footprint widens.
+        let thickness = batch == nil ? projected : max(2, projected)
+        let opacity = min(1, alpha * projected / thickness)
+        let points = path.map { point -> SIMD2<Double> in
+            let p = CGPoint(x: point.x, y: point.y).applying(transform)
+            return SIMD2(p.x, p.y)
+        }
+        func normal(_ index: Int) throws -> SIMD2<Double> {
+            let vector = points[index] - points[index - 1]
+            let length = hypot(vector.x, vector.y)
+            guard length <= 16_777_216 else { throw SceneDrawingError.budget("rope geometry") }
+            guard length > 0.0001 else { return .zero }
+            return SIMD2(vector.y, -vector.x) / length
+        }
+        let rect = image.extent
+        let source = try batch.map { _ in try SpriteBatch.Source(image, extent: rect, blend: blend) }
+        var drew = false
+        var direction = try normal(1)
+        var edge = direction * thickness
+        for i in 1..<points.count {
+            let from = points[i - 1], to = points[i]
+            let next = i + 1 < points.count ? try normal(i + 1) : direction
+            let start = edge
+            // Limit the miter near a reversal. A stationary span restarts
+            // the strip without introducing a zero-width cap.
+            let dot = direction.x * next.x + direction.y * next.y
+            edge = (direction + next) * (thickness / max(0.5, 1 + dot))
+            defer { direction = next }
+            guard direction != .zero else { continue }
+            let v1 = 1 - Double(points.count - 1 - i) / Double(steps)
+            let v0 = max(0, v1 - (i == 1 ? firstFraction : 1) / Double(steps))
+            guard v1 > v0 else { continue }
+            if let batch, let source {
+                if try batch.appendRibbon(source, from: from, to: to, startEdge: start, endEdge: edge,
+                                          range: Float(v0)...Float(v1), tint: tint, opacity: opacity) {
+                    drew = true
+                }
+            } else {
+                // The diagnostic sink accepts affine pieces. Supply just the
+                // matching slice of the source, preserving its image origin.
+                let crop = CGRect(x: rect.minX, y: rect.minY + rect.height * v0,
+                                  width: rect.width, height: rect.height * (v1 - v0))
+                let slice = image.cropped(to: crop)
+                let delta = to - from
+                let axis = direction * thickness / crop.width
+                let placement = CGAffineTransform(a: axis.x, b: axis.y, c: delta.x / crop.height,
+                                                   d: delta.y / crop.height, tx: from.x, ty: from.y)
+                    .translatedBy(x: -crop.midX, y: -crop.minY)
+                let bounds = crop.applying(placement)
+                guard bounds.intersects(canvas.extent) else { continue }
+                guard bounds.width <= 16_777_216, bounds.height <= 16_777_216 else {
+                    throw SceneDrawingError.budget("rope coverage")
+                }
+                if let sink {
+                    try sink(slice, placement, tint, opacity, blend)
+                } else {
+                    let piece = slice.tint(tint, alpha: opacity)
+                        .placed(by: placement, croppedTo: canvas.extent.intersection(bounds.integral))
+                    canvas = blend.composite(piece, over: canvas).cropped(to: canvas.extent)
+                }
+                drew = true
+            }
+        }
+        return drew
+    }
+
     func draw(_ knots: [Knot], image: CIImage, transform: CGAffineTransform,
               blend: Blend, canvas: inout CIImage, sink: ParticleSink?) throws -> Bool {
         guard knots.count >= 2 else { return false }
         let output = canvas.extent
         var drew = false
-        let slices = history == nil ? steps : 1
+        let slices = steps
         for index in 1..<knots.count {
             let a = knots[index - 1], b = knots[index]
             let incoming = (b.position - knots[max(0, index - 2)].position) * 0.5

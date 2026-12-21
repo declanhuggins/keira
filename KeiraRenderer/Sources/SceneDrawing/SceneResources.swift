@@ -416,7 +416,10 @@ final class SceneResources {
             default: throw SceneDrawingError.unsupported("material texture slot \(index)")
             }
         }
-        let defaultEmission: Vector = result.emissive == nil ? .zero : .white
+        // Lit genericimage4 exports also store emission in the control
+        // texture's alpha channel, without a separate emissive texture.
+        let packedEmission = shader == "genericimage4" && lit && result.mask != nil
+        let defaultEmission: Vector = result.emissive != nil || packedEmission ? .white : .zero
         let brightness = try bindings.track(parameters, "emissivebrightness", defaultEmission)
         if brightness.isConstant {
             result.emission = brightness.at(0).x.clamped(to: 0...64)

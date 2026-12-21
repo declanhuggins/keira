@@ -885,16 +885,23 @@ final class SurfaceRenderer {
                       float2 uv, float2 extent, constant float4 *u) {
         constexpr sampler edge(coord::normalized, address::clamp_to_edge, filter::linear);
         constexpr sampler tile(coord::normalized, address::repeat, filter::linear);
+        float4 original = source.sample(edge,uv);
+        float strength = clamp(u[2].x * u[0].z,-4.0,4.0);
+        if (strength == 0 || original.a == 0) return original;
+        float amount = saturate(abs(strength));
         float t = u[0].y * u[1].x;
         float width = clamp(u[6].x, 0.0, 8.0);
         float row = floor(uv.y * extent.y / max(1.0, width));
         float2 phase = float2(row, floor(t * u[7].x * 24));
         float wander = (grain(phase) - 0.5) * clamp(u[4].x,-8.0,8.0) * min(width,1.0);
-        float2 center = uv + float2(wander * 0.01, 0.0);
-        float2 offset = float2(clamp(u[5].x,-16.0,16.0) * 3.0 / extent.x, 0.0);
-        float4 color = source.sample(edge,center);
-        color.r = source.sample(edge,center+offset).r;
-        color.b = source.sample(edge,center-offset).b;
+        float2 center = uv + float2(wander * 0.01 * amount, 0.0);
+        float2 offset = float2(clamp(u[5].x,-16.0,16.0) * 3.0 * amount / extent.x, 0.0);
+        // Distort the signal, keeping the shape of the layer. Each colour
+        // channel may come from a texel with different coverage.
+        float4 r = source.sample(edge,center+offset);
+        float4 g = source.sample(edge,center);
+        float4 b = source.sample(edge,center-offset);
+        float3 signal = float3(r.r,g.g,b.b) / max(float3(r.a,g.a,b.a), 0.000001f);
         float2 p = uv * extent / max(1.0, abs(u[3].x)*16.0) + floor(t*24.0);
         float2 f = smoothstep(0.0,1.0,fract(p));
         float2 cell = floor(p);
@@ -905,10 +912,9 @@ final class SurfaceRenderer {
             noise = mix(mix(grain(cell),grain(cell+float2(1,0)),f.x),
                         mix(grain(cell+float2(0,1)),grain(cell+1),f.x),f.y);
         }
-        float strength = clamp(u[2].x * u[0].z,-4.0,4.0);
-        float3 levels = saturate(color.rgb / max(color.a,0.000001));
-        color.rgb += (strength * (0.12 * (noise - 0.5) - 0.05) * color.a) * levels * (1.0 - levels);
-        return color;
+        float3 levels = saturate(signal);
+        signal += (strength * (0.12 * (noise - 0.5) - 0.05)) * levels * (1.0 - levels);
+        return float4(signal * original.a, original.a);
     }
 
     \(blendLibrary)

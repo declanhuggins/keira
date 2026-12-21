@@ -34,18 +34,31 @@ final class ScenePuppet {
         indices = model.indices
         let definitions = try object.objects("animationlayers", limit: 64)
         var layers: [AnimationLayer] = []
+        var setup = [PuppetPose?](repeating: nil, count: bones.count)
         for definition in definitions {
             let visible = try bindings.track(definition, "visible", .white)
             if visible.isConstant, visible.at(0).x == 0 { continue }
             let blend = try bindings.track(definition, "blend", .white)
             if blend.isConstant, blend.at(0).x == 0 { continue }
             let raw = try bindings.scalar(definition, "animation", -1)
-            guard let id = Int(exactly: raw), let clip = model.clips[id] else {
+            guard let id = Int(exactly: raw), var clip = model.clips[id] else {
                 throw SceneDrawingError.invalid("puppet animation reference")
             }
             try definition.rejectActive(["blendin", "blendout"])
             let rate = try bindings.track(definition, "rate", .white)
             let additive = try bindings.scalar(definition, "additive") != 0
+            // A second animation can repeat the first pose of another
+            // limb for its entire duration. Suppress only an exact duplicate
+            // of an always-active moving track. A distinct hold is a pose.
+            let full = !additive && visible.isConstant && blend.isConstant && blend.at(0).x == 1
+            for i in clip.tracks.indices where clip.tracks[i] != .excluded {
+                let first = clip.samples[i * (clip.duration + 1)]
+                if full, clip.tracks[i] == .held, setup[i] == first {
+                    clip.tracks[i] = .excluded
+                } else {
+                    setup[i] = full && clip.tracks[i] == .moving ? first : nil
+                }
+            }
             layers.append(AnimationLayer(clip: clip, visible: visible, blend: blend,
                                          rate: rate, additive: additive))
         }
@@ -89,11 +102,12 @@ final class ScenePuppet {
             guard amount > 0 else { continue }
             let frame = try layer.clip.frame(seconds: time * layer.rate.at(time).x)
             for i in local.indices {
-                let sample = layer.clip.sample(bone: i, frame: frame)
                 if !layer.clip.alpha.isEmpty {
                     let alpha = layer.clip.opacity(bone: i, frame: frame)
                     opacity[i] += (alpha - (layer.additive ? 1 : opacity[i])) * amount
                 }
+                guard layer.clip.tracks[i] != .excluded else { continue }
+                let sample = layer.clip.sample(bone: i, frame: frame)
                 if layer.additive {
                     local[i].add(sample, relativeTo: bones[i].rest, weight: amount)
                 } else {
@@ -189,10 +203,14 @@ extension simd_float4x4 {
     }
 }
 
-struct PuppetPose {
+struct PuppetPose: Equatable {
     var offset: SIMD3<Float>
     var rotation: simd_quatf
     var scale: SIMD3<Float>
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.offset == rhs.offset && lhs.rotation.vector == rhs.rotation.vector && lhs.scale == rhs.scale
+    }
 
     init(matrix: simd_float4x4) throws {
         func xyz(_ i: Int) -> SIMD3<Float> {
@@ -253,12 +271,14 @@ struct PuppetPose {
 
 struct PuppetClip {
     enum Mode: String { case single, loop, mirror }
+    enum BoneTrack { case excluded, held, moving }
     let mode: Mode
     let fps: Double
     let duration: Int
     /// Bone-major TRS samples include the endpoint at frame duration.
     let samples: [PuppetPose]
     let alpha: [Float]
+    var tracks: [BoneTrack]
 
     func frame(seconds: Double) throws -> Double {
         let t = seconds * fps

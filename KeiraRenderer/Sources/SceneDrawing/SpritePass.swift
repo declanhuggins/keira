@@ -112,8 +112,24 @@ final class SpriteBatch {
         return try append(source, matrix, tint, opacity, tile: tile, edges: edges)
     }
 
+    /// Trail sections share their two end vertices with the following
+    /// section. Store the change in edge vector in the unused mask lanes.
+    /// A negative U distinguishes this layout from any valid atlas rect.
+    func appendRibbon(_ source: Source, from: SIMD2<Double>, to: SIMD2<Double>,
+                      startEdge: SIMD2<Double>, endEdge: SIMD2<Double>, range: ClosedRange<Float>,
+                      tint: Vector, opacity: Double) throws -> Bool {
+        let corner = from - startEdge * 0.5
+        let side = to - endEdge * 0.5 - corner
+        let matrix = CGAffineTransform(a: startEdge.x / source.size.x, b: startEdge.y / source.size.x,
+                                       c: side.x / source.size.y, d: side.y / source.size.y,
+                                       tx: corner.x, ty: corner.y)
+        return try append(source, matrix, tint, opacity, tile: SIMD4(-1, range.lowerBound, 1, range.upperBound),
+                          endDelta: endEdge - startEdge)
+    }
+
     func append(_ source: Source, _ matrix: CGAffineTransform, _ tint: Vector,
-                _ opacity: Double, tile: SIMD4<Float> = SIMD4(0, 0, 1, 1), edges: SIMD2<Float> = .zero) throws -> Bool {
+                _ opacity: Double, tile: SIMD4<Float> = SIMD4(0, 0, 1, 1), edges: SIMD2<Float> = .zero,
+                endDelta: SIMD2<Double>? = nil) throws -> Bool {
         let page = source.page
         let add = source.additive
         let width = source.size.x, height = source.size.y
@@ -121,10 +137,23 @@ final class SpriteBatch {
         let y0 = matrix.ty + matrix.b * source.origin.x + matrix.d * source.origin.y
         let ax = matrix.a * width, ay = matrix.b * width
         let bx = matrix.c * height, by = matrix.d * height
-        let right = min(clip.z, x0 + max(0, ax) + max(0, bx))
-        let left = max(clip.x, x0 + min(0, ax) + min(0, bx))
-        let top = min(clip.w, y0 + max(0, ay) + max(0, by))
-        let bottom = max(clip.y, y0 + min(0, ay) + min(0, by))
+        let right, left, top, bottom: Double
+        if let delta = endDelta {
+            guard abs(delta.x) < 16_777_216, abs(delta.y) < 16_777_216 else {
+                throw SceneDrawingError.budget("ribbon geometry")
+            }
+            let x = SIMD4(0, ax, bx, ax + bx + delta.x) + matrix.tx
+            let y = SIMD4(0, ay, by, ay + by + delta.y) + matrix.ty
+            right = min(clip.z, x.max())
+            left = max(clip.x, x.min())
+            top = min(clip.w, y.max())
+            bottom = max(clip.y, y.min())
+        } else {
+            right = min(clip.z, x0 + max(0, ax) + max(0, bx))
+            left = max(clip.x, x0 + min(0, ax) + min(0, bx))
+            top = min(clip.w, y0 + max(0, ay) + max(0, by))
+            bottom = max(clip.y, y0 + min(0, ay) + min(0, by))
+        }
         guard right > left, top > bottom else { return false }
         guard abs(ax) + abs(bx) < 16_777_216, abs(ay) + abs(by) < 16_777_216 else {
             throw SceneDrawingError.budget("particle coverage")
@@ -154,7 +183,8 @@ final class SpriteBatch {
             runs.append(Run(source: page, additive: add, immutable: page === immutableSource, start: instances.count))
         }
         let axes = SIMD4(Float(ax), Float(ay), Float(bx), Float(by))
-        let pos = SIMD4(Float(matrix.tx), Float(matrix.ty), edges.x, edges.y)
+        let params = endDelta.map { SIMD2<Float>($0) } ?? edges
+        let pos = SIMD4(Float(matrix.tx), Float(matrix.ty), params.x, params.y)
         let maxOpacity = edges.y > 0 ? 32.0 : 1.0
         let color = SIMD4(Float(tint.x.clamped(to: 0...32)), Float(tint.y.clamped(to: 0...32)),
                           Float(tint.z.clamped(to: 0...32)), Float(opacity.clamped(to: 0...maxOpacity)))
@@ -280,28 +310,48 @@ final class SpritePass {
             let rect = image.extent.integral
             guard (1...16384).contains(rect.width), (1...16384).contains(rect.height),
                   rect.width * rect.height <= 33_554_432 else { throw SceneDrawingError.budget("particle texture") }
-            pixels += Int(rect.width * rect.height)
+            // Small, immutable particle artwork is often reduced to just
+            // a few pixels. Account for every mip level on cache hits too.
+            let mipmapped = immutable && rect.width >= 4 && rect.height >= 4
+                && rect.width <= 2048 && rect.height <= 2048
+            var footprint = Int(rect.width * rect.height)
+            if mipmapped {
+                var w = Int(rect.width), h = Int(rect.height)
+                while w > 1 || h > 1 {
+                    w = max(1, w / 2)
+                    h = max(1, h / 2)
+                    footprint += w * h
+                }
+            }
+            pixels += footprint
             guard pixels <= 50_331_648 else { throw SceneDrawingError.budget("sprite surface memory") }
             if immutable, let (_, texture) = uploads[key] {
-                reused += texture.width * texture.height
+                reused += footprint
                 sampled[key] = texture
                 return texture
             }
             if !copy, let texture = stream.texture(for: image), texture.usage.contains(.shaderRead),
                CGFloat(texture.width) == rect.width, CGFloat(texture.height) == rect.height {
-                reused += texture.width * texture.height
+                reused += footprint
                 sampled[key] = texture
                 return texture
             }
             let format = immutable ? Self.uploadFormat(image) : .rgba16Float
             let spec = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format,
-                width: Int(rect.width), height: Int(rect.height), mipmapped: false)
+                width: Int(rect.width), height: Int(rect.height), mipmapped: mipmapped)
             spec.usage = [.shaderRead, .shaderWrite, .renderTarget]
             spec.storageMode = .private
             guard let tex = immutable ? device.makeTexture(descriptor: spec) : stream.temporary(spec, reusing: &reused) else {
                 throw SceneDrawingError.budget("sprite attachment")
             }
             context.render(image, to: tex, commandBuffer: commands, bounds: rect, colorSpace: space)
+            if mipmapped {
+                guard let blit = commands.makeBlitCommandEncoder() else {
+                    throw SceneDrawingError.invalid("particle mipmaps")
+                }
+                blit.generateMipmaps(for: tex)
+                blit.endEncoding()
+            }
             if immutable, uploads.count + staged.count < 32,
                tex.allocatedSize <= 32 * 1024 * 1024 - cachedBytes - stagedBytes {
                 staged.append((image, tex))
@@ -351,15 +401,31 @@ final class SpritePass {
         Sprite s = data[i];
         float2 local = float2(v & 1, v >> 1);
         float2 pixel = s.pos.xy + local.x * s.axes.xy + local.y * s.axes.zw;
+        bool ribbon = s.tile.x < 0;
+        if (ribbon) {
+            pixel += local.x * local.y * s.pos.zw;
+            // A negative upper edge marks a ribbon in the fragment pass.
+            s.pos.zw = float2(0,-1);
+            s.tile.x = 0;
+        }
         float2 ndc = pixel * scale - 1;
-        return {float4(ndc.x,-ndc.y,0,1),mix(s.tile.xy,s.tile.zw,local),s.color,s.pos.zw,s.tile};
+        return {float4(ndc.x,-ndc.y,0,1),mix(s.tile.xy,s.tile.zw,local),s.color,s.pos.zw,ribbon ? float4(0,0,1,1) : s.tile};
     }
     fragment float4 shadeSprite(Vertex v [[stage_in]], texture2d<float> color [[texture(0)]],
                                 texture2d<float> scene [[texture(1)]], texture2d<float> normals [[texture(2)]],
                                 constant float &strength [[buffer(0)]]) {
         constexpr sampler s(address::clamp_to_edge, filter::linear);
         float2 inset = 0.5 / float2(color.get_width(),color.get_height());
-        float4 tex = color.sample(s,clamp(v.uv,v.tile.xy + inset,v.tile.zw - inset));
+        // An atlas must never sample an adjacent cell. Only complete
+        // standalone images can use the prefiltered levels.
+        constexpr sampler filtered(address::clamp_to_edge, filter::linear, mip_filter::linear);
+        float2 uv = clamp(v.uv,v.tile.xy + inset,v.tile.zw - inset);
+        // A ribbon already carries area coverage in its opacity. With
+        // only two pixels across the line, keep one extra level of detail
+        // to avoid averaging the bright center into both transparent edges.
+        float lodBias = v.edges.y < 0 ? -1.0f : 0.0f;
+        float4 tex = all(v.tile == float4(0,0,1,1))
+            ? color.sample(filtered,v.uv,bias(lodBias)) : color.sample(s,uv);
         // R8 particle sheets encode coverage in their single channel.
         // The grayscale RGB already equals premultiplied white.
         if (v.edges.x < 0) tex.a = tex.r;

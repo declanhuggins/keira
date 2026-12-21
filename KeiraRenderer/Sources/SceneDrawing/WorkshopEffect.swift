@@ -593,7 +593,11 @@ private extension WorkshopEffect {
               try number(final.flags["VERTICAL"], field: "vertical axis", default: 0) == 1 else { return nil }
         let values: Object = ["Aperture": aperture, "Gamma": gamma, "Opacity": opacity,
                               "Highlights": bokeh["Highlights"] ?? 1]
-        return ["constantshadervalues": values, "textures": passes[1].textures]
+        // The longer route has an extra pair of full-resolution Gaussian
+        // passes feeding the final composite. Preserve that distinction
+        // when collapsing the graph to one bounded lens operation.
+        return ["constantshadervalues": values, "textures": passes[1].textures,
+                "combos": ["PRECISE": extended ? 1 : 0]]
     }
 }
 

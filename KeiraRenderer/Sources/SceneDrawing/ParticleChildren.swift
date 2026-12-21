@@ -71,7 +71,7 @@ struct ParticleChild {
     }
 
     func draw(events: ParticleEvents, time: Double, transform: CGAffineTransform,
-              canvas: inout CIImage, pointer: CGPoint?, spectrum: [Float], wind: CGSize,
+              canvas: inout CIImage, pointer: CGPoint?, spectrum: [Float], wind: CGSize, camera: CGAffineTransform?,
               instance: UInt64, appearance: ParticleAppearance, budget: ParticleFrameBudget,
               batch: SpriteBatch?, sink: ParticleSink?, world: WorldParticleProjection?) throws -> Bool {
         guard instances > 0, probability > 0 else { return false }
@@ -92,7 +92,7 @@ struct ParticleChild {
             batch?.immutableSource = sheet?.sequence.page ?? (material.texture.isAnimated ? nil : material.texture.first)
             defer { batch?.immutableSource = previous }
             return try system.draw(image, time: age, transform: matrix, blend: material.blend,
-                                   canvas: &canvas, pointer: pointer, spectrum: spectrum, wind: wind,
+                                   canvas: &canvas, pointer: pointer, spectrum: spectrum, wind: wind, camera: camera,
                                    budget: budget, batch: batch, sink: sink, instance: key, inherited: appearance,
                                    world: world?.child(offset: point.z + depth, scale: depthScale), sheet: sheet)
         }

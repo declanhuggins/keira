@@ -385,13 +385,21 @@ private struct PuppetReader {
             samplesLeft -= samples
             var poses: [PuppetPose] = []
             poses.reserveCapacity(samples)
+            var tracks = [PuppetClip.BoneTrack]()
+            tracks.reserveCapacity(bones)
             for _ in 0..<bones {
-                guard try word() <= 1, try word() == (duration + 1) * 36 else {
+                let disabled = try word()
+                guard disabled <= 1, try word() == (duration + 1) * 36 else {
                     throw SceneDrawingError.invalid("puppet bone samples")
                 }
+                // Even excluded bones carry a complete block of baked poses.
+                // Validate every sample without treating it as a keyed limb.
+                let first = poses.count
                 for _ in 0...duration {
                     poses.append(try PuppetPose(offset: vector(), angles: vector(), scale: vector()))
                 }
+                let held = poses[(first + 1)...].allSatisfy { $0 == poses[first] }
+                tracks.append(disabled == 1 ? .excluded : held ? .held : .moving)
             }
             // Event labels are inert metadata. Never dispatch project events.
             let labels = try word()
@@ -440,7 +448,8 @@ private struct PuppetReader {
             } else if !bytes[offset..<cursor].allSatisfy({ $0 == 0 }) {
                 throw SceneDrawingError.unsupported("puppet auxiliary animation channels")
             }
-            results[id] = PuppetClip(mode: mode, fps: Double(fps), duration: duration, samples: poses, alpha: alpha)
+            results[id] = PuppetClip(mode: mode, fps: Double(fps), duration: duration, samples: poses,
+                                     alpha: alpha, tracks: tracks)
         }
         guard remaining == 0 else { throw SceneDrawingError.invalid("MDLA size") }
         return results

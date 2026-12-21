@@ -76,6 +76,63 @@ final class SceneImageMaterialTests: XCTestCase {
         XCTAssertEqual(try pixel(load("clear.png"), at: 1), [0, 0, 0, 255])
     }
 
+    func testLitImageDefaultsEmissionOnlyWithPackedMask() throws {
+        try requireMeshOutput()
+        func color(_ maps: [Any], _ parameters: Object = [:]) throws -> [UInt8] {
+            try pixel(scene("genericimage4", maps: maps, flags: ["LIGHTING": 1], parameters: parameters))
+        }
+        let packed: [Any] = ["red.png", NSNull(), "black.png"]
+        XCTAssertEqual(try color(packed), [255, 0, 0, 255])
+        XCTAssertEqual(try color(packed, ["emissivebrightness": 0]), [0, 0, 0, 255])
+        XCTAssertEqual(try color(["red.png", NSNull(), "clear.png"]), [0, 0, 0, 255])
+        XCTAssertEqual(try color(["red.png"]), [0, 0, 0, 255])
+    }
+
+    func testVHSZeroStrengthAndSeparatedChannelsPreserveCoverage() throws {
+        try requireMeshOutput()
+        let url = directory.appendingPathComponent("scene.json")
+        try Data("{}".utf8).write(to: url)
+        let resources = SceneResources(try SceneArchive(manifestURL: url))
+        let bounds = CGRect(origin: .zero, size: size)
+        let right = CIImage(color: .white).cropped(to: CGRect(x: 12, y: 0, width: 12, height: 24))
+        let source = right.composited(over: CIImage(color: .clear).cropped(to: bounds))
+        func sample(_ strength: Double, x: Int) throws -> [UInt8] {
+            let pass: Object = ["constantshadervalues": ["strength": strength, "chromatic": 1, "distortionstrength": 0]]
+            let effect = try SurfaceEffect(kind: .vhs, passes: [pass], bindings: Bindings([:]), resources: resources)
+            let result = try effect.apply(to: source, time: 0, spectrum: [], pointer: .zero, previousLayers: [:])
+            var rgba = [UInt8](repeating: 0, count: 4)
+            context.render(result, toBitmap: &rgba, rowBytes: 4, bounds: CGRect(x: x, y: 12, width: 1, height: 1),
+                           format: .RGBA8, colorSpace: nil)
+            return rgba
+        }
+        XCTAssertEqual(try sample(0, x: 12), [255, 255, 255, 255])
+        XCTAssertEqual(try sample(1, x: 12), [255, 255, 0, 255])
+        XCTAssertEqual(try sample(1, x: 11), [0, 0, 0, 0])
+    }
+
+    func testInvisiblePaintOnSolidPivotKeepsChildTransformAndAncestorVisibility() throws {
+        func write(_ name: String, _ json: Object) throws {
+            try JSONSerialization.data(withJSONObject: json).write(to: directory.appendingPathComponent(name))
+        }
+        try write("pivot.json", ["solidlayer": true, "material": "flat.json"])
+        try write("flat.json", ["passes": [["shader": "flat"]]])
+        func load(visible: Bool) throws -> SceneComposition {
+            let layers: [Object] = [
+                ["image": "black.png"],
+                ["id": 1, "empty": true, "origin": "12 12 0", "alpha": 0.5],
+                ["id": 2, "parent": 1, "image": "pivot.json", "alpha": 0, "visible": visible,
+                 "angles": "0 0 90", "size": "8 8"],
+                ["parent": 2, "image": "red.png", "origin": "4 0 0", "size": "2 2"]
+            ]
+            try write("scene.json", ["objects": layers])
+            return try SceneComposition(archive: SceneArchive(manifestURL: directory.appendingPathComponent("scene.json")))
+        }
+        let active = try load(visible: true)
+        XCTAssertEqual(Int(try pixel(active, x: 12, y: 16)[0]), 128, accuracy: 1)
+        XCTAssertEqual(try pixel(active, x: 16, y: 12)[0], 0)
+        XCTAssertEqual(try pixel(load(visible: false), x: 12, y: 16)[0], 0)
+    }
+
     func testImageReflectionVariantRequiresMapOrExplicitStrength() throws {
         try requireMeshOutput()
         func reflectivity(maps: [Any], values: Object = [:]) throws -> Double? {

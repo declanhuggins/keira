@@ -36,6 +36,7 @@ struct LayerEffect {
     private var relativeRadius = false
     private var coarseBlur: CompositionBlur?
     private var blurScale: Track?
+    private var verticalBlurScale: Track?
     var requiresCompletion: Bool {
         // Other Core Image filters only build lazy graphs. Foreign fragment
         // queues, fluid simulation and history reads consume the pixels now.
@@ -85,7 +86,8 @@ struct LayerEffect {
     }
 
     var isStatic: Bool {
-        guard audioBars == nil, trail == nil, fluid == nil, blurScale?.isConstant != false, visible.isConstant,
+        guard audioBars == nil, trail == nil, fluid == nil, blurScale?.isConstant != false,
+              verticalBlurScale?.isConstant != false, visible.isConstant,
               amount.isConstant, radius.isConstant, speed.isConstant,
               tint.isConstant, mask?.isAnimated != true, center.isConstant, wavelength.isConstant,
               angle.isConstant, programs.allSatisfy(\.isStatic) else { return false }
@@ -285,6 +287,11 @@ struct LayerEffect {
         if operation == .blur, passes.count > 1 {
             let sizes = passes.compactMap { ($0["constantshadervalues"] as? Object)?["scale"] }
             blurScale = try bindings.track(["scale": sizes.first ?? "2 2"], "scale", .white, count: 2)
+            if passes.count == 2 {
+                // The exported precise blur has one authored spacing per axis.
+                verticalBlurScale = try bindings.track(["scale": sizes.last ?? "2 2"], "scale", .white, count: 2)
+                _ = try resources.surfaceRenderer()
+            }
             parameters = ["strength": 1.0]
         }
         if operation == .fisheye, let distortion = parameters.removeValue(forKey: "distortion") {
@@ -417,7 +424,22 @@ struct LayerEffect {
             // Multi-pass composition filters specify the radius on the
             // authored canvas. A reduced framebuffer covers the same area.
             let factor = blurScale == nil ? 1 : canvasScale
-            let sigma = (value * width * factor).clamped(to: 0...64)
+            // Precise blur spaces a fixed Gaussian kernel farther apart.
+            // Changing sigma instead also changes the peak and loses the
+            // characteristic separated samples at large scale settings.
+            // Reserve input, intermediate and output, plus the largest
+            // permitted mask. Oversized layers keep the lazy CI path.
+            let pixels = bounds.width * bounds.height
+            if let horizontal = blurScale, let vertical = verticalBlurScale, let renderer,
+               bounds == bounds.integral, bounds.origin == .zero, bounds.width <= 16_384, bounds.height <= 16_384,
+               3 * pixels + 4096 * 4096 <= 50_331_648 {
+                let dx = (abs(horizontal.at(time).x) * factor).clamped(to: 0...64)
+                let dy = (abs(vertical.at(time).y) * factor).clamped(to: 0...64)
+                if dx == 0 && dy == 0 { return input }
+                return try renderer.blur(input, sigma: 2, mask: mask, time: time,
+                                         spacing: CGSize(width: dx, height: dy))
+            }
+            let sigma = (value * width * factor * (verticalBlurScale == nil ? 1 : 2)).clamped(to: 0...64)
             // Below this threshold a Gaussian's nearest off-center
             // contribution is below half-precision's smallest subnormal.
             if sigma < 0.1 { return input }

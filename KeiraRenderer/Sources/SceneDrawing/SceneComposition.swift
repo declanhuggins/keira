@@ -95,8 +95,8 @@ public final class SceneComposition {
         try graph.bindings.beginFrame(time: time, canvas: graph.projection, size: screenSize ?? size,
                                       pointer: pointer, spectrum: spectrum)
         var offset = CGPoint(x: 0.5 - min(1, max(0, target.x)), y: min(1, max(0, target.y)) - 0.5)
-        if let previous = pointerHistory, previous.seconds <= time, graph.delay > 0 {
-            let fade = exp((previous.seconds - time) / graph.delay)
+        if let previous = pointerHistory, previous.seconds <= time, graph.pointerDelay > 0 {
+            let fade = exp((previous.seconds - time) / graph.pointerDelay)
             offset.x += fade * (previous.offset.x - offset.x)
             offset.y += fade * (previous.offset.y - offset.y)
         }
@@ -166,6 +166,7 @@ private struct Graph {
     let parallax: Double
     let mouseInfluence: Double
     let delay: Double
+    let pointerDelay: Double
     let zoom: Track
     let shake: Track
     let frequency: Track
@@ -430,9 +431,13 @@ private struct Graph {
         clear = try bindings.track(general, "clearcolor", .zero, count: 3)
         let parallaxEnabled = try bindings.scalar(general, "cameraparallax") != 0
         let amount = try bindings.scalar(general, "cameraparallaxamount", 0.1).clamped(to: 0...2)
-        mouseInfluence = try bindings.scalar(general, "cameraparallaxmouseinfluence", 1).clamped(to: -1...1)
+        mouseInfluence = try bindings.scalar(general, "cameraparallaxmouseinfluence", 1).clamped(to: -4...4)
         parallax = parallaxEnabled ? amount : 0
         delay = try bindings.scalar(general, "cameraparallaxdelay").clamped(to: 0...2)
+        // Long editor delays describe settling time. The measured response
+        // follows the camera's 7.5 rate, while short drags retain up to
+        // 100 ms of smoothing. Use elapsed time even on high-refresh panels.
+        pointerDelay = exported ? min(delay, max(0.1, delay / 7.5)) : delay
         zoom = try worldCamera == nil ? bindings.track(general, "zoom", .white) : Track(.white)
         let shakeEnabled = try bindings.scalar(general, "camerashake") != 0
         shake = try shakeEnabled ? bindings.track(general, "camerashakeamplitude", .white) : Track(.zero)
@@ -544,6 +549,12 @@ private struct Graph {
                                                tx: CGFloat(position.x), ty: CGFloat(position.y))
                     inherited = Pose(transform: xy, alpha: state.attachmentAlpha, z: Double(position.z), zScale: Double(z.z),
                                      cameraShift: state.cameraShift)
+                } else if layers[parent].transparentSolid {
+                    // A fully transparent solid can serve as a transform
+                    // pivot. Its children inherit visibility and the
+                    // ancestor's fade, independently of the solid's paint.
+                    inherited = Pose(transform: state.transform, alpha: state.attachmentAlpha,
+                                     z: state.z, zScale: state.zScale, cameraShift: state.cameraShift)
                 } else {
                     inherited = state
                 }
@@ -944,7 +955,7 @@ private struct Graph {
                 let units = view == nil ? scale : 1
                 if try particles.draw(source, time: time, transform: state.transform,
                                       blend: layer.blend, canvas: &canvas, pointer: cursor, spectrum: spectrum,
-                                      wind: wind.acceleration.applying(camera),
+                                      wind: wind.acceleration.applying(camera), camera: view == nil ? camera : nil,
                                       budget: particleBudget, batch: batch,
                                       world: view.map { WorldParticleProjection(clip: $0.clip, size: size,
                                           z: state.z, zScale: state.zScale) },
@@ -1146,6 +1157,7 @@ private struct Layer {
     var mesh: SceneMesh?
     let puppet: ScenePuppet?
     let imagePuppet: Bool
+    let transparentSolid: Bool
     let fitMesh: Bool
     let perspective: Bool
     let light: SceneLight?
@@ -1253,6 +1265,7 @@ private struct Layer {
         } else { descriptor = [:] }
         let direct = object["model"] as? String
         imagePuppet = descriptor["puppet"] is String
+        transparentSolid = descriptor["solidlayer"] as? Bool == true && alpha.isConstant && alpha.at(0).x == 0
         if let path = descriptor["puppet"] as? String ?? direct, path.lowercased().hasSuffix(".mdl") {
             let data = try resources.archive.data(at: path)
             guard data.count <= puppetBudget else { throw SceneDrawingError.budget("puppet data") }

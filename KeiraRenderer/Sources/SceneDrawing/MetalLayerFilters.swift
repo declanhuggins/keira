@@ -33,7 +33,8 @@ extension SurfaceRenderer {
 
     /// Pair adjacent Gaussian taps into one bilinear sample on each side.
     /// The red mask is applied only after the second pass.
-    func blur(_ input: CIImage, sigma: Double, mask: Texture?, time: Double) throws -> CIImage {
+    func blur(_ input: CIImage, sigma: Double, mask: Texture?, time: Double,
+              spacing: CGSize = CGSize(width: 1, height: 1)) throws -> CIImage {
         guard (0.1...4).contains(sigma) else { throw SceneDrawingError.invalid("blur radius") }
         var values = [SIMD4<Float>](repeating: .zero, count: 12)
         let radius = Int(ceil(3 * sigma))
@@ -43,7 +44,9 @@ extension SurfaceRenderer {
             let first = weight(i)
             let second = i < radius ? weight(i + 1) : 0
             total += 2 * (first + second)
-            values[i / 2 + 1] = SIMD4(Float(Double(i) + second / (first + second)), Float(first + second), 0, 0)
+            let offset = Double(i) + second / (first + second)
+            values[i / 2 + 1] = SIMD4(Float(offset * spacing.width), Float(first + second),
+                                      Float(offset * spacing.height), 0)
         }
         values[0] = SIMD4(Self.blurMode, Float((radius + 1) / 2), Float(1 / total), mask == nil ? 0 : 1)
         return try apply([input, mask?.frame(at: time), nil, nil], uniforms: values,
@@ -109,7 +112,7 @@ enum MetalLayerFilters {
         constexpr sampler edge(coord::normalized, address::clamp_to_edge, filter::linear);
         float4 sum = source.sample(edge, uv);
         for (int i=1; i<=min(int(u[0].y),6); ++i) {
-            float2 offset = step * u[i].x;
+            float2 offset = step * u[i].xz;
             sum += u[i].y * (source.sample(edge, uv + offset) + source.sample(edge, uv - offset));
         }
         return sum * u[0].z;

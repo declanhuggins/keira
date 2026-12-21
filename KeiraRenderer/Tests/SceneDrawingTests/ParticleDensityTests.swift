@@ -28,10 +28,12 @@ final class ParticleDensityTests: XCTestCase {
                                 resources: SceneResources(archive), bindings: Bindings([:]))
     }
 
-    private func samples(_ system: SpriteSystem, _ t: Double, budget: ParticleFrameBudget = ParticleFrameBudget()) throws -> [CGPoint] {
+    private func samples(_ system: SpriteSystem, _ t: Double, budget: ParticleFrameBudget = ParticleFrameBudget(),
+                         scale: Double = 1) throws -> [CGPoint] {
         var points = [CGPoint]()
         var canvas = CIImage(color: .black).cropped(to: output)
-        _ = try system.draw(system.material.texture.first, time: t, transform: .init(translationX: 64, y: 32),
+        let placement = CGAffineTransform(translationX: 64, y: 32).scaledBy(x: scale, y: scale)
+        _ = try system.draw(system.material.texture.first, time: t, transform: placement,
                             blend: .normal, canvas: &canvas, budget: budget, sink: { image, matrix, _, _, _ in
             let box = image.extent.applying(matrix)
             points.append(CGPoint(x: box.midX, y: box.midY))
@@ -94,6 +96,24 @@ final class ParticleDensityTests: XCTestCase {
         emitter["sign"] = "-1 1 0"
         let signed = try samples(system(emitter), 0)
         XCTAssertTrue(signed.allSatisfy { $0.x <= 54 && $0.y >= 32 })
+    }
+
+    func testExportedBoxDefaultsBeforeDirectionScalingAndHonorsExplicitZero() throws {
+        let bare: Object = ["name": "boxrandom", "instantaneous": 200, "rate": 0]
+        let center = CGPoint(x: 64, y: 32)
+        XCTAssertEqual(try samples(system(bare), 0), Array(repeating: center, count: 200))
+        for metadata: Object in [["id": 3], ["directions": "1 5 0"]] {
+            var emitter = bare.merging(metadata) { _, value in value }
+            let implicit = try samples(system(emitter), 0, scale: 1.0 / 48)
+            XCTAssertEqual(implicit.count, 200)
+            let limit = (metadata["directions"] == nil ? 256.0 : 1280.0) / 48
+            XCTAssertTrue(implicit.contains { $0.y > center.y + 0.9 * limit })
+            XCTAssertTrue(implicit.contains { $0.y < center.y - 0.9 * limit })
+            emitter["distancemax"] = "256 256 0"
+            XCTAssertEqual(try samples(system(emitter), 0, scale: 1.0 / 48), implicit)
+            emitter["distancemax"] = "0 0 0"
+            XCTAssertEqual(try samples(system(emitter), 0), Array(repeating: center, count: 200))
+        }
     }
 
     func testOversubscribedVariableLifetimeKeepsOccupantUntilRenewal() throws {

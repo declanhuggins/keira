@@ -194,6 +194,34 @@ final class ScenePuppetTests: XCTestCase {
         XCTAssertThrowsError(try model.vertices(at: .infinity))
     }
 
+    func testExcludedBonesAndRepeatedSetupKeysDoNotResetEarlierAnimation() throws {
+        var fixture = PuppetFixture()
+        let end = fixture.animationStart + 9
+        let original = end + 8
+        let second = fixture.data.count - 1
+        let copy = fixture.data[original..<second]
+        fixture.data.insert(contentsOf: copy, at: second)
+        fixture.change(end, to: fixture.data.count - 1)
+        fixture.change(end + 4, to: 2)
+        fixture.change(second, to: 72)
+        let root = second + fixture.firstSample - original
+        fixture.change(root - 8, to: 1) // excluded, despite a full set of poses
+        fixture.change(root, to: Int(Float(30).bitPattern))
+        let child = root + 80
+        fixture.change(child + 36 + 4, to: 0) // hold the first child pose
+        let layers: [Object] = [["animation": 71], ["animation": 72]]
+        let combined = try puppet(fixture, layers: layers)
+        XCTAssertEqual(try combined.vertices(at: 0.5)[1].point, SIMD3(5, 1, 0))
+
+        // A different held position must still override the moving joint.
+        for frame in 0...1 {
+            fixture.change(child + frame * 36 + 4, to: Int(Float(-2).bitPattern))
+        }
+        XCTAssertEqual(try puppet(fixture, layers: layers).vertices(at: 0.5)[1].point, SIMD3(5, -2, 0))
+        fixture.change(root, to: Int(Float.nan.bitPattern))
+        XCTAssertThrowsError(try puppet(fixture, layers: layers))
+    }
+
     func testAttachmentUsesBoneWorldSpaceIncludingRestPositionAndRotation() throws {
         let fixture = PuppetFixture(mode: "single", rotate: true, attachments: ["pin"])
         let model = try puppet(fixture)

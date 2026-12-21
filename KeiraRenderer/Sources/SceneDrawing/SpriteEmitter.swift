@@ -151,7 +151,8 @@ struct SpriteSystem {
 
     func draw(_ source: CIImage, time: Double, transform: CGAffineTransform,
               blend: Blend, canvas: inout CIImage, pointer: CGPoint? = nil,
-              spectrum: [Float] = [], wind: CGSize = .zero, budget: ParticleFrameBudget = ParticleFrameBudget(),
+              spectrum: [Float] = [], wind: CGSize = .zero, camera: CGAffineTransform? = nil,
+              budget: ParticleFrameBudget = ParticleFrameBudget(),
               batch: SpriteBatch? = nil, sink: ParticleSink? = nil, instance: UInt64 = 0, inherited: ParticleAppearance? = nil,
               world: WorldParticleProjection? = nil, moteDepth: SIMD2<Double> = SIMD2(0, 1),
               moteSink: MoteSink? = nil, sheet: SpriteSequence.Draw? = nil) throws -> Bool {
@@ -171,14 +172,14 @@ struct SpriteSystem {
                 if try emitter.draw(source, time: time, transform: transform, spriteScale: material.spriteScale,
                                     blend: blend, canvas: &canvas, trail: nil, rope: nil, pointer: local,
                                     instance: instance, appearance: appearance, events: &none, spectrum: spectrum,
-                                    wind: localWind, budget: budget, batch: batch, sink: sink, world: world) {
+                                    wind: localWind, camera: camera, budget: budget, batch: batch, sink: sink, world: world) {
                     drew = true
                 }
             }
             if try emitter.draw(source, time: time, transform: transform, spriteScale: material.spriteScale,
                                 blend: blend, canvas: &canvas, trail: trail, rope: rope, pointer: local,
                                 instance: instance, appearance: appearance, events: &events, spectrum: spectrum,
-                                wind: localWind, budget: budget, batch: batch, sink: sink, world: world,
+                                wind: localWind, camera: camera, budget: budget, batch: batch, sink: sink, world: world,
                                 mote: material.mote, moteDepth: moteDepth, moteSink: moteSink, sheet: sheet) {
                 drew = true
             }
@@ -190,7 +191,7 @@ struct SpriteSystem {
                                                               tint: appearance.tint * appearance.tint)
         for child in children {
             if try child.draw(events: events, time: time, transform: transform, canvas: &canvas,
-                              pointer: pointer, spectrum: spectrum, wind: wind,
+                              pointer: pointer, spectrum: spectrum, wind: wind, camera: camera,
                               instance: instance, appearance: childAppearance, budget: budget,
                               batch: batch, sink: sink, world: world) {
                 drew = true
@@ -305,6 +306,7 @@ private struct SpriteEmitter {
     private var opacity = Range(.white)
     private var color = Range(.white)
     private var gravity: Vector?
+    private let worldGravity: Bool
     var hasMovement: Bool { gravity != nil }
     private var drag = 0.0
     private var fadeIn = 0.0
@@ -333,6 +335,7 @@ private struct SpriteEmitter {
         case "sphererandom", "sphere": sphere = true
         default: throw SceneDrawingError.unsupported("particle emitter \(name)")
         }
+        worldGravity = (Int(exactly: try bindings.scalar(spec, "flags")) ?? 0) & 1 != 0
         offset = try bindings.vector(emission, emission["offset"] == nil ? "origin" : "offset")
         directions = try bindings.vector(emission, "directions", .white)
         // Legacy projects may use arbitrary signed magnitudes. Only
@@ -344,10 +347,16 @@ private struct SpriteEmitter {
         guard (0...1).contains(cone) else {
             throw SceneDrawingError.invalid("particle cone or sign")
         }
-        let span = try Range(emission, bindings: bindings, prefix: "distance")
+        // The editor omits both distance fields for its default box.
+        // Identified emitters can omit directions too. Keep anonymous
+        // point emitters and explicitly zero-sized boxes at the origin.
+        let exportedBox = !sphere && (emission.present("id") != nil || emission.present("directions") != nil)
+        let implicitBox = exportedBox && emission.present("distancemin") == nil && emission.present("distancemax") == nil
+        let span = try Range(emission, bindings: bindings, prefix: "distance",
+                             fallback: implicitBox ? Vector(256, 256, 0, 0) : .zero)
         // Box emitters with just a maximum describe half-extents around
         // their origin. Explicit minima preserve asymmetric ranges.
-        distance = !sphere && emission["distancemin"] == nil
+        distance = !sphere && emission.present("distancemin") == nil
             ? Range(low: -span.high, high: span.high, exponent: span.exponent) : span
         radialSpeed = try Range(emission, bindings: bindings, prefix: "speed")
         seed = UInt64(abs(try bindings.scalar(layer, "id", 1))) &+ 1 &+ UInt64(index) &* 0x2545F4914F6CDD1D
@@ -428,7 +437,7 @@ private struct SpriteEmitter {
                 forces.append(try ParticleAttraction(item, system: spec, bindings: bindings))
             case "alphafade":
                 fadeIn = try bindings.scalar(item, "fadeintime", 0.5).clamped(to: 0...1)
-                fadeOut = try bindings.scalar(item, "fadeouttime", 0.5).clamped(to: fadeIn...1)
+                fadeOut = try bindings.scalar(item, "fadeouttime", 0.5).clamped(to: 0...1)
             case "sizechange": sizeChange = try Change(item, bindings: bindings)
             case "colorchange": colorChange = try Change(item, bindings: bindings)
             case "alphachange": alphaChange = try Change(item, bindings: bindings)
@@ -513,8 +522,7 @@ private struct SpriteEmitter {
                 throw SceneDrawingError.budget("particle geometry")
             }
             var alpha = item.opacity * opacityMultiplier * (alphaChange?.at(progress).x ?? 1)
-            if progress < fadeIn { alpha *= progress / fadeIn }
-            if progress > fadeOut { alpha *= (1 - progress) / (1 - fadeOut) }
+            alpha *= fade(at: progress)
             guard alpha > 0 else { continue }
             var angle = item.rotation
             if let turn, let angularForce {
@@ -534,12 +542,20 @@ private struct SpriteEmitter {
         return drawn
     }
 
+    // When the intervals overlap, fade-in takes precedence until it ends.
+    // The remaining fade-out still uses its original duration.
+    private func fade(at progress: Double) -> Double {
+        if fadeIn > 0, progress <= fadeIn { return progress / fadeIn }
+        if progress > fadeOut { return (1 - progress) / (1 - fadeOut) }
+        return 1
+    }
+
     /// The movement equation integrates constant acceleration with optional linear drag.
     func draw(_ source: CIImage, time: Double, transform: CGAffineTransform,
               spriteScale: Double, blend: Blend, canvas: inout CIImage, trail: SpriteTrail?,
               rope: ParticleRope?, pointer: Vector?,
               instance: UInt64, appearance: ParticleAppearance, events: inout ParticleEvents,
-              spectrum: [Float], wind: Vector,
+              spectrum: [Float], wind: Vector, camera: CGAffineTransform?,
               budget: ParticleFrameBudget, batch: SpriteBatch?, sink: ParticleSink?, world: WorldParticleProjection?,
               mote: MoteProgram? = nil, moteDepth: SIMD2<Double> = SIMD2(0, 1),
               moteSink: MoteSink? = nil, sheet: SpriteSequence.Draw? = nil) throws -> Bool {
@@ -616,6 +632,14 @@ private struct SpriteEmitter {
         let movement = 1 + 16 * forces.count + fields.count + vortices.count + oscillators.count + remapWork
         let effort = 1 + (rope?.steps ?? 1) * movement
         try budget.simulate(ranks.count, work: effort)
+        // World-space systems launch along the layer axes, but their
+        // gravity is measured in scene units. Convert it once per emitter
+        // so ordinary particles, bursts and trail samples share one path.
+        let gravity = self.gravity.map { force in
+            guard worldGravity, let camera, force.x != 0 || force.y != 0 else { return force }
+            let vector = CGSize(width: force.x, height: force.y).applying(camera).applying(transform.inverted())
+            return Vector(vector.width, vector.height, force.z, force.w)
+        }
         // All live particles in an instantaneous burst have the same
         // age. Integrate drag once when the trajectory is ballistic.
         let ballistic = gravity != nil && forces.isEmpty && remaps.isEmpty && vortices.isEmpty
@@ -796,22 +820,28 @@ private struct SpriteEmitter {
                 angle += angularVelocity * turn.velocity + angularForce * turn.acceleration
             }
             var alpha = opacity.scalar(&random) * opacityMultiplier * modulation.alpha * (alphaChange?.at(progress).x ?? 1)
-            if progress < fadeIn { alpha *= progress / fadeIn }
-            if progress > fadeOut { alpha *= (1 - progress) / (1 - fadeOut) }
+            alpha *= fade(at: progress)
             let tint = color.sampleColor(&random) * colorMultiplier * (colorChange?.at(progress) ?? .white)
             if let rope {
                 let width = diameter * spriteScale
                 if let length = rope.history {
                     let span = min(length, age)
                     guard span > 0, alpha > 0 else { continue }
-                    var path = [ParticleRope.Knot]()
-                    for index in 0...rope.steps {
-                        let t = Double(index) / Double(rope.steps)
-                        let point = index == rope.steps ? position : state(at: age - span * (1 - t)).point
-                        path.append(.init(position: point, width: width, tint: tint, alpha: alpha))
+                    // Evaluate the path at fixed intervals relative to the
+                    // live head. A new birth grows into its full time window.
+                    let step = length / Double(rope.steps)
+                    guard step > 0 else { continue }
+                    let count = min(rope.steps, max(1, Int(ceil(span / step))))
+                    var path = [Vector]()
+                    path.reserveCapacity(count + 1)
+                    for index in (1...count).reversed() {
+                        path.append(state(at: age - min(span, Double(index) * step)).point)
                     }
-                    if try rope.draw(path, image: source, transform: transform, blend: blend,
-                                     canvas: &canvas, sink: ropeSink) { drawn = true }
+                    path.append(position)
+                    if try rope.drawTrail(path, firstFraction: span / step - Double(count - 1),
+                                          width: width, tint: tint, alpha: alpha, image: source,
+                                          transform: transform, camera: camera, blend: blend,
+                                          canvas: &canvas, batch: batch, sink: sink) { drawn = true }
                 } else {
                     guard knots.count < SpriteBatch.window else { throw SceneDrawingError.budget("rope knots") }
                     knots.append(.init(position: position, width: width, tint: tint, alpha: max(0, alpha)))

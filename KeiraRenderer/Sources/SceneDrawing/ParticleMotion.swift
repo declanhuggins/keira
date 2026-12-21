@@ -130,7 +130,10 @@ struct ParticleGust {
     private let noiseSpeed: Double
 
     init(_ item: Object, bindings: Bindings) throws {
-        speed = try ParticleInterval(item, bindings, "speed", default: 1...1, allowed: 0...1_000_000)
+        // Presets such as embers omit both bounds and rely on a randomized launch speed.
+        let implicitSpeed = item["speedmin"] == nil && item["speedmax"] == nil
+        speed = try ParticleInterval(item, bindings, "speed", default: implicitSpeed ? 100...250 : 1...1,
+                                     allowed: 0...1_000_000)
         phase = try ParticleInterval(item, bindings, "phase", default: 0...0, allowed: -10000...10000)
         scale = try bindings.scalar(item, "scale", 1)
         noiseSpeed = try bindings.scalar(item, item["noisespeed"] != nil ? "noisespeed" : "timescale", 1)

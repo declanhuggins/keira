@@ -113,6 +113,52 @@ final class ParticleRopeTests: XCTestCase {
         XCTAssertEqual(try segments(system, time: 1), result)
     }
 
+    func testTrailUsesOneTextureAcrossTheEntireTravelWindow() throws {
+        let trail = try ParticleRope(["length": 0.4, "segments": 4], isTrail: true,
+                                     capacity: 1, bindings: Bindings([:]))
+        let pass = try SpritePass()
+        let bounds = CGRect(x: 0, y: 0, width: 80, height: 16)
+        var canvas = CIImage(color: .black).cropped(to: bounds)
+        // Only the head quarter emits light. Tiling the whole texture
+        // onto each segment would produce four isolated bright dashes.
+        let texture = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 48, width: 8, height: 16))
+            .composited(over: CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: 8, height: 64)))
+        let batch = pass.batch(bounds, over: canvas, normalMap: nil, refraction: 0, budget: ParticleFrameBudget())
+        let points = (0...4).map { Vector(Double(1 + 4 * $0), 2, 0, 0) }
+        XCTAssertTrue(try trail.drawTrail(points, firstFraction: 1, width: 4, tint: .white, alpha: 1,
+                                          image: texture, transform: .init(scaleX: 4, y: 4),
+                                          camera: .identity, blend: .normal, canvas: &canvas, batch: batch, sink: nil))
+        XCTAssertEqual(batch.instances.count, 4)
+        XCTAssertEqual(batch.runs.count, 1)
+        let image = try pass.draw(batch, over: canvas, normalMap: nil, refraction: 0)
+        var pixels = [UInt8](repeating: 0, count: 80 * 16 * 4)
+        CIContext().render(image, toBitmap: &pixels, rowBytes: 320, bounds: bounds, format: .RGBA8,
+                           colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+        XCTAssertEqual([16, 32, 48, 64].map { pixels[(8 * 80 + $0) * 4] }, [0, 0, 0, 255])
+        XCTAssertEqual((0..<16).filter { pixels[($0 * 80 + 64) * 4] > 0 }.count, 4)
+    }
+
+    func testGrowingAndTurningRibbonSharesEdgesAndPartialUVs() throws {
+        let trail = try ParticleRope(["length": 1, "segments": 4], isTrail: true,
+                                     capacity: 1, bindings: Bindings([:]))
+        let bounds = CGRect(x: 0, y: 0, width: 40, height: 40)
+        let batch = SpriteBatch(bounds)
+        var canvas = CIImage(color: .black).cropped(to: bounds)
+        let path = [Vector(4, 10, 0, 0), Vector(12, 10, 0, 0), Vector(12, 26, 0, 0)]
+        let image = CIImage(color: .white).cropped(to: CGRect(x: 6, y: 3, width: 8, height: 8))
+        XCTAssertTrue(try trail.drawTrail(path, firstFraction: 0.5, width: 4, tint: .white, alpha: 1,
+                                          image: image, transform: .identity, camera: .identity, blend: .normal,
+                                          canvas: &canvas, batch: batch, sink: nil))
+        let a = try XCTUnwrap(batch.instances.first), b = try XCTUnwrap(batch.instances.last)
+        XCTAssertEqual(a.tile.y, 0.625)
+        XCTAssertEqual(a.tile.w, b.tile.y)
+        XCTAssertEqual(b.tile.w, 1)
+        XCTAssertEqual(a.placement.x + a.axes.z, b.placement.x)
+        XCTAssertEqual(a.placement.y + a.axes.w, b.placement.y)
+        XCTAssertEqual(a.axes.x + a.placement.z, b.axes.x)
+        XCTAssertEqual(a.axes.y + a.placement.w, b.axes.y)
+    }
+
     func testVortexAndLegacySignsPreserveRadius() throws {
         let system = try fixture(["name": "sprite"],
                                  emitter: ["name": "sphererandom", "rate": 0, "instantaneous": 1,

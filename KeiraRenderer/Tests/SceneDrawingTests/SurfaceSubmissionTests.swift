@@ -46,6 +46,40 @@ final class SurfaceSubmissionTests: XCTestCase {
         XCTAssertEqual(renderer.cachedMapBytes, bytes)
     }
 
+    func testPreciseBlurSpacesPairedSamplesInsteadOfChangingKernelWidth() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("scene.json")
+        try Data(#"{"objects":[]}"#.utf8).write(to: url)
+        let resources = try SceneResources(SceneArchive(manifestURL: url))
+        let black = CIImage(color: .black).cropped(to: bounds)
+        let edge = CIImage(color: .white).cropped(to: CGRect(x: 16, y: 0, width: 16, height: 16))
+            .composited(over: black)
+        // The horizontal step is independent of both the vertical pass's
+        // unused X component and the vertical strength.
+        let passes: [Object] = [
+            ["constantshadervalues": ["scale": "3 9"]],
+            ["combos": ["VERTICAL": 1], "constantshadervalues": ["scale": "1 0"]]
+        ]
+        let info: Object = ["file": "effects/blurprecise/effect.json", "passes": passes]
+        let effect = try XCTUnwrap(LayerEffect(info, bindings: Bindings([:]), resources: resources))
+        let renderer = try resources.surfaceRenderer()
+        let image = try renderer.renderFrame {
+            try effect.apply(to: edge, time: 0, canvas: black, renderer: renderer)
+        }
+        // Symmetric step response with a constant central weight of 0.20.
+        for (x, expected) in [(6, 24), (10, 27), (11, 44), (12, 102), (15, 102), (16, 153), (19, 153)] {
+            XCTAssertEqual(Int(sample(image, x: x)[0]), expected, accuracy: 2, "Column \(x)")
+        }
+        let stripe = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 8, width: 32, height: 1))
+            .composited(over: black)
+        let sharp = try renderer.renderFrame {
+            try effect.apply(to: stripe, time: 0, canvas: black, renderer: renderer)
+        }
+        XCTAssertEqual(sample(sharp)[0], 255)
+    }
+
     func testFinalBlurPassUsesThirdSamplerToProtectSharpRegions() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
