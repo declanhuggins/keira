@@ -1394,7 +1394,11 @@ final class WallpaperStore {
             startPreparationWorker()
             return
         }
-        applyValidatedProject(project, remember: true)
+        // Once issued, a live switch can reach the desktop even if a newer
+        // selection supersedes it. Keep quick browsing in cancellable preflight.
+        let settleUntil = appliedProjectID != nil && !isApplyingPlaylistSelection
+            ? ContinuousClock.now + .milliseconds(250) : nil
+        applyValidatedProject(project, remember: true, sceneStart: settleUntil)
     }
 
     private func isAppliedOrLoading(_ project: WallpaperProject) -> Bool {
@@ -1497,7 +1501,9 @@ final class WallpaperStore {
         applyValidatedProject(project, remember: remember)
     }
 
-    private func applyValidatedProject(_ project: WallpaperProject, remember: Bool) {
+    private func applyValidatedProject(
+        _ project: WallpaperProject, remember: Bool, sceneStart: ContinuousClock.Instant? = nil
+    ) {
         workshopAcquisition.cancelInstantApply()
         if remember {
             // Neither the bootstrap parser nor a late full scan may restore an
@@ -1513,7 +1519,7 @@ final class WallpaperStore {
                 beginSceneRequest(issued)
                 return
             }
-            startSceneApply(project: project, remember: remember)
+            startSceneApply(project: project, remember: remember, notBefore: sceneStart)
             return
         }
 
@@ -2653,7 +2659,9 @@ final class WallpaperStore {
         notice = nil
     }
 
-    private func startSceneApply(project: WallpaperProject, remember: Bool) {
+    private func startSceneApply(
+        project: WallpaperProject, remember: Bool, notBefore: ContinuousClock.Instant? = nil
+    ) {
         guard settings.enablesExperimentalSceneRuntime else {
             let message = "Enable Scene wallpapers in Settings → Scene Wallpapers first."
             applyLifecycle = .failed(projectID: project.id, message: message)
@@ -2671,6 +2679,10 @@ final class WallpaperStore {
 
         preparationWorker?.cancel()
         sceneHandoff.submit { [weak self] in
+            if let notBefore {
+                do { try await Task.sleep(until: notBefore, clock: .continuous) }
+                catch { return }
+            }
             guard let self, !Task.isCancelled else { return }
             let key = self.preparationKey(project)
             let still = self.settings.displayMode == .perDisplay ? nil : key.flatMap { self.preparation.showWhileLoading($0) }

@@ -111,9 +111,14 @@ For each launch, Keira:
   the destructive layer handoff only after that GPU warm-up succeeds, then
   reports readiness after the replacement's first frame reaches the real
   desktop layer. A parse, setup, or warm-up failure leaves the current scene
-  running. During rapid browsing, the host keeps only the latest waiting
-  selection and gives an issued command up to 750 ms to finish before cancelling
-  it. Explicit Stop and non-Scene selections cancel immediately. Different saved
+  running. When browsing with an active wallpaper, automatic Scene selections
+  update the library immediately and wait 250 ms after the last selection
+  before requesting a replacement. Returning to the active wallpaper during
+  that wait keeps its existing window. Explicit Apply and startup skip the wait.
+  The host keeps only the latest waiting selection and gives an issued command
+  up to 750 ms to finish before cancelling it. New desktop renderer windows
+  open at full size with AppKit animation disabled.
+  Explicit Stop and non-Scene selections cancel immediately. Different saved
   framing settings can share a provider with live presentation support. The host
   includes the framing in `load-project-v1` when the provider advertises
   `switch-presentation-v1`. The renderer validates it before loading and
