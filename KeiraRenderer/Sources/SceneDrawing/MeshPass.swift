@@ -258,6 +258,7 @@ final class MeshPass {
     private let depth: MTLDepthStencilState
     private let readOnlyDepth: MTLDepthStencilState
     private let writeOnlyDepth: MTLDepthStencilState
+    private let disabledDepth: MTLDepthStencilState
     private struct Geometry {
         // Animated indexed draws keep only their immutable triangle indices
         // here. The skinned vertex data lives in a leased upload buffer.
@@ -350,6 +351,13 @@ final class MeshPass {
         test.depthCompareFunction = .always
         guard let write = device.makeDepthStencilState(descriptor: test) else { throw SceneDrawingError.invalid("depth write") }
         writeOnlyDepth = write
+        // Keep a valid state bound to the depth attachment even for overlays.
+        // Some virtual GPUs reject a nil state. Always pass and leave depth intact.
+        test.isDepthWriteEnabled = false
+        guard let disabled = device.makeDepthStencilState(descriptor: test) else {
+            throw SceneDrawingError.invalid("disabled depth state")
+        }
+        disabledDepth = disabled
         var geometry: [Int: Geometry] = [:]
         for (index, mesh) in meshes.enumerated() {
             guard let mesh else { continue }
@@ -789,7 +797,7 @@ final class MeshPass {
                 encoder.setRenderPipelineState(draw.additive ? additive : surface)
                 let test = draw.program?.testsDepth ?? draw.imageState?.testsDepth ?? true
                 let write = draw.program?.writesDepth ?? draw.imageState?.writesDepth ?? true
-                encoder.setDepthStencilState(test ? (write ? depth : readOnlyDepth) : (write ? writeOnlyDepth : nil))
+                encoder.setDepthStencilState(test ? (write ? depth : readOnlyDepth) : (write ? writeOnlyDepth : disabledDepth))
                 encoder.setCullMode(draw.program?.cullsBack == true ? .back : .none)
                 try encode(draw, textures: textures, shadow: nil, encoder: encoder, reflected: reflected)
             }

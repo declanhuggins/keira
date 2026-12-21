@@ -348,6 +348,9 @@ final class SceneImageMaterialTests: XCTestCase {
         XCTAssertEqual(try render(), [255, 0, 0, 255])
         XCTAssertEqual(try render(near: ["depthwrite": "disabled"]), [0, 0, 255, 255])
         XCTAssertEqual(try render(far: ["depthtest": "disabled"]), [0, 0, 255, 255])
+        let disabled: Object = ["depthtest": "disabled", "depthwrite": "disabled"]
+        XCTAssertEqual(try render(near: disabled), [0, 0, 255, 255])
+        XCTAssertEqual(try render(far: disabled), [0, 0, 255, 255])
         XCTAssertEqual(try render(near: ["depthtesting": "disabled"], far: ["depthwriting": "disabled"]),
                        [255, 0, 0, 255])
     }
