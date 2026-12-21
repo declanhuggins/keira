@@ -5,11 +5,12 @@ struct NoticeOverlay: View {
   let notice: UserNotice?
   let dismiss: () -> Void
   var toolbarRoom: CGFloat = 0
+  var roomWithoutTitle: CGFloat = 0
 
   var body: some View {
-    ZStack {
+    NoticePlacement(room: toolbarRoom, roomWithoutTitle: roomWithoutTitle) {
       if let notice {
-        NoticeToast(notice: notice, dismiss: dismiss, toolbarRoom: toolbarRoom)
+        NoticeToast(notice: notice, dismiss: dismiss)
           .id(notice.message)
           .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: -6)))
           .onAppear {
@@ -17,16 +18,50 @@ struct NoticeOverlay: View {
           }
       }
     }
-    .padding(.horizontal, 12)
-    .padding(.top, LibraryShellMetrics.unifiedToolbarHeight + 12)
     .animation(.easeOut(duration: reduceMotion ? 0.1 : 0.18), value: notice)
+  }
+}
+
+/// Try the centered toolbar gap first. Measure the same view again at the
+/// normal width if it needs more than two lines or the toolbar is occupied.
+private struct NoticePlacement: Layout {
+  let room: CGFloat
+  let roomWithoutTitle: CGFloat
+
+  private func placement(_ proposal: ProposedViewSize, _ toast: LayoutSubview)
+    -> (size: CGSize, top: CGFloat, proposal: ProposedViewSize)
+  {
+    let height = LibraryShellMetrics.unifiedToolbarHeight
+    let width = min(proposal.width ?? 420, 420)
+    for gap in [room, roomWithoutTitle] where gap > 0 {
+      let compact = ProposedViewSize(width: min(gap, width), height: nil)
+      let size = toast.sizeThatFits(compact)
+      if size.width <= gap, size.height <= height - 8 {
+        return (size, (height - size.height) / 2, compact)
+      }
+    }
+    let normal = ProposedViewSize(width: width, height: nil)
+    return (toast.sizeThatFits(normal), height + 12, normal)
+  }
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    guard let toast = subviews.first else { return .zero }
+    let result = placement(proposal, toast)
+    return CGSize(width: result.size.width, height: result.top + result.size.height)
+  }
+
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    for toast in subviews {
+      let result = placement(proposal, toast)
+      toast.place(at: CGPoint(x: bounds.midX, y: bounds.minY + result.top),
+                  anchor: .top, proposal: result.proposal)
+    }
   }
 }
 
 struct NoticeToast: View {
   let notice: UserNotice
   let dismiss: () -> Void
-  var toolbarRoom: CGFloat = 0
 
   private var persistent: Bool { notice.automaticDismissalDelay == nil }
 
@@ -65,29 +100,19 @@ struct NoticeToast: View {
       } else {
         Text(verbatim: notice.message)
           .font(.body.weight(.medium))
+          .multilineTextAlignment(.center)
           .lineLimit(4)
           .fixedSize(horizontal: false, vertical: true)
       }
     }
     .padding(.leading, 13)
     .padding(.trailing, persistent ? 10 : 16)
-    .padding(.vertical, persistent ? 12 : 9)
+    .padding(.vertical, persistent ? 12 : 5)
+    .frame(minHeight: 38)
     .keiraGlassSurface(cornerRadius: persistent ? 16 : 19)
     .shadow(color: .black.opacity(0.14), radius: 9, y: 3)
-    // Measure the actual glass before the outer width cap. Moving the same
-    // toast keeps its dismissal timer and accessibility announcement intact.
-    .visualEffect { content, geometry in
-      content.offset(y: Self.toolbarOffset(size: geometry.size, room: toolbarRoom))
-    }
-    // Constrain the proposal outside the glass so a short message hugs its text.
-    .frame(maxWidth: persistent ? 390 : 420)
+    .frame(maxWidth: persistent ? 390 : nil)
     .allowsHitTesting(persistent)
-  }
-
-  nonisolated static func toolbarOffset(size: CGSize, room: CGFloat) -> CGFloat {
-    let height = LibraryShellMetrics.unifiedToolbarHeight
-    guard size.width <= room, size.height <= height - 8 else { return 0 }
-    return (height - size.height) / 2 - (height + 12)
   }
 
   private var details: some View {

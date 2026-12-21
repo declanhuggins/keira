@@ -72,6 +72,7 @@ struct ContentView: View {
   @State private var commandDialogs = WallpaperActionDialogs()
   @State private var isToolbarSearchExpanded = false
   @State private var searchGeometry = ToolbarSearchGeometry()
+  @State private var noticeCoversTitle = false
   @State private var toolbarTitleWidth: CGFloat = 0
   @State private var toolbarLayout = LibraryShellMetrics.NativeToolbarLayout(showsActions: true, titleClearance: .infinity)
   @State private var modernInspectorWidthCache = ModernInspectorWidthCache()
@@ -358,11 +359,17 @@ struct ContentView: View {
       )
       .clipped()
       .overlay(alignment: .top) {
+        let room = noticeToolbarRoom(windowWidth: geometry.size.width, titleWidth: toolbarTitleWidth)
         NoticeOverlay(
           notice: store.notice,
           dismiss: store.dismissNotice,
-          toolbarRoom: noticeToolbarRoom(windowWidth: geometry.size.width)
+          toolbarRoom: room,
+          roomWithoutTitle: noticeToolbarRoom(windowWidth: geometry.size.width, titleWidth: 0)
         )
+        .onGeometryChange(for: Bool.self) { proxy in
+          proxy.size.height <= LibraryShellMetrics.unifiedToolbarHeight && proxy.size.width > room
+        } action: { noticeCoversTitle = $0 }
+        .padding(.horizontal, 12)
       }
       .onAppear {
         recordViewportWidth(geometry.size.width)
@@ -379,7 +386,7 @@ struct ContentView: View {
     .ignoresSafeArea(.container, edges: .top)
   }
 
-  private func noticeToolbarRoom(windowWidth: CGFloat) -> CGFloat {
+  private func noticeToolbarRoom(windowWidth: CGFloat, titleWidth: CGFloat) -> CGFloat {
     guard #available(macOS 26, *), store.notice?.automaticDismissalDelay != nil,
       showsFullModernToolbar, !isLibraryLayoutTransitioning, !isToolbarSearchExpanded,
       toolbarTitleWidth > 0
@@ -390,7 +397,7 @@ struct ContentView: View {
                       metrics.sidebarButtonLeadingEdge + metrics.unifiedToolbarControlDiameter)
     let history = showsWorkshopDiscovery ? 2 * (metrics.unifiedToolbarControlDiameter + metrics.unifiedToolbarControlSpacing) : 0
     return metrics.centeredNoticeWidth(
-      windowWidth: windowWidth, titleEnd: leading + history + toolbarTitleWidth,
+      windowWidth: windowWidth, titleEnd: leading + history + titleWidth,
       showsActions: toolbarLayout.showsActions
     )
   }
@@ -634,6 +641,10 @@ struct ContentView: View {
             title: libraryTitle, subtitle: librarySubtitle, leading: showsWorkshopDiscovery ? 8 : 18,
             layout: toolbarLayout, search: searchGeometry
           )
+          // Keep the slot occupied so the buttons stay put while a notice uses it.
+          .opacity(noticeCoversTitle ? 0 : 1)
+          .animation(.easeOut(duration: 0.12), value: noticeCoversTitle)
+          .allowsHitTesting(!noticeCoversTitle)
           .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { toolbarTitleWidth = $0 }
         }
         .sharedBackgroundVisibility(.hidden)
