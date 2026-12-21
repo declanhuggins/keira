@@ -32,6 +32,9 @@ python3 script/source_archive.py
 app="$PWD/dist/Keira.app"
 [[ ! -e "$app" ]] || { echo 'Use a fresh distribution directory.' >&2; exit 1; }
 mv dist/Keira-staged.app "$app"
+# The signing job uses umask 077 for secrets. Only the shipped bundle should
+# be readable and traversable by other accounts in /Applications.
+chmod -RP a+rX "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
 [[ "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" == "$version" ]]
 [[ "$(plutil -extract CFBundleVersion raw "$app/Contents/Info.plist")" == "$build" ]]
@@ -59,6 +62,9 @@ ditto -c -k --sequesterRsrc --keepParent "$app" "$archive"
 # Verify the bytes a user will extract after stapling.
 unpacked=$(mktemp -d "$PWD/dist/verification.XXXXXXXX")
 ditto -x -k "$archive" "$unpacked"
+inaccessible=$(find "$unpacked/Keira.app" \
+  \( -type d ! -perm -055 -o -type f ! -perm -044 -o -type f -perm -100 ! -perm -011 \) -print)
+[[ -z "$inaccessible" ]] || { echo "Inaccessible release files: $inaccessible" >&2; exit 1; }
 codesign --verify --deep --strict "$unpacked/Keira.app"
 xcrun stapler validate "$unpacked/Keira.app"
 spctl --assess --type execute --verbose=4 "$unpacked/Keira.app"
