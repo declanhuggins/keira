@@ -48,6 +48,47 @@ private struct ParticleEmission {
     }
 }
 
+/// Birth ordinals are added to the seed. Isolate repeated systems so adjacent
+/// layer IDs cannot replay the same births one tick apart. The lowest authored
+/// ID retains the original phase, independently of layer order or visibility.
+struct ParticleStream {
+    private let base: UInt64
+    private let isolated: Bool
+
+    static func layers(_ objects: [Object], ids: [Int: Int], selectable: Bool) -> [Int: Self] {
+        var result = [Int: Self]()
+        var seen = Set<String>()
+        for (id, index) in ids.sorted(by: { $0.key < $1.key }) {
+            let layer = objects[index]
+            guard let path = (layer["particle"] ?? layer["particlesystem"]) as? String else { continue }
+            let key = path.replacingOccurrences(of: "\\", with: "/").lowercased()
+            // An option can remove a sibling entirely. Never select a new
+            // primary for the surviving systems when the user toggles one.
+            let primary = !selectable && seen.insert(key).inserted
+            result[index] = Self(base: UInt64(id) &+ 1, isolated: !primary)
+        }
+        for (index, layer) in objects.enumerated() where layer["id"] == nil {
+            if (layer["particle"] ?? layer["particlesystem"]) != nil {
+                result[index] = Self(base: (1 << 63) | UInt64(index + 1), isolated: true)
+            }
+        }
+        return result
+    }
+
+    static func standalone(_ layer: Object, bindings: Bindings) throws -> Self {
+        let id = abs(try bindings.scalar(layer, "id", 1))
+        guard id < Double(UInt64.max) else { throw SceneDrawingError.invalid("particle layer identifier") }
+        return Self(base: UInt64(id) &+ 1, isolated: true)
+    }
+
+    func seed(emitter index: Int) -> UInt64 {
+        let stream = base &+ UInt64(index) &* 0x2545F4914F6CDD1D
+        return isolated ? (stream << 32) ^ stream : stream
+    }
+
+    var childScope: UInt64 { isolated ? seed(emitter: 0) : 0 }
+}
+
 struct SpriteSystem {
     let material: Material
     let capacity: Int
@@ -57,6 +98,7 @@ struct SpriteSystem {
     private let rope: ParticleRope?
     private let drawsHead: Bool
     private let children: [ParticleChild]
+    private let childScope: UInt64
     private let sizeTrack: Track
     private let opacityTrack: Track
     private let colorTrack: Track
@@ -71,13 +113,16 @@ struct SpriteSystem {
         return children.allSatisfy(\.canBatch)
     }
 
-    init(_ path: String, layer: Object, resources: SceneResources, bindings: Bindings) throws {
+    init(_ path: String, layer: Object, resources: SceneResources, bindings: Bindings,
+         stream: ParticleStream? = nil) throws {
         var remaining = 16
-        try self.init(path, layer: layer, resources: resources, bindings: bindings, ancestors: [], remaining: &remaining)
+        try self.init(path, layer: layer, resources: resources, bindings: bindings, ancestors: [], remaining: &remaining,
+                      stream: stream)
     }
 
     private init(_ path: String, layer: Object, resources: SceneResources, bindings: Bindings,
-                 ancestors: Set<String>, remaining: inout Int, inheritedEmission: ParticleEmission? = nil) throws {
+                 ancestors: Set<String>, remaining: inout Int, inheritedEmission: ParticleEmission? = nil,
+                 stream: ParticleStream? = nil) throws {
         let key = path.replacingOccurrences(of: "\\", with: "/").lowercased()
         guard !ancestors.contains(key) else { throw SceneDrawingError.invalid("particle system cycle") }
         guard remaining > 0, ancestors.count < 4 else { throw SceneDrawingError.budget("child particle systems") }
@@ -124,8 +169,10 @@ struct SpriteSystem {
         colorTrack = try bindings.track(appearance, hasPicker ? "colorn" : "color", .white, count: 3)
         guard (0...1000).contains(sizeTrack.at(0).x) else { throw SceneDrawingError.budget("particle size") }
         let controls = try inheritedEmission ?? ParticleEmission(overrides, bindings: bindings)
+        childScope = stream?.childScope ?? 0
+        let stream = try stream ?? ParticleStream.standalone(layer, bindings: bindings)
         emitters = try emissions.enumerated().map { index, emission in
-            try SpriteEmitter(spec, emission: emission, index: index, layer: layer, bindings: bindings,
+            try SpriteEmitter(spec, emission: emission, index: index, stream: stream, bindings: bindings,
                               overrides: overrides, controls: controls, hasPicker: hasPicker)
         }
         let parentCount = emitters.reduce(0) { $0 + $1.capacity }
@@ -203,7 +250,7 @@ struct SpriteSystem {
         for child in children {
             if try child.draw(events: events, time: time, transform: transform, canvas: &canvas,
                               pointer: pointer, spectrum: spectrum, wind: wind, camera: camera,
-                              instance: instance, appearance: childAppearance, budget: budget,
+                              instance: instance ^ childScope, appearance: childAppearance, budget: budget,
                               batch: batch, sink: sink, world: world, perspective: perspective) {
                 drew = true
             }
@@ -313,6 +360,8 @@ private struct SpriteEmitter {
     private let speedMultiplier: Double
     private let lifetimeMultiplier: Double
     private var fixedSwatch: Vector?
+    private var animatedPicker = false
+    private let editorAngles: Bool
     private var lifetime = Range(Vector(repeating: 1))
     private var size = Range(Vector(repeating: 8))
     private var velocity = Range(.zero)
@@ -342,7 +391,7 @@ private struct SpriteEmitter {
         fields.contains { $0.audio != nil } || vortices.contains { $0.audio != nil }
     }
 
-    init(_ spec: Object, emission: Object, index: Int, layer: Object, bindings: Bindings,
+    init(_ spec: Object, emission: Object, index: Int, stream: ParticleStream, bindings: Bindings,
          overrides: Object, controls: ParticleEmission, hasPicker: Bool) throws {
         let name = try emission.text("name").lowercased()
         switch name {
@@ -353,6 +402,7 @@ private struct SpriteEmitter {
         let flags = Int(exactly: try bindings.scalar(spec, "flags")) ?? 0
         worldGravity = flags & 1 != 0
         usesPerspective = flags & 4 != 0
+        editorAngles = emission.present("id") != nil
         offset = try bindings.vector(emission, emission["offset"] == nil ? "origin" : "offset")
         directions = try bindings.vector(emission, "directions", .white)
         // Legacy projects may use arbitrary signed magnitudes. Only
@@ -376,10 +426,7 @@ private struct SpriteEmitter {
         distance = !sphere && emission.present("distancemin") == nil
             ? Range(low: -span.high, high: span.high, exponent: span.exponent) : span
         radialSpeed = try Range(emission, bindings: bindings, prefix: "speed")
-        // Keep nearby layer IDs in separate random streams. Simply adding
-        // the ID to the birth index repeats the preceding layer one tick early.
-        let stream = UInt64(abs(try bindings.scalar(layer, "id", 1))) &+ 1 &+ UInt64(index) &* 0x2545F4914F6CDD1D
-        seed = (stream << 32) ^ stream
+        seed = stream.seed(emitter: index)
         speedMultiplier = controls.speed
         let count = controls.count
         schedule = controls.schedule
@@ -418,7 +465,14 @@ private struct SpriteEmitter {
             case "colorrandom":
                 let bounds = try Range(item, bindings: bindings, fallback: .white)
                 let low = Self.pickerRGB(bounds.low), high = Self.pickerRGB(bounds.high)
-                if hasPicker && low == high {
+                // With a direct picker and animated opacity the picker
+                // replaces a random spawn tint. Keep its random draw so
+                // subsequent samples follow the same stream.
+                animatedPicker = hasPicker && low != high && (overrides["alpha"] as? Object)?.present("animation") != nil
+                if animatedPicker {
+                    fixedSwatch = nil
+                    color = Range(.white)
+                } else if hasPicker && low == high {
                     fixedSwatch = low
                     color = Range(.white)
                 } else {
@@ -435,7 +489,15 @@ private struct SpriteEmitter {
                 guard sequence == nil else { throw SceneDrawingError.unsupported("multiple particle sequences") }
                 sequence = try ParticleSequence(item, circle: name == "mapsequencearoundcontrolpoint",
                                                 system: spec, bindings: bindings)
-            case "rotationrandom": rotation = try Range(item, bindings: bindings)
+            case "rotationrandom":
+                // An empty rotation initializer requests a random turn.
+                // Leave the facing of authored sequence animations intact.
+                var bounds = item
+                if editorAngles, spec.present("animationmode") == nil,
+                   item.present("min") == nil, item.present("max") == nil {
+                    bounds["max"] = 2 * Double.pi
+                }
+                rotation = try Range(bounds, bindings: bindings)
             default: throw SceneDrawingError.unsupported("particle initializer \(name)")
             }
         }
@@ -509,7 +571,10 @@ private struct SpriteEmitter {
     private func placement(center: CGAffineTransform, tangent: CGPoint, mid: SIMD2<Double>,
                            scale: Double, angle: Double, trail: SpriteTrail?) -> CGAffineTransform? {
         var stretch = 1.0
-        let radians = angle * .pi / 180
+        // Editor sprites rotate clockwise in radians. Velocity controls
+        // the orientation of a trail. Loose degree-based emitters retain
+        // their original local rotation convention.
+        let radians = editorAngles ? (trail == nil ? -angle : 0) : angle * .pi / 180
         var cosine = radians == 0 ? 1 : cos(radians)
         var sine = radians == 0 ? 0 : sin(radians)
         if let trail {
@@ -632,6 +697,7 @@ private struct SpriteEmitter {
         guard sizeMultiplier.isFinite, sizeMultiplier <= 1000 else { throw SceneDrawingError.budget("particle size") }
         if !events.enabled && (sizeMultiplier <= 0 || opacityMultiplier <= 0) { return false }
         var colorMultiplier = appearance.tint
+        if animatedPicker { colorMultiplier *= colorMultiplier }
         if let fixedSwatch {
             // Preserve the authored 8-bit swatch while the picker matches it.
             let differs = (0..<3).contains { abs(fixedSwatch[$0] - colorMultiplier[$0]) > 1.0 / 255 }

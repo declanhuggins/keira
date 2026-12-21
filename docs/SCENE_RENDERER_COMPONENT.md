@@ -37,7 +37,7 @@ always select the in-tree provider. See [licensing](../LICENSING.md).
 | Materials | Image layers, masks, acyclic layer inputs, masked distortion, temporal blur, selected Workshop layouts, limited multi-pass fragment programs, numeric shader variants, texture dimensions, material defaults and framebuffer reads | Custom vertex programs, general macros and functions, arbitrary GLSL, complex render targets |
 | Geometry | OBJ and inline triangles, selected MDLV surfaces, MDLS rigs, MDLA clips, skinned Puppet meshes, perspective, depth, lights, shadow projection, reflection and scattering controls, HDR tone mapping and bloom | Unseen model layouts, bone opacity semantics, exact deformation, physically based materials, hardware EDR and matching advanced light transport |
 | Media | Local movie textures with a scene clock, bounded media streams, authored sound including local FLAC and system-decoded Ogg Vorbis, rate, mute, pause and resume | Codec coverage, seeking under pressure, spatial sound and script-triggered playback |
-| Scripts | Opt-in [restricted interpreter and path controls](../KeiraRenderer/SCENESCRIPT.md), local functions, counted loops, vector math, project defaults and live overrides, timers, read-only layer lookup, text alignment and width, texture animation, 2D hover, audio inputs and three built-in modules | General JavaScript, arbitrary imports, cross-layer events, click handling and [other missing APIs](SCENE_FEATURE_COVERAGE.md) |
+| Scripts | Opt-in [restricted interpreter and path controls](../KeiraRenderer/SCENESCRIPT.md), local functions, counted loops, vector math, project defaults and live overrides, timers, read-only layer lookup, text alignment and width, texture animation, 2D hover, audio inputs, bounded instrument panels and three built-in modules | General JavaScript, arbitrary imports, general cross-layer events, clicks outside instrument panels and [other missing APIs](SCENE_FEATURE_COVERAGE.md) |
 | Display | Screen-paced animation, fixed render scales and adaptive scaling, dormant static scenes, preview, export and token-checked native IOSurface publication | Screen transitions, real Lock Screen attachment, sleep, HDR displays, quality settings across GPU families |
 | Protocol | Live project changes, rollback on rejected loads, property and presentation controls, volume, optional asynchronous first-frame PNGs, pause, parent exit and control-pipe EOF | Real project switching under pressure and cold-start measurements |
 
@@ -220,6 +220,13 @@ Click-only input and exact desktop damping remain incomplete. Transparent solid 
 can serve as pivots while ancestor fades and visibility still apply.
 Unkeyed bones on a sparse puppet track retain the underlying pose.
 
+The fisheye pass maps normalized radial distance back to a hemisphere
+angle. Its center and size use the layer UV coordinates even for rectangular
+targets. The pass preserves the center and pixels outside the disk. Text
+alignment distinguishes the top, middle and bottom baselines of the caption
+block. Packaged fixed-pitch Latin labels use integral character advances
+before wrapping. Complex scripts retain Core Text shaping.
+
 The image and text compositors support 32 numbered layer blend modes.
 They apply color operations to unassociated RGB, then combine coverage in
 premultiplied form. The fluid solver supports a single emitter with static
@@ -288,7 +295,13 @@ bindings. These probes do not measure sustained playback or visual accuracy.
 
 2D particle systems can opt into depth projection and near-camera fading
 independently of a 3D camera. Emitters use separate deterministic streams
-so adjacent layer identifiers do not repeat each other's paths. Random
+for repeated instances of a preset. The lowest authored identifier keeps
+the original phase. Selectable scenes always isolate streams so toggling
+a sibling cannot change the surviving emitter. Exported sprites use
+clockwise radian rotation. Trail orientation follows velocity. Two-axis
+position oscillation offsets Y by a quarter turn. An animated opacity
+and explicit color picker can replace a random spawn tint without
+changing subsequent random samples. Random
 lifetimes may need an extra pool of earlier births. These births spend
 the same frame allowance. Velocity alignment does not change atlas age.
 
@@ -325,7 +338,9 @@ framebuffer budget. Hidden layers still count if an effect samples them.
 The texture decoder can select smaller authored mips or downsample
 large assets to stay within its budget. Particle history and some models,
 material layouts and effect kernels use approximations. Start-silent sound
-layers stay silent without an explicit play event. Oversized media, unknown
+layers stay silent without an explicit play event. Instrument panels can
+start or stop named sound layers. Single and loop playback restart from
+the beginning, while active random playback keeps its current schedule. Oversized media, unknown
 effects and unsupported shaders can still reject a project.
 
 ## Repeatable cross-provider comparison

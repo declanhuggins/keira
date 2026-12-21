@@ -268,8 +268,13 @@ final class Playback {
             pointer = CGPoint(x: (mouse.x - screenRect.minX) / screenRect.width,
                               y: (screenRect.maxY - mouse.y) / screenRect.height)
         }
-        return try frames.frame(at: clock.seconds, bounds: bounds, scale: budget.scale,
-                                pointer: pointer, spectrum: spectrum, consumingQueue: consumingQueue)
+        let frame = try frames.frame(at: clock.seconds, bounds: bounds, scale: budget.scale,
+                                     pointer: pointer, spectrum: spectrum,
+                                     pointerDown: config.interaction && (NSEvent.pressedMouseButtons & 1) != 0,
+                                     consumingQueue: consumingQueue)
+        let commands = frames.composition.consumeSoundCommands()
+        if !commands.isEmpty { frames.composition.soundtrack.apply(commands) }
+        return frame
     }
 
     private func image() throws -> CIImage {

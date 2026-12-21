@@ -120,6 +120,25 @@ final class ParticleMotionTests: XCTestCase {
         XCTAssertEqual(try render(project, at: 0.75), crest)
     }
 
+    func testPositionOscillationTravelsAnEllipseAndPreservesDepthPhase() throws {
+        func sample(_ item: Object, _ age: Double) throws -> Vector {
+            let oscillator = try ParticleOscillator(.position, item: item, bindings: Bindings([:]))
+            var random = ParticleRandom(state: 31)
+            var value = ParticleModulation()
+            oscillator.apply(to: &value, age: age, moving: true, random: &random)
+            return value.offset
+        }
+        let item: Object = ["frequencymin": 1, "frequencymax": 1, "phasemin": 0, "phasemax": 0,
+                            "scalemin": 20, "scalemax": 20, "mask": "1 0.5 0.25"]
+        XCTAssertEqual(try sample(item, 0), Vector(0, 10, 0, 0))
+        let side = try sample(item, .pi / 2)
+        XCTAssertEqual(side.x, 20, accuracy: 1e-6)
+        XCTAssertEqual(side.y, 0, accuracy: 1e-6)
+        XCTAssertEqual(side.z, 5, accuracy: 1e-6)
+        XCTAssertEqual(try sample(item, .pi).y, -10, accuracy: 1e-6)
+        XCTAssertEqual(try sample(["mask": "0 0 2"], 1), .zero)
+    }
+
     func testGustLaunchSpeedWhenBoundsAreOmitted() throws {
         func speeds(_ bounds: Object) throws -> [Double] {
             let gust = try ParticleGust(bounds.merging(["scale": 0]) { $1 }, bindings: Bindings([:]))
@@ -192,6 +211,36 @@ final class ParticleMotionTests: XCTestCase {
         XCTAssertEqual(gradient[0], grey[0])
         XCTAssertEqual(gradient[2], grey[0])
         XCTAssertEqual(gradient[0] + gradient[1], 255, accuracy: 1)
+    }
+
+    func testAnimatedOpacityPickerReplacesRandomSpawnTint() throws {
+        let range: Object = ["name": "colorrandom", "min": "95 95 95", "max": "96 96 96"]
+        let keys: [Object] = [["frame": 0, "value": 0.5], ["frame": 1, "value": 0]]
+        let track: Object = ["value": 0.2, "animation": ["c0": keys,
+                            "options": ["fps": 1, "length": 1, "mode": "single"]]]
+        let animated = try scene(initializers: [range], material: "white.png",
+                                 overrides: ["colorn": "1 1 1", "alpha": track])
+        XCTAssertEqual(red(try render(animated, at: 0), 50, 40), 128, accuracy: 1)
+        XCTAssertEqual(red(try render(animated, at: 1), 50, 40), 0)
+        let plain = try scene(initializers: [range], material: "white.png", overrides: ["colorn": "1 1 1"])
+        XCTAssertEqual(red(try render(plain, at: 0), 50, 40), 95, accuracy: 1)
+    }
+
+    func testEditorRotationAndSpinAreClockwiseRadians() throws {
+        let emitter = single.merging(["id": 6, "distancemax": "0 0 0"]) { $1 }
+        let angle = "0 0 \(Double.pi / 4)"
+        let project = try scene(
+            initializers: [["name": "sizerandom", "min": 24], ["name": "rotationrandom", "min": angle],
+                           ["name": "angularvelocityrandom", "min": angle]],
+            operators: [["name": "angularmovement"]], emitter: emitter, material: "bar.png"
+        )
+        let atBirth = try render(project, at: 0)
+        // Raster rows start at the top, so the right tip points down.
+        XCTAssertEqual(red(atBirth, 57, 47), 255)
+        XCTAssertEqual(red(atBirth, 57, 33), 0)
+        let quarterTurn = try render(project, at: 1)
+        XCTAssertEqual(red(quarterTurn, 50, 49), 255)
+        XCTAssertEqual(red(quarterTurn, 59, 40), 0)
     }
 
     func testAngularAccelerationAndNegativeDrag() throws {

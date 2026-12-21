@@ -1024,6 +1024,31 @@ extension SceneDrawingTests {
         XCTAssertEqual(pixel(try scene.frame(at: 0, size: size, pointer: nil), 50, 40), [255, 0, 255, 255])
     }
 
+    func testFisheyeUsesNormalizedDiameterAndTopOrigin() throws {
+        try requireMetal()
+        let bounds = CGRect(x: 0, y: 0, width: 128, height: 96)
+        let source = CIImage(color: .white).cropped(to: CGRect(x: 47, y: 69, width: 6, height: 6))
+            .composited(over: CIImage(color: .white).cropped(to: CGRect(x: 29, y: 83, width: 6, height: 6)))
+            .composited(over: CIImage(color: .black).cropped(to: bounds))
+        let url = try write("scene.json", ["objects": [base]])
+        let resources = try SceneResources(SceneArchive(manifestURL: url))
+        func render(_ distortion: Double, diameter: Double = 0.5) throws -> CIImage {
+            let settings: Object = ["distortion": distortion, "size": diameter, "center": "0.25 0.25"]
+            let desc: Object = ["file": "effects/fisheye/effect.json", "passes": [["constantshadervalues": settings]]]
+            let layer = try XCTUnwrap(LayerEffect(desc, bindings: Bindings([:]), resources: resources))
+            return try layer.apply(to: source, time: 0, canvas: source)
+        }
+        // The disk is centered on (32, 72) with horizontal and vertical
+        // radii of 32 and 24 pixels. The two patches move radially outwards.
+        let expanded = try render(1)
+        XCTAssertGreaterThan(pixel(expanded, 56, 72)[0], 240)
+        XCTAssertGreaterThan(pixel(expanded, 32, 90)[0], 240)
+        XCTAssertLessThan(pixel(expanded, 50, 72)[0], 10)
+        XCTAssertGreaterThan(pixel(try render(-1), 45, 72)[0], 240)
+        XCTAssertEqual(pixel(try render(0), 50, 72), pixel(source, 50, 72))
+        XCTAssertEqual(pixel(try render(1, diameter: 0.2), 50, 72), pixel(source, 50, 72))
+    }
+
     func testAllBuiltInFiltersRenderWithFiniteOutput() throws {
         for name in ["blur", "bloom", "brightness", "contrast", "saturation", "hue",
                      "pixelate", "vignette", "scroll", "spin", "shake", "pulse", "waterwave", "motionblur",
@@ -1080,6 +1105,39 @@ extension SceneDrawingTests {
         XCTAssertEqual(pixel(original, 50, 40), pixel(try scene.frame(at: 1, size: size, pointer: nil), 50, 40))
         XCTAssertThrowsError(try composition([base, ["text": String(repeating: "a", count: 4097),
                                                      "visible": false]]))
+    }
+
+    func testFixedPitchCaptionUsesWholePixelColumns() throws {
+        let font = try XCTUnwrap(CTFontCreateUIFontForLanguage(.userFixedPitch, 12.5, nil))
+        var zero: UniChar = 48, glyph: CGGlyph = 0
+        XCTAssertTrue(CTFontGetGlyphsForCharacters(font, &zero, &glyph, 1))
+        let cell = CTFontGetAdvancesForGlyphs(font, .horizontal, &glyph, nil, 1)
+        let line = String(repeating: "0", count: 48)
+        let track = try Bindings([:]).textTrack(line + "\n" + line)
+        // Multiline captions use the installed face for drawing. The data
+        // marks it as a packaged scene font without loading another file.
+        let caption = try SceneCaption(track, font: font, fontData: Data())
+        let image = try caption.image()
+        XCTAssertEqual(image.extent.width, floor(cell) * 48, accuracy: 1)
+        let ordinary = try SceneCaption(track, font: font)
+        XCTAssertEqual(try ordinary.image().extent.width, ceil(cell * 48), accuracy: 1)
+    }
+
+    func testMultilineCaptionGrowsAwayFromItsVerticalAnchor() throws {
+        func render(_ vertical: String, alignment: String? = nil) throws -> [UInt8] {
+            var label: Object = ["text": "H\nH", "pointsize": 12, "origin": "50 40 0",
+                                 "verticalalign": vertical, "horizontalalign": "right"]
+            if let alignment { label["alignment"] = alignment }
+            let scene = try composition([base, label])
+            let image = try scene.frame(at: 0, size: size, pointer: nil)
+            var bytes = [UInt8](repeating: 0, count: 100 * 80 * 4)
+            context.render(image, toBitmap: &bytes, rowBytes: 400, bounds: image.extent, format: .RGBA8, colorSpace: nil)
+            return bytes
+        }
+        let top = try render("top"), bottom = try render("bottom")
+        XCTAssertFalse(top == bottom)
+        XCTAssertTrue(try render("bottom", alignment: "topright") == top)
+        XCTAssertTrue(try render("top", alignment: "bottomright") == bottom)
     }
 
     func testPointSizeChangesGlyphBoundsAndClearingTextRemovesGlyphs() throws {

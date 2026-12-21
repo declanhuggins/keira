@@ -672,6 +672,7 @@ final class SceneCaption {
     private let labelAlignment: String?
 
     private let fontData: Data?
+    private let cellSpacing: CGFloat?
 
     init(_ content: SceneTextTrack, font: CTFont, labelAlignment: String? = nil, fontData: Data? = nil,
          deferred: Bool = false, maxWidth: Track? = nil, alignment: String = "center") throws {
@@ -681,6 +682,7 @@ final class SceneCaption {
         self.labelAlignment = labelAlignment
         self.content = content
         self.font = font
+        cellSpacing = fontData != nil && labelAlignment == nil ? Self.monospaceCorrection(font) : nil
         if deferred {
             _ = try Self.lines(content.initial)
         } else {
@@ -705,13 +707,32 @@ final class SceneCaption {
         return lines
     }
 
+    /// Packaged fixed-pitch captions use whole-pixel cells. Apply the
+    /// spacing to Core Text before it wraps and aligns each row, keeping
+    /// glyph sizes intact even across a long row of narrow columns.
+    private static func monospaceCorrection(_ font: CTFont) -> CGFloat? {
+        guard CTFontGetSymbolicTraits(font).contains(.traitMonoSpace) else { return nil }
+        var zero: UniChar = 48, glyph: CGGlyph = 0
+        guard CTFontGetGlyphsForCharacters(font, &zero, &glyph, 1), glyph != 0 else { return nil }
+        var advance = CGSize.zero
+        CTFontGetAdvancesForGlyphs(font, .horizontal, &glyph, &advance, 1)
+        guard advance.width.isFinite, advance.width >= 1 else { return nil }
+        return floor(advance.width + 0.0001) - advance.width
+    }
+
     private func render(_ value: String, widthLimit: CGFloat?, alignment: String) throws -> CIImage {
         var runs = [CTLine]()
+        var attributes: [NSAttributedString.Key: Any] = [
+            .init(kCTFontAttributeName as String): font,
+            .init(kCTForegroundColorAttributeName as String): CGColor(gray: 1, alpha: 1)
+        ]
+        // Preserve the system's shaping and spacing for complex scripts.
+        if let cellSpacing, value.utf16.allSatisfy({ (32...126).contains($0) || (160...255).contains($0) ||
+                                                     $0 == 10 || $0 == 13 }) {
+            attributes[.init(kCTKernAttributeName as String)] = cellSpacing
+        }
         for text in try Self.lines(value) {
-            let line = NSAttributedString(string: text, attributes: [
-                .init(kCTFontAttributeName as String): font,
-                .init(kCTForegroundColorAttributeName as String): CGColor(gray: 1, alpha: 1)
-            ])
+            let line = NSAttributedString(string: text, attributes: attributes)
             guard runs.count < 64 else { throw SceneDrawingError.budget("text line count") }
             guard let widthLimit, line.length > 0 else {
                 runs.append(CTLineCreateWithAttributedString(line))
@@ -745,6 +766,7 @@ final class SceneCaption {
         if let label {
             label.draw(font: font, context: context, data: fontData)
         } else {
+            if attributes[.init(kCTKernAttributeName as String)] != nil { context.setShouldSmoothFonts(false) }
             for (i, line) in runs.enumerated() {
                 let baseline = height - Double(i) * advance - CTFontGetAscent(font)
                 let flush = alignment == "right" ? 1.0 : alignment == "center" ? 0.5 : 0

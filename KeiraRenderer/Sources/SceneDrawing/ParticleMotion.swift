@@ -109,9 +109,15 @@ struct ParticleOscillator {
 
     init(_ target: Target, item: Object, bindings: Bindings) throws {
         self.target = target
-        frequency = try ParticleInterval(item, bindings, "frequency", default: 1...1, allowed: 0...10000)
+        frequency = try ParticleInterval(item, bindings, "frequency", default: target == .position ? 1...5 : 1...1,
+                                         allowed: 0...10000)
         phase = try ParticleInterval(item, bindings, "phase", default: 0...(2 * .pi), allowed: -10000...10000)
-        let defaults: ClosedRange<Double> = target == .size ? 1...1 : 0...1
+        let defaults: ClosedRange<Double>
+        switch target {
+        case .position: defaults = 0...0
+        case .alpha: defaults = 0...1
+        case .size: defaults = 1...1
+        }
         scale = try ParticleInterval(item, bindings, "scale", default: defaults, allowed: 0...(target == .alpha ? 1 : 65536))
         mask = try bindings.vector(item, "mask", Vector(1, 1, 0, 0))
         movingOnly = try bindings.scalar(item, "onlywhilemoving") != 0
@@ -123,7 +129,11 @@ struct ParticleOscillator {
         switch target {
         case .position:
             let amplitude = scale.value(random.next())
-            if moving || !movingOnly { value.offset += mask * (amplitude * wave) }
+            if moving || !movingOnly {
+                // Y leads X and Z by a quarter turn. A two-axis mask
+                // traces an ellipse, including at the instant of birth.
+                value.offset += mask * Vector(wave, cos(radians), wave, 0) * amplitude
+            }
         case .alpha:
             value.alpha *= scale.value(0.5 + 0.5 * wave)
         case .size:

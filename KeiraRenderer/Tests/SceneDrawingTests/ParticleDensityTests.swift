@@ -11,7 +11,7 @@ final class ParticleDensityTests: XCTestCase {
     private func system(_ emitter: Object, count: Any = 1, size: Any = 1, maxCount: Int = 100_000,
                         lifetime: Object = ["name": "lifetimerandom", "min": 4],
                         operators: [Object] = [], layer: Object? = nil, warmup: Double = 0,
-                        bindings: Bindings? = nil) throws -> SpriteSystem {
+                        bindings: Bindings? = nil, stream: ParticleStream? = nil) throws -> SpriteSystem {
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -26,7 +26,7 @@ final class ParticleDensityTests: XCTestCase {
         try JSONSerialization.data(withJSONObject: spec).write(to: url)
         let archive = try SceneArchive(manifestURL: url)
         return try SpriteSystem("test.json", layer: layer ?? ["instanceoverride": ["count": count, "size": size]],
-                                resources: SceneResources(archive), bindings: bindings ?? Bindings([:]))
+                                resources: SceneResources(archive), bindings: bindings ?? Bindings([:]), stream: stream)
     }
 
     private func samples(_ system: SpriteSystem, _ t: Double, budget: ParticleFrameBudget = ParticleFrameBudget(),
@@ -126,6 +126,36 @@ final class ParticleDensityTests: XCTestCase {
         XCTAssertEqual(try samples(project, 18).count, 1)
         XCTAssertEqual(try samples(project, 2), [first])
         XCTAssertThrowsError(try samples(project, 1e12))
+    }
+
+    func testRepeatedPresetKeepsCanonicalPhaseAndIsolatesSiblingBirths() throws {
+        let first: Object = ["id": 40, "particle": "Particles/Point.json", "visible": false]
+        let second: Object = ["id": 41, "particlesystem": "particles\\point.json"]
+        let other: Object = ["id": 42, "particle": "other.json"]
+        let plan = ParticleStream.layers([second, first, other], ids: [41: 0, 40: 1, 42: 2], selectable: false)
+        let canonical = try XCTUnwrap(plan[1])
+        let duplicate = try XCTUnwrap(plan[0])
+        XCTAssertEqual(canonical.seed(emitter: 0), 41)
+        XCTAssertEqual(canonical.seed(emitter: 1), 41 &+ 0x2545F4914F6CDD1D)
+        XCTAssertEqual(plan[2]?.seed(emitter: 0), 43)
+        XCTAssertNotEqual(duplicate.childScope, canonical.childScope)
+        let emitter: Object = ["name": "boxrandom", "rate": 5, "distancemax": "20 20 0"]
+        let points = try samples(system(emitter, layer: first, stream: canonical), 3)
+        let neighbours = try samples(system(emitter, layer: second, stream: duplicate), 3)
+        XCTAssertEqual(points.count, 15)
+        XCTAssertEqual(neighbours.count, 15)
+        XCTAssertFalse(points.contains { neighbours.contains($0) })
+    }
+
+    func testSelectedAndAnonymousParticleStreamsAreStableAndIndependent() throws {
+        let first: Object = ["id": 40, "particle": "point.json"]
+        let second: Object = ["id": 41, "particle": "point.json"]
+        let both = ParticleStream.layers([first, second], ids: [40: 0, 41: 1], selectable: true)
+        let only = ParticleStream.layers([second], ids: [41: 0], selectable: true)
+        XCTAssertEqual(try XCTUnwrap(both[1]).seed(emitter: 0), try XCTUnwrap(only[0]).seed(emitter: 0))
+        let anonymous: Object = ["particle": "point.json"]
+        let plan = ParticleStream.layers([anonymous, anonymous], ids: [:], selectable: false)
+        XCTAssertNotEqual(plan[0]?.seed(emitter: 0), plan[1]?.seed(emitter: 0))
     }
 
     func testAdjacentLayersDoNotReplayEachOthersBirths() throws {

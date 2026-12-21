@@ -12,6 +12,8 @@ struct SurfaceEffect {
         case godrays, twirl, iris, vhs, filmgrain, perspective
         case xray, blend, clouds, fire, reflection, colorkey, depthparallax, watercaustics, spin, fringe, shafts, paint
         case sampledGrain, sampledTint
+        // Modes 29 through 32 are renderer-internal passes.
+        case fisheye = 33
 
         static let names: [String: Kind] = [
             "shake": .shake, "waterwaves": .waterwaves, "foliagesway": .foliagesway,
@@ -57,7 +59,7 @@ struct SurfaceEffect {
         if operation == .waterripple, map != nil, inputs[4].at(0).x != 0 { return false }
         return inputs.allSatisfy(\.isConstant) && writeCloudAlpha?.isConstant != false && mask?.isAnimated != true && map?.isAnimated != true &&
             directionMask?.isAnimated != true && !usesSpectrum &&
-            ([.perspective, .reflection, .blend, .colorkey, .fringe, .paint].contains(operation) || (operation != .filmgrain && operation != .vhs && inputs[0].at(0).x == 0 &&
+            ([.perspective, .reflection, .blend, .colorkey, .fringe, .fisheye, .paint].contains(operation) || (operation != .filmgrain && operation != .vhs && inputs[0].at(0).x == 0 &&
                 (operation != .scroll || inputs[1].at(0).x == 0)))
     }
 
@@ -206,6 +208,8 @@ struct SurfaceEffect {
         case .spin:
             inputs = try [track("speed", 1), track("phase", 0), track("size", 2), track("angle", 0),
                           track("center", 0.5, 0.5), track("ratio", 1), track("feather", 0.005)]
+        case .fisheye:
+            inputs = try [track("center", 0.5, 0.5), track("distortion", 0), track("size", 1)]
         case .fringe:
             inputs = try [track("centerfalloff", 1), track("strength", 0.1), track("center", 0.5, 0.5)]
         case .shafts:
@@ -1295,7 +1299,18 @@ final class SurfaceRenderer {
         float2 aspect = float2(extent.y / extent.x,1);
         float2 shift = 0;
         float4 result = base;
-        if (mode == 32 && base.a > 0) {
+        if (mode == 33) {
+            // Map projected radius back to the angle on a hemisphere.
+            // The authored disk spans the layer in UV space, so rectangular
+            // targets must not apply a pixel aspect correction here.
+            float2 center = float2(u[1].x, 1-u[1].y);
+            float2 delta = uv - center;
+            float radius = 2 * length(delta) / max(0.00001f, u[3].x);
+            if (radius > 0 && radius < 1 && strength != 0) {
+                float ratio = asin(radius) * (2.0f / M_PI_F) / radius;
+                result = source.sample(edge, uv + delta * ((ratio-1) * clamp(strength,-1.0f,1.0f)));
+            }
+        } else if (mode == 32 && base.a > 0) {
             float2 point = float2(uv.x, 1 - uv.y);
             float2 scale = float2(extent.x / extent.y, 1);
             float2 axis = u[1].xy;

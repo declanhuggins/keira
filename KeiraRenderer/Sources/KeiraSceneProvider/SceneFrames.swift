@@ -63,7 +63,7 @@ final class SceneFrames {
     }
 
     func frame(at seconds: Double, bounds: CGRect, scale: Double, pointer: CGPoint?,
-               spectrum: [Float], consumingQueue: MTLCommandQueue?) throws -> Frame {
+               spectrum: [Float], pointerDown: Bool = false, consumingQueue: MTLCommandQueue?) throws -> Frame {
         let canvas = composition.canvasSize
         let fit = min(bounds.width / canvas.width, bounds.height / canvas.height)
         let fitted = CGSize(width: max(1, (canvas.width * fit).rounded()),
@@ -73,7 +73,7 @@ final class SceneFrames {
         let extent = CGSize(width: max(1, (target.width * scale).rounded()),
                             height: max(1, (target.height * scale).rounded()))
         let image = try composition.frame(at: seconds, size: extent, pointer: pointer, spectrum: spectrum,
-                                         screenSize: bounds.size, stretch: stretch, fitWorkingSet: true,
+                                         screenSize: bounds.size, stretch: stretch, fitWorkingSet: true, pointerDown: pointerDown,
                                          consumingQueue: consumingQueue)
         return Frame(source: image, inputSize: image.extent.size, outputSize: config.scaling == 1 ? target : bounds.size)
     }

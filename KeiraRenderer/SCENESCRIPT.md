@@ -20,7 +20,7 @@ per script and 128 KiB of script text altogether.
 With saved values enabled, an export containing more than
 128 objects can be split by literal visibility choices. Keira validates
 each dormant option separately under the same script and layer limits.
-The selected graph, including any ancestors of sound layers, must fit the
+Ordinary graphs, including any ancestors of sound layers, must fit the
 128-object and 64-live-script budgets together. Dynamic visibility stays
 in the graph. The whole export is limited to 512 records, 64 dormant groups,
 8 MiB, 100,000 JSON nodes and 48 levels of nesting. Changing an option
@@ -29,7 +29,7 @@ on the previous graph. The reported disabled count covers the selected graph
 and cached material bindings. With script permission, supported bindings
 on the selected layers still run, including clock, date and language changes.
 
-Dense overlays have a separate saved-value path. Consecutive references
+Dense overlays have a separate controller and saved-value path. Consecutive references
 to the same simple, explicitly sized image with shadows disabled count as
 one model run. There can be at most 128 runs and other objects combined,
 with at most 256 selected records. Each instance retains its own transform
@@ -37,15 +37,47 @@ and draw order. All layer IDs, ancestors, textures, effects and aggregate
 memory limits are still checked. Meshes, puppets, custom programs and
 framebuffer reads do not qualify for the run allowance.
 
-If such an overlay exceeds a live script limit, the provider can load a
-snapshot only when every binding has a saved value. The snapshot holds
-at most 256 inert bindings, 64 KiB per source and 128 KiB total.
-No part of this group runs. With permission, a bounded declaration scan
-can recover an initial opacity or empty label from the first parameterless
-helper called by an oversized visibility controller's `init`. This applies
-only to direct shared-value readers. A calendar, timer or interactive
-panel controlled by that script will not update. With permission off,
-Keira uses the serialized fields without inspecting the source.
+### Instrument panels
+
+A dense overlay can include one visibility controller larger than 16 KiB
+with both `init` and `update`. The controller and its property programs must
+all have saved values. With SceneScript enabled, a dedicated Swift parser
+compiles the whole group before any handler runs. Unsupported syntax or a
+binding outside the supported layer fields leaves the entire group on
+saved values. In that case a bounded scan can recover literal defaults from
+the first initialization helper. With permission off, only serialized
+values are used.
+
+The controller publishes before dependent layers, regardless of paint order.
+The interpreter supports numeric and text controls, bounded helper calls,
+conditionals, switch statements, counted loops, flat arrays, local and UTC
+date components, vector edits, string slices and joins. It updates clocks,
+calendars, console rows, indicators and audio displays. Angular controls use
+degrees in scripts and convert back to the authored layer units. A rewind
+resets the whole panel. Output, shared writes, button state, random state
+and sound requests commit together at the end of a successful tick.
+
+- With desktop interaction enabled the provider samples the left button
+  and pointer at presentation time. A press and release inside the same
+  eligible layer fires `cursorClick`. A drag out cancels a release outside.
+  A click shorter than a frame may be missed. There is no event tap.
+- Sound commands target named, loaded sound layers. The host's existing
+  pause, mute and volume policy applies. Registration of 16, 32 or 64
+  audio bands cannot enable capture.
+- A caller can supply a bounded `SceneMediaState` to `SceneComposition`
+  for [media events](https://docs.wallpaperengine.io/en/scene/scenescript/reference/event/media.html).
+  The desktop scene provider supplies no track metadata. Panels start
+  with media status disabled. There is no access to players or cover art.
+  One literal non-ASCII metadata filter runs as a scalar comparison.
+  Wallpaper patterns never enter a regular expression engine.
+
+The dense group has at most 256 bindings, 64 KiB per source and 128 KiB
+total. Each function has at most 2,048 tokens and 16 KiB. A module may
+define 64 functions and 32 controls. Up to 128 names are shared between
+programs. Private fields remain local. Flat arrays have at most 128 entries
+and a 16 KiB value budget. Local state across modules has a 1 MiB budget
+and shared state has a 256 KiB budget. The entire group shares the same
+8,192-step and 12 ms execution limits as ordinary scenes.
 
 The provider can retain a serialized value for an unsupported cursor or
 media callback, layer lookup, texture animation lookup or string replacement
@@ -215,7 +247,7 @@ fail the frame before publishing any of that frame’s script values.
 
 ## Resource limits
 
-Each scene can run 64 script bindings and 128 KiB of source. A script can
+Outside the dense controller path, each scene can run 64 script bindings and 128 KiB of source. A script can
 contain 16 KiB, 2,048 tokens and 32 editor controls. Text values are limited
 to 4,096 UTF-8 bytes. A scene can store 128 shared properties. Each timeline
 can contain up to 4,096 keys across its channels. Parsing limits conditional

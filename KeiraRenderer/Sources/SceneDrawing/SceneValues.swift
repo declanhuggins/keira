@@ -98,10 +98,18 @@ func document(_ data: Data, limit: Int, sceneScriptEnabled: Bool = false,
     if dense, (snapshot || !sceneScriptEnabled), scriptCount > 0 {
         // The overlay may have a single, oversized controller and hundreds
         // of dependents. Never run a partial set against stale shared state.
-        // Strip all source before compilation, preserving property bindings.
+        // Only a complete compilation may replace the saved property values.
         guard hasSavedValues else { throw SceneDrawingError.budget("SceneScript document") }
         if sceneScriptEnabled, var layers = result["objects"] as? [Object] {
-            OverlayDefaults.apply(to: &layers)
+            if let options, let overlay = options.overlay {
+                let camera = result["camera"] as? Object
+                let exported = camera?["eye"] != nil && camera?["up"] != nil
+                if (try? overlay.prepare(layers, count: scriptCount, bindings: options, exported: exported)) == true {
+                    overlay.attach(to: &layers)
+                    scriptCount = 0
+                }
+            }
+            if scriptCount > 0 { OverlayDefaults.apply(to: &layers) }
             result["objects"] = layers
         }
         func saved(_ value: Any) -> Any {
@@ -406,9 +414,10 @@ struct Bindings {
     let properties: [String: String]
     private let scalarControls: Set<String>
     private let scripts: SceneScripts?
+    let overlay: SceneOverlay?
     private let clock: SceneWallClock
-    var usesSpectrum: Bool { scripts?.usesSpectrum == true }
-    var cursorLayers: Set<Int> { scripts?.cursorLayers ?? [] }
+    var usesSpectrum: Bool { scripts?.usesSpectrum == true || overlay?.usesSpectrum == true }
+    var cursorLayers: Set<Int> { overlay?.active == true ? (overlay?.cursorLayers ?? []) : (scripts?.cursorLayers ?? []) }
 
     func setScriptLayers(_ layers: [ScriptLayer]) {
         scripts?.setLayers(layers)
@@ -437,21 +446,27 @@ struct Bindings {
         self.properties = properties
         self.scalarControls = scalarControls
         self.clock = clock
+        overlay = sceneScriptEnabled ? SceneOverlay() : nil
         scripts = sceneScriptEnabled ? SceneScripts(properties: properties, previous: previous?.scripts) : nil
     }
 
     func beginFrame(time: Double, canvas: CGSize, size: CGSize, pointer: CGPoint?, spectrum: [Float] = [],
-                    date: Date? = nil) throws {
+                    date: Date? = nil, pointerDown: Bool = false) throws {
         clock.beginFrame(date: date)
         // Hover geometry and script evaluation must share the same local
         // date. When subscribed, defer evaluation until the graph has poses.
         guard cursorLayers.isEmpty else { return }
         try advanceScripts(time: time, canvas: canvas, size: size, pointer: pointer, spectrum: spectrum,
-                           cursorHits: [:])
+                           cursorHits: [:], pointerDown: pointerDown)
     }
 
     func advanceScripts(time: Double, canvas: CGSize, size: CGSize, pointer: CGPoint?, spectrum: [Float],
-                        cursorHits: [Int: ScriptCursor]) throws {
+                        cursorHits: [Int: ScriptCursor], pointerDown: Bool = false) throws {
+        if let overlay, overlay.active {
+            try overlay.advance(time: time, date: clock.date, size: size, pointer: pointer, down: pointerDown,
+                                spectrum: spectrum, hits: cursorHits)
+            return
+        }
         try scripts?.advance(time: time, canvas: canvas, size: size, pointer: pointer, spectrum: spectrum,
                              clock: clock, cursorHits: cursorHits)
     }
@@ -533,7 +548,7 @@ struct Bindings {
         return try components(resolved(object[key]), field: key, default: fallback, count: count)
     }
 
-    private func scriptOverrides(_ binding: Object?) throws -> Object {
+    func scriptOverrides(_ binding: Object?) throws -> Object {
         var overrides = Object()
         if let raw = binding?.present("scriptproperties") ?? binding?.present("scriptProperties") {
             guard let controls = raw as? Object, controls.count <= 32 else {
@@ -571,7 +586,9 @@ struct Bindings {
         guard let initial = (value ?? "") as? String, initial.utf8.count <= 4096 else {
             throw SceneDrawingError.invalid("text")
         }
-        guard !source.isEmpty else { return SceneTextTrack(initial: initial, script: nil) }
+        guard !source.isEmpty else {
+            return SceneTextTrack(initial: initial, script: nil, overlay: binding?["overlay"] as? OverlayChannel)
+        }
         guard let scripts else { throw SceneDrawingError.unsupported("SceneScript") }
         let slot = try scripts.bind(source, field: "text", base: .zero, width: 1,
                                     overrides: scriptOverrides(binding), text: initial)
@@ -606,7 +623,7 @@ struct Bindings {
             let parsed = try Track(base, timeline: spec, width: count, relative: relative, clock: clock)
             if complete { timeline = parsed }
         }
-        guard !source.isEmpty else { return timeline ?? Track(value) }
+        guard !source.isEmpty else { return timeline ?? Track(value, overlay: binding?["overlay"] as? OverlayChannel) }
         guard let scripts else { throw SceneDrawingError.unsupported("SceneScript") }
         let overrides = try scriptOverrides(binding)
         let slot = try scripts.bind(source, field: key, base: value, width: count,
@@ -618,8 +635,9 @@ struct Bindings {
 struct SceneTextTrack {
     let initial: String
     let script: SceneScriptBinding?
-    var value: String { script?.state.text ?? initial }
-    var isConstant: Bool { script == nil }
+    var overlay: OverlayChannel?
+    var value: String { overlay?.current.string ?? script?.state.text ?? initial }
+    var isConstant: Bool { script == nil && overlay == nil }
 }
 
 extension Vector {
@@ -643,6 +661,7 @@ struct Track {
 
     private let base: Vector
     private var script: SceneScriptBinding?
+    private var overlay: OverlayChannel?
     private var clock: SceneWallClock?
     private var keys: [Key] = []
     private var channels = [TimelineChannel]()
@@ -652,10 +671,11 @@ struct Track {
     private var duration: Double = 0
     private var relative = false
 
-    var isConstant: Bool { keys.isEmpty && channels.isEmpty && script == nil }
+    var isConstant: Bool { keys.isEmpty && channels.isEmpty && script == nil && overlay == nil }
     var particleClock: ParticlePlaybackClock? { script?.particleClock }
 
-    init(_ value: Vector, script: SceneScriptBinding? = nil) {
+    init(_ value: Vector, script: SceneScriptBinding? = nil, overlay: OverlayChannel? = nil) {
+        self.overlay = overlay
         base = value
         self.script = script
     }
@@ -717,6 +737,7 @@ struct Track {
     }
 
     func at(_ seconds: Double) -> Vector {
+        if let overlay { return overlay.vector }
         if let script { return script.value }
         guard !channels.isEmpty || !keys.isEmpty else { return base }
         let frame = seconds * fps

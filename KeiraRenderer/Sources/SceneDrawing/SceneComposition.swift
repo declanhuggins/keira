@@ -30,6 +30,9 @@ public final class SceneComposition {
     public var isStatic: Bool { graph.isStatic }
     public var usesSpectrum: Bool { graph.bindings.usesSpectrum || graph.reactiveEffects }
     public var soundtrack: SceneSoundtrack { graph.soundtrack }
+    /// Optional explicit input. The desktop provider defaults to no metadata.
+    public func setMediaState(_ media: SceneMediaState?) { graph.bindings.overlay?.media = media }
+    public func consumeSoundCommands() -> [String: Bool] { graph.bindings.overlay?.consumeSounds() ?? [:] }
 
     public init(archive: SceneArchive, properties: [String: String] = [:], sceneScriptEnabled: Bool = false,
                 postProcessing: Bool = true, shadows: Bool = true, reflections: Bool = true,
@@ -50,7 +53,7 @@ public final class SceneComposition {
                              selecting: bindings, onSelection: { hasOptions = true }, onDisabledScript: fallback)
         optionSource = hasOptions ? data : nil
         disabledSceneScripts = skipped
-        graph = try Graph(scene, resources: resources, quality: quality, bindings: bindings)
+        graph = try Graph(scene, resources: resources, quality: quality, bindings: bindings, selectable: hasOptions)
     }
 
     /// Replaces all property overrides together. Keep the old graph if validation fails.
@@ -64,7 +67,7 @@ public final class SceneComposition {
                          selecting: bindings, onDisabledScript: { skipped += 1 })
         } ?? scene
         graph = try resources.withStagedCaches {
-            try Graph(selected, resources: resources, quality: quality, bindings: bindings)
+            try Graph(selected, resources: resources, quality: quality, bindings: bindings, selectable: optionSource != nil)
         }
         if optionSource != nil { disabledSceneScripts = skipped }
         pointerHistory = nil
@@ -87,6 +90,7 @@ public final class SceneComposition {
     /// pixel-budget failure. Always present the actual returned extent.
     public func frame(at time: Double, size requested: CGSize, pointer: CGPoint?, spectrum: [Float] = [],
                       screenSize: CGSize? = nil, stretch: Bool = false, fitWorkingSet: Bool = false,
+                      pointerDown: Bool = false, date: Date? = nil,
                       consumingQueue: MTLCommandQueue? = nil) throws -> CIImage {
         var size = requested
         guard time.isFinite, time >= 0, time < 1e12,
@@ -106,7 +110,7 @@ public final class SceneComposition {
         }
         if let staticFrame, staticFrame.extent.size == size, staticStretch == stretch { return staticFrame }
         try graph.bindings.beginFrame(time: time, canvas: graph.projection, size: screenSize ?? size,
-                                      pointer: pointer, spectrum: spectrum)
+                                      pointer: pointer, spectrum: spectrum, date: date, pointerDown: pointerDown)
         var offset = CGPoint(x: 0.5 - min(1, max(0, target.x)), y: min(1, max(0, target.y)) - 0.5)
         if let previous = pointerHistory, previous.seconds <= time, graph.pointerDelay > 0 {
             let fade = exp((previous.seconds - time) / graph.pointerDelay)
@@ -127,7 +131,7 @@ public final class SceneComposition {
             }
 
             let result = try graph.frame(time: time, size: size, offset: offset, stretch: stretch,
-                            spectrum: spectrum, cursor: cursor, pointerInput: pointer, screenSize: display,
+                            spectrum: spectrum, cursor: cursor, pointerInput: pointer, pointerDown: pointerDown, screenSize: display,
                             displacement: displacement, parallaxOrigin: parallaxOrigin, retry: retry,
                             reduced: size.width * 1.25 <= display.width && size.height * 1.25 <= display.height)
             graph.stream?.finishCanvas(result)
@@ -221,7 +225,7 @@ private struct Graph {
     let checkpoint: (index: Int, renderer: SurfaceRenderer)?
     private let scrollingBackground: (parent: Int, children: Set<Int>)?
 
-    init(_ scene: Object, resources: SceneResources, quality: SceneQuality, bindings: Bindings) throws {
+    init(_ scene: Object, resources: SceneResources, quality: SceneQuality, bindings: Bindings, selectable: Bool) throws {
         let combinations = FragmentCombinations()
         resources.fragmentCombinations = combinations
         defer { resources.fragmentCombinations = nil }
@@ -248,6 +252,7 @@ private struct Graph {
                 }
             }
         }
+        let streams = ParticleStream.layers(objects, ids: ids, selectable: selectable)
         var layers: [Layer] = []
         var surfaces: [(index: Int, material: Material)] = []
         var textBytes = 0
@@ -263,7 +268,7 @@ private struct Graph {
             var layer = try bindings.inLayer(layers.count) {
                 try Layer(object, ids: ids, resources: resources, bindings: bindings,
                           perspective: perspective, exported: exported, puppetBudget: &puppetBudget,
-                          canvas: camera)
+                          canvas: camera, particleStream: streams[layers.count])
             }
             if bindings.cursorLayers.contains(layers.count), layer.isText || object["image"] != nil,
                layer.mesh == nil, layer.particles == nil, !layer.perspective, layer.material?.readsCanvas == false {
@@ -494,7 +499,7 @@ private struct Graph {
         frequency = try bindings.track(general, "camerashakespeed", .white)
         roughness = try bindings.track(general, "camerashakeroughness", .white)
         bloom = try SceneBloom(general, bindings: bindings)
-        isStatic = parallax == 0 && zoom.isConstant && shake.isConstant && shake.at(0).x <= 0 &&
+        isStatic = bindings.overlay?.active != true && parallax == 0 && zoom.isConstant && shake.isConstant && shake.at(0).x <= 0 &&
             clear.isConstant && ambient.isConstant &&
             bloom.isStatic && worldCamera?.isStatic != false && layers.allSatisfy(\.isStatic)
         try combinations.validate()
@@ -549,7 +554,7 @@ private struct Graph {
     }
 
     func frame(time: Double, size: CGSize, offset: CGPoint, stretch: Bool, spectrum: [Float], cursor: CGPoint?,
-               pointerInput: CGPoint?, screenSize: CGSize,
+               pointerInput: CGPoint?, pointerDown: Bool, screenSize: CGSize,
                displacement: CGPoint, parallaxOrigin: CGPoint, retry: Bool, reduced: Bool) throws -> CIImage {
         let output = CGRect(origin: .zero, size: size)
         // An individually valid render target can still exhaust the GPU when
@@ -695,7 +700,7 @@ private struct Graph {
                 rigs.removeAll(keepingCapacity: true)
             }
             try bindings.advanceScripts(time: time, canvas: projection, size: screenSize, pointer: pointerInput,
-                                        spectrum: spectrum, cursorHits: hits)
+                                        spectrum: spectrum, cursorHits: hits, pointerDown: pointerDown)
         }
         let color = clear.at(time)
         var canvas = CIImage(color: CIColor(red: color.x.clamped(to: 0...1), green: color.y.clamped(to: 0...1),
@@ -1285,7 +1290,8 @@ private struct Layer {
     }
 
     init(_ object: Object, ids: [Int: Int], resources: SceneResources, bindings: Bindings,
-         perspective: Bool, exported: Bool, puppetBudget: inout Int, canvas: Object? = nil) throws {
+         perspective: Bool, exported: Bool, puppetBudget: inout Int, canvas: Object? = nil,
+         particleStream: ParticleStream? = nil) throws {
         let imagePath = (object["image"] as? String)?.lowercased()
         usesLayerResolution = imagePath == "models/util/composelayer.json" || imagePath == "models/util/projectlayer.json"
         try object.rejectActive(["puppet", "puppetwarp", "animation", "mask", "audioresponse", "colorblendingmode"])
@@ -1332,7 +1338,7 @@ private struct Layer {
         }
         effects = LayerEffect.coalesce(authoredEffects)
         if let path = (object["particle"] ?? object["particlesystem"]) as? String {
-            particles = try SpriteSystem(path, layer: object, resources: resources, bindings: bindings)
+            particles = try SpriteSystem(path, layer: object, resources: resources, bindings: bindings, stream: particleStream)
         } else {
             particles = nil
         }
@@ -1443,7 +1449,12 @@ private struct Layer {
         // Stretching new glyphs back into that rectangle cancels point size edits.
         size = isText ? original : CGSize(width: dimensions.x, height: dimensions.y)
         let horizontal = isText ? try object.text("horizontalalign", default: "center").lowercased() : "center"
-        let fallback = ["left", "right"].contains(horizontal) ? horizontal : "center"
+        let vertical = isText ? try object.text("verticalalign", default: "center").lowercased() : "center"
+        // A growing caption keeps its authored edge fixed on both axes.
+        // An explicit layer alignment still takes precedence.
+        let side = ["left", "right"].contains(horizontal) ? horizontal : ""
+        let edge = ["top", "bottom"].contains(vertical) ? vertical : ""
+        let fallback = edge.isEmpty && side.isEmpty ? "center" : edge + side
         let alignment = try object.text("alignment", default: fallback).lowercased()
             .replacingOccurrences(of: " ", with: "")
         switch alignment {

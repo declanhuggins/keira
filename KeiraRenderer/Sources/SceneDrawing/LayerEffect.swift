@@ -33,7 +33,6 @@ struct LayerEffect {
     private var lens: WorkshopLens?
     private var trail: TemporalBlur?
     private var fluid: FluidEffect?
-    private var relativeRadius = false
     private var coarseBlur: CompositionBlur?
     private var blurScale: Track?
     private var verticalBlurScale: Track?
@@ -50,7 +49,7 @@ struct LayerEffect {
     // followed by one of them still contributes exactly transparent black.
     var preservesSilence: Bool {
         guard programs.isEmpty, following.isEmpty, filter == nil else { return false }
-        if let surface { return surface.isScroll }
+        if let surface { return surface.isScroll || operation == .fisheye }
         return operation == .fisheye || operation == .scroll
     }
 
@@ -298,10 +297,14 @@ struct LayerEffect {
             }
             parameters = ["strength": 1.0]
         }
-        if operation == .fisheye, let distortion = parameters.removeValue(forKey: "distortion") {
-            parameters["strength"] = distortion
-            parameters["radius"] = parameters.removeValue(forKey: "size") ?? 1
-            relativeRadius = true
+        if operation == .fisheye, parameters["distortion"] != nil {
+            // The exported diameter is in normalized layer coordinates.
+            // Older loose effects instead supply a pixel radius to Core Image.
+            guard Set(parameters.keys).isSubset(of: ["center", "distortion", "size"]) else {
+                throw SceneDrawingError.unsupported("fisheye parameter")
+            }
+            surface = try SurfaceEffect(kind: .fisheye, passes: passes, bindings: bindings, resources: resources)
+            parameters.removeAll()
         }
         let allowed: Set<String> = ["strength", "amount", "radius", "speed", "color", "alpha", "angle", "center",
                                     "wavelength", "scale", "direction", operation.rawValue]
@@ -398,7 +401,7 @@ struct LayerEffect {
             let argument = operation == .whirl ? kCIInputAngleKey : kCIInputScaleKey
             result = input.clampedToExtent().applyingFilter(filter, parameters: [
                 kCIInputCenterKey: origin,
-                kCIInputRadiusKey: (radius.at(time).x * (relativeRadius ? bounds.height : 1)).clamped(to: 1...4096),
+                kCIInputRadiusKey: radius.at(time).x.clamped(to: 1...4096),
                 argument: operation == .whirl ? sin(phase) * value.clamped(to: -8...8) : value.clamped(to: -1...1)
             ])
         case .mirror:
