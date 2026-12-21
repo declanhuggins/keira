@@ -32,9 +32,6 @@ python3 script/source_archive.py
 app="$PWD/dist/Keira.app"
 [[ ! -e "$app" ]] || { echo 'Use a fresh distribution directory.' >&2; exit 1; }
 mv dist/Keira-staged.app "$app"
-# The signing job uses umask 077 for secrets. Only the shipped bundle should
-# be readable and traversable by other accounts in /Applications.
-chmod -RP a+rX "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
 [[ "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" == "$version" ]]
 [[ "$(plutil -extract CFBundleVersion raw "$app/Contents/Info.plist")" == "$build" ]]
@@ -56,6 +53,9 @@ xcrun notarytool submit dist/notarization.zip --wait --key "$NOTARY_KEY_FILE" \
   --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER_ID" --output-format json > dist/notary-result.json
 [[ "$(plutil -extract status raw dist/notary-result.json)" == Accepted ]] || { cat dist/notary-result.json >&2; exit 1; }
 xcrun stapler staple "$app"
+# The signing job uses umask 077 for secrets. Only the shipped bundle should
+# be readable and traversable by other accounts in /Applications.
+chmod -RP a+rX "$app"
 xcrun stapler validate "$app"
 spctl --assess --type execute --verbose=4 "$app"
 ditto -c -k --sequesterRsrc --keepParent "$app" "$archive"
