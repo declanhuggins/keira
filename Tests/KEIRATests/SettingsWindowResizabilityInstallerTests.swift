@@ -4,7 +4,7 @@ import XCTest
 
 final class SettingsWindowResizabilityInstallerTests: XCTestCase {
     @MainActor
-    func testInstallerRestoresResizableSettingsWindowContract() async {
+    func testInstallerRestoresSettingsWindowControlsAndSizeLimits() async {
         let lockedSize = NSSize(width: 860, height: 620)
         let minimumSize = NSSize(width: 720, height: 480)
         let window = NSWindow(
@@ -22,7 +22,9 @@ final class SettingsWindowResizabilityInstallerTests: XCTestCase {
         window.contentView = installer
         await Task.yield()
 
-        XCTAssertTrue(window.styleMask.contains(.resizable))
+        XCTAssertTrue(window.styleMask.contains([.resizable, .miniaturizable]))
+        XCTAssertEqual(window.standardWindowButton(.closeButton)?.isEnabled, true)
+        XCTAssertEqual(window.standardWindowButton(.miniaturizeButton)?.isEnabled, true)
         XCTAssertEqual(window.contentMinSize, minimumSize)
         XCTAssertGreaterThan(window.contentMaxSize.width, lockedSize.width)
         XCTAssertGreaterThan(window.contentMaxSize.height, lockedSize.height)
@@ -31,16 +33,19 @@ final class SettingsWindowResizabilityInstallerTests: XCTestCase {
         // SwiftUI's Settings host can restore the intrinsic fixed size after
         // attachment. The window update notification must repair that late
         // reset without requiring the representable to be recreated.
-        window.styleMask.remove(.resizable)
+        window.styleMask.subtract([.resizable, .miniaturizable])
         window.contentMinSize = lockedSize
         window.contentMaxSize = lockedSize
+        window.standardWindowButton(.miniaturizeButton)?.isEnabled = false
         window.standardWindowButton(.zoomButton)?.isEnabled = false
         NotificationCenter.default.post(
             name: NSWindow.didUpdateNotification,
             object: window
         )
 
-        XCTAssertTrue(window.styleMask.contains(.resizable))
+        XCTAssertTrue(window.styleMask.contains([.resizable, .miniaturizable]))
+        XCTAssertEqual(window.standardWindowButton(.closeButton)?.isEnabled, true)
+        XCTAssertEqual(window.standardWindowButton(.miniaturizeButton)?.isEnabled, true)
         XCTAssertEqual(window.contentMinSize, minimumSize)
         XCTAssertGreaterThan(window.contentMaxSize.width, lockedSize.width)
         XCTAssertGreaterThan(window.contentMaxSize.height, lockedSize.height)

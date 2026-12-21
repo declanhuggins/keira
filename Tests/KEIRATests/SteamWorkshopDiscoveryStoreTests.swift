@@ -157,6 +157,7 @@ extension SteamWorkshopDiscoveryStoreTests {
         store.install(page, for: store.querySignature)
         XCTAssertEqual(store.items.map(\.id), ["1", "2"])
         store.openCollections()
+        XCTAssertEqual(store.destinationTitle, "Collections")
         XCTAssertEqual(store.requiredTags, ["Everyone"])
         store.goBack()
         XCTAssertEqual(store.filterState(for: "Approved"), .any)

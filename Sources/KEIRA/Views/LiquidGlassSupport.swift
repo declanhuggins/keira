@@ -139,6 +139,36 @@ struct TitlebarSymbolActivity: ViewModifier {
   }
 }
 
+// AppKit supplies the grouped press effect. Supplement its faint hover tint
+// without changing toolbar item widths, native button actions or spacing.
+struct GroupedToolbarHighlight: ViewModifier {
+  var active = true
+  @Environment(\.isEnabled) private var enabled
+  @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @State private var hovered = false
+
+  @ViewBuilder
+  func body(content: Content) -> some View {
+    if active, #available(macOS 26.0, *) {
+      content
+        .contentShape(Rectangle().inset(by: -5))
+        .background {
+          Capsule()
+            .fill(colorScheme == .dark ? Color.white : Color.black)
+            .opacity(enabled && hovered ? 0.06 : 0)
+            .frame(width: 32, height: 29)
+            .allowsHitTesting(false)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.08), value: hovered)
+        }
+        .onHover { hovered = $0 }
+        .onDisappear { hovered = false }
+    } else {
+      content
+    }
+  }
+}
+
 enum KEIRAToolbarInteractionVisuals {
   static let pressedScale: CGFloat = 0.97
 
@@ -155,6 +185,38 @@ enum KEIRAToolbarInteractionVisuals {
 
   static func highlightOpacity(isHovered: Bool, isEnabled: Bool) -> Double {
     isEnabled && isHovered ? 0.13 : 0
+  }
+}
+
+// Accessory hosts don't inherit NSToolbar's hover and press treatment.
+// Keep the hit area fixed and animate only the glass and its symbol.
+@available(macOS 26.0, *)
+struct TitlebarAccessoryButtonStyle: ButtonStyle {
+  var interactive = true
+  @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.isEnabled) private var enabled
+  @Environment(\.appearsActive) private var active
+  @State private var hovered = false
+
+  static func pressScale(pressed: Bool, reduceMotion: Bool) -> CGFloat {
+    pressed && !reduceMotion ? 1.065 : 1
+  }
+
+  func makeBody(configuration: Configuration) -> some View {
+    let pressed = interactive && enabled && configuration.isPressed
+    let highlighted = interactive && enabled && active && hovered && !pressed
+    configuration.label
+      .foregroundStyle(.primary.opacity(pressed ? 1 : 0.95))
+      .background {
+        let hoverTint = colorScheme == .dark ? Color.white.opacity(0.105) : Color.black.opacity(0.06)
+        Capsule().fill(pressed ? Color.black.opacity(0.11) : highlighted ? hoverTint : .clear)
+      }
+      .glassEffect(.regular, in: Capsule())
+      .scaleEffect(Self.pressScale(pressed: pressed, reduceMotion: reduceMotion))
+      .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: highlighted)
+      .animation(reduceMotion ? nil : .snappy(duration: 0.18, extraBounce: 0), value: pressed)
+      .onHover { hovered = $0 }
   }
 }
 
@@ -381,7 +443,17 @@ enum ToolbarSearchMotion {
     width + LibraryShellMetrics.unifiedToolbarTrailingInset
   }
 
-  static let duration: TimeInterval = 0.22
+  static let duration: TimeInterval = 0.16
+
+  static func easeOut(_ progress: CGFloat) -> CGFloat {
+    1 - (1 - progress) * (1 - progress)
+  }
+
+  // Finish the outgoing symbol before the editor can draw beneath it.
+  static func searchOpacities(progress: CGFloat) -> (icon: CGFloat, field: CGFloat) {
+    let handoff: CGFloat = 0.35
+    return (max(0, 1 - progress / handoff), min(1, max(0, (progress - handoff) / 0.32)))
+  }
 
   static func width(_ progress: CGFloat) -> CGFloat {
     let diameter = LibraryShellMetrics.unifiedToolbarControlDiameter
@@ -401,6 +473,7 @@ struct KEIRAToolbarSearch: View {
   @Binding var text: String
   @Binding var expanded: Bool
   let prompt: String
+  let onTransition: (Bool) -> Void
   private let diameter = LibraryShellMetrics.unifiedToolbarControlDiameter
 
   var body: some View {
@@ -410,63 +483,69 @@ struct KEIRAToolbarSearch: View {
     }
   }
 
+  private func setExpanded(_ value: Bool) {
+    // Start on the input event, before SwiftUI updates focus and the editor.
+    onTransition(value)
+    expanded = value
+  }
+
   private func control(progress: CGFloat) -> some View {
-    let fieldOpacity = min(1, max(0, (progress - 0.24) / 0.42))
-    let iconOpacity = max(0, 1 - progress * 1.4)
-    // Keep the editor mounted and let the clip follow the actual host.
-    return Color.clear
-      .frame(width: ToolbarSearchMotion.width(progress), height: diameter)
-      .overlay(alignment: .leading) {
-        HStack(spacing: 0) {
-          Image(systemName: "magnifyingglass")
-            .modifier(TitlebarSymbolActivity())
-            .font(.system(size: 14))
-            .foregroundStyle(.secondary)
-            .frame(width: diameter)
-            .accessibilityHidden(true)
-          KEIRAToolbarSearchTextField(
-            text: $text, placeholder: prompt, requestsFocus: expanded,
-            onCancel: { text = ""; expanded = false }
-          )
-          .frame(maxWidth: .infinity, minHeight: 22)
-          if !text.isEmpty {
-            Button { text = "" } label: {
-              Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                .modifier(TitlebarSymbolActivity())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Clear Search")
-          }
-        }
-        .padding(.trailing, 12)
-        .frame(maxWidth: .infinity)
-        .opacity(fieldOpacity)
-        .allowsHitTesting(expanded)
-        .accessibilityHidden(!expanded)
-      }
-      .overlay(alignment: .trailing) {
-        Button { expanded = true } label: {
-          Image(systemName: "magnifyingglass")
-            .modifier(TitlebarSymbolActivity())
-            .font(.system(size: 17))
-            .frame(width: diameter, height: diameter)
-            .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
+    let (iconOpacity, fieldOpacity) = ToolbarSearchMotion.searchOpacities(progress: progress)
+    // Keep the glass mounted as it widens. The text editor overlays the
+    // button so editing and clearing never trigger a second press.
+    return Button { setExpanded(true) } label: {
+      Image(systemName: "magnifyingglass")
+        .modifier(TitlebarSymbolActivity())
+        .font(.system(size: 17))
+        .frame(width: diameter, height: diameter)
         .scaleEffect(0.48 + 0.52 * iconOpacity)
         .opacity(iconOpacity)
-        .allowsHitTesting(!expanded)
-        .accessibilityHidden(expanded)
-        .accessibilityLabel(prompt)
-        .help("\(prompt) (Command-F)")
+        .frame(width: ToolbarSearchMotion.width(progress), alignment: .trailing)
+        .contentShape(Capsule())
+    }
+    .buttonStyle(TitlebarAccessoryButtonStyle(interactive: !expanded))
+    .allowsHitTesting(!expanded)
+    .accessibilityHidden(expanded)
+    .accessibilityLabel(prompt)
+    .help("\(prompt) (Command-F)")
+    .overlay {
+      HStack(spacing: 0) {
+        Image(systemName: "magnifyingglass")
+          .modifier(TitlebarSymbolActivity())
+          .font(.system(size: 14))
+          .foregroundStyle(.secondary)
+          .frame(width: diameter)
+          .accessibilityHidden(true)
+        KEIRAToolbarSearchTextField(
+          text: $text, placeholder: prompt, requestsFocus: expanded,
+          onCancel: { text = ""; setExpanded(false) }
+        )
+        .frame(maxWidth: .infinity, minHeight: 22)
+        if !text.isEmpty {
+          Button { text = "" } label: {
+            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+              .modifier(TitlebarSymbolActivity())
+          }
+          .buttonStyle(.plain)
+          .accessibilityLabel("Clear Search")
+        }
       }
+      .padding(.trailing, 12)
+      .frame(maxWidth: .infinity)
       .clipShape(Capsule())
-      .glassEffect(.regular.interactive(!expanded), in: Capsule())
-      .overlay {
-        Capsule().strokeBorder(Color.accentColor, lineWidth: 3)
-          .opacity(expanded && appearsActive ? max(0, (progress - 0.7) / 0.3) : 0)
-          .allowsHitTesting(false)
-      }
+      .opacity(fieldOpacity)
+      .allowsHitTesting(expanded)
+      .accessibilityHidden(!expanded)
+    }
+    .overlay {
+      Capsule().strokeBorder(Color(nsColor: .keyboardFocusIndicatorColor), lineWidth: 3.5)
+        .padding(-3.5)
+        // The display link owns geometry. Animate only the ring's opacity.
+        .animation(.easeOut(duration: 0.14)) { ring in
+          ring.opacity(expanded && appearsActive && progress >= 0.94 ? 1 : 0)
+        }
+        .allowsHitTesting(false)
+    }
   }
 }
 

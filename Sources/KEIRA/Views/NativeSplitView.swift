@@ -733,6 +733,7 @@ struct KEIRANativeSplitView: NSViewControllerRepresentable {
     private let duration: TimeInterval
     let startPosition: CGFloat
     let endPosition: CGFloat
+    private let timing: ((CGFloat) -> CGFloat)?
     private let applyPosition: (CGFloat) -> Void
     private let completion: () -> Void
     private var displayLink: CADisplayLink?
@@ -743,6 +744,7 @@ struct KEIRANativeSplitView: NSViewControllerRepresentable {
       duration: TimeInterval,
       startPosition: CGFloat,
       endPosition: CGFloat,
+      timing: ((CGFloat) -> CGFloat)? = nil,
       applyPosition: @escaping (CGFloat) -> Void,
       completion: @escaping () -> Void
     ) {
@@ -750,6 +752,7 @@ struct KEIRANativeSplitView: NSViewControllerRepresentable {
       self.duration = duration
       self.startPosition = startPosition
       self.endPosition = endPosition
+      self.timing = timing
       self.applyPosition = applyPosition
       self.completion = completion
       super.init()
@@ -767,6 +770,13 @@ struct KEIRANativeSplitView: NSViewControllerRepresentable {
         selector: #selector(displayLinkDidFire(_:))
       )
       self.displayLink = displayLink
+      // Search is already mounted. Include the current event's layout work
+      // in its duration and give AppKit the first display interval immediately.
+      if let timing {
+        startTimestamp = CACurrentMediaTime()
+        let step = min(1, displayLink.duration / duration)
+        applyPosition(startPosition + (endPosition - startPosition) * timing(step))
+      }
       displayLink.add(to: .main, forMode: .common)
     }
 
@@ -793,7 +803,11 @@ struct KEIRANativeSplitView: NSViewControllerRepresentable {
         invalidate()
         completion() // The completion sets the exact final divider once.
       } else {
-        applyPosition(frame.dividerPosition)
+        if let timing {
+          applyPosition(startPosition + (endPosition - startPosition) * timing(frame.linearProgress))
+        } else {
+          applyPosition(frame.dividerPosition)
+        }
       }
     }
   }

@@ -1,5 +1,17 @@
 import SwiftUI
 
+struct SidebarSplitView<Navigation: View, Filters: View>: View {
+  let navigation: Navigation
+  let filters: Filters
+
+  var body: some View {
+    VSplitView {
+      navigation.frame(maxWidth: .infinity, minHeight: 120, maxHeight: .infinity)
+      filters.frame(maxWidth: .infinity, minHeight: 120, maxHeight: .infinity)
+    }
+  }
+}
+
 struct SidebarView: View {
   @Bindable var store: WallpaperStore
   @Bindable var discoveryStore: SteamWorkshopDiscoveryStore
@@ -7,6 +19,7 @@ struct SidebarView: View {
   @State private var editor: PlaylistEditorPresentation?
   @State private var pendingDeletion: WallpaperPlaylist?
   @SceneStorage("sidebar.library.expanded") private var libraryExpanded = true
+  @SceneStorage("sidebar.discover.expanded") private var discoverExpanded = true
   @SceneStorage("sidebar.types.expanded") private var typesExpanded = true
   @SceneStorage("sidebar.collections.expanded") private var collectionsExpanded = true
   @Binding var destination: LibraryDestination
@@ -36,12 +49,7 @@ struct SidebarView: View {
   /// inactive-window treatment, row sizing, and selection appearance. Counts
   /// remain secondary metadata rather than becoming custom card chrome.
   private var modernSidebar: some View {
-    VStack(spacing: 0) {
-      modernSourceList
-
-      Divider()
-      modernRefinePanel
-    }
+    SidebarSplitView(navigation: modernSourceList, filters: modernRefinePanel)
     .controlSize(.regular)
   }
 
@@ -54,22 +62,27 @@ struct SidebarView: View {
         modernFilterRow(.all)
         modernFilterRow(.favorites)
         modernFilterRow(.hidden)
-        if store.settings.enablesWorkshopDiscovery {
-          Label("Discover", systemImage: "safari")
+      } header: {
+        Text("Library").sidebarRowEdgeEffect()
+      }
+
+      if store.settings.enablesWorkshopDiscovery {
+        Section(isExpanded: $discoverExpanded) {
+          Label("Wallpapers", systemImage: "safari")
             .sidebarRowEdgeEffect()
             .tag(ModernSidebarSelection.discover)
             .sidebarSelection(modernSelection.wrappedValue == .discover)
             .contentShape(Rectangle())
             .help("Browse public Wallpaper Engine Workshop wallpapers")
-          Label("Sets", systemImage: "square.stack.3d.up")
+          Label("Collections", systemImage: "square.stack.3d.up")
             .sidebarRowEdgeEffect()
             .tag(ModernSidebarSelection.workshopCollections)
             .sidebarSelection(modernSelection.wrappedValue == .workshopCollections)
             .contentShape(Rectangle())
             .help("Explore collections published on Steam")
+        } header: {
+          Text("Discover").sidebarRowEdgeEffect()
         }
-      } header: {
-        Text("Library").sidebarRowEdgeEffect()
       }
 
       Section(isExpanded: $typesExpanded) {
@@ -110,7 +123,7 @@ struct SidebarView: View {
         .disabled(!store.playlistsAreEditable)
         .sidebarRowEdgeEffect()
       } header: {
-        Text("Collections").sidebarRowEdgeEffect()
+        Text("My Collections").sidebarRowEdgeEffect()
       }
 
     }
@@ -126,11 +139,6 @@ struct SidebarView: View {
     // Trim the first section's extra space inside the source-list frame
     // without moving the toolbar or the divider above Filters.
     .padding(.top, -5)
-    .frame(
-      minHeight: 180,
-      idealHeight: 320,
-      maxHeight: 360
-    )
   }
 
   /// Refine is an interactive control surface, not a navigation
@@ -156,7 +164,6 @@ struct SidebarView: View {
       .frame(maxWidth: .infinity, alignment: .leading)
     }
     .scrollIndicators(.automatic)
-    .frame(minHeight: 200, maxHeight: .infinity)
   }
 
   private var modernSelection: Binding<ModernSidebarSelection?> {

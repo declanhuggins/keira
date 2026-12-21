@@ -631,7 +631,9 @@ actor ThumbnailImageLoader {
         pixelSize: Int
     ) -> URL? {
         guard let cacheDirectoryURL else { return nil }
-        let identity = "\(sourceURL.path)|\(fingerprint.cacheComponent)|\(pixelSize)"
+        // Bypass GIF posters cached when we always displayed frame zero.
+        let variant = sourceURL.pathExtension.lowercased() == "gif" ? "|poster-v2" : ""
+        let identity = "\(sourceURL.path)|\(fingerprint.cacheComponent)|\(pixelSize)\(variant)"
         let filename = "\(Self.stableHash(identity))-\(pixelSize).png"
         return cacheDirectoryURL.appendingPathComponent(filename, isDirectory: false)
     }
@@ -682,6 +684,41 @@ actor ThumbnailImageLoader {
             kCGImageSourceShouldCacheImmediately: true,
             kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
         ] as CFDictionary
-        return CGImageSourceCreateThumbnailAtIndex(source, 0, thumbnailOptions)
+        let first = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbnailOptions)
+        guard url.pathExtension.lowercased() == "gif" else { return first }
+        let lastIndex = CGImageSourceGetCount(source) - 1
+        guard lastIndex > 0 else { return first }
+        if let first, !isBlankPoster(first) { return first }
+
+        // Some Workshop GIFs start with a black or transparent frame. Limit
+        // both the number of probes and how far ImageIO must composite.
+        for probe in [1, 2, 4, 8, 16, 32] {
+            guard !Task.isCancelled else { return nil }
+            let index = min(probe, lastIndex)
+            if let candidate = CGImageSourceCreateThumbnailAtIndex(source, index, thumbnailOptions),
+               !isBlankPoster(candidate) {
+                return candidate
+            }
+            if index == lastIndex { break }
+        }
+        return first
+    }
+
+    private static func isBlankPoster(_ image: CGImage) -> Bool {
+        // Sample over black so transparent pixels don't count as artwork.
+        let side = 16
+        guard let context = CGContext(
+            data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        ), let data = context.data else { return false }
+        let bounds = CGRect(x: 0, y: 0, width: side, height: side)
+        context.clear(bounds)
+        context.draw(image, in: bounds)
+        let pixels = data.assumingMemoryBound(to: UInt8.self)
+        for offset in stride(from: 0, to: side * side * 4, by: 4) {
+            if max(pixels[offset], pixels[offset + 1], pixels[offset + 2]) > 8 { return false }
+        }
+        return true
     }
 }

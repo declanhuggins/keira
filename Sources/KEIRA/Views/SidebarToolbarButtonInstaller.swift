@@ -33,6 +33,7 @@ struct KEIRATitlebarDoubleClickGate {
 @MainActor
 protocol KEIRATitlebarGeometryConsumer: AnyObject {
   func setTrackedContentLeadingEdge(_ contentLeadingEdge: CGFloat?)
+  func updateSearch(_ expanded: Bool?)
 }
 
 /// Relays split-view geometry directly to AppKit without making the entire
@@ -52,6 +53,10 @@ final class KEIRATitlebarGeometryRelay {
   func disconnect(_ consumer: any KEIRATitlebarGeometryConsumer) {
     guard self.consumer === consumer else { return }
     self.consumer = nil
+  }
+
+  func setSearchExpanded(_ expanded: Bool) {
+    consumer?.updateSearch(expanded)
   }
 
   func updateContentLeadingEdge(_ contentLeadingEdge: CGFloat?) {
@@ -77,7 +82,7 @@ final class KEIRATitlebarGeometryRelay {
 /// request a small fixed trailing width.
 struct KEIRATitlebarControlsInstaller<TrailingControls: View>: NSViewRepresentable {
   let showsSidebarButton: Bool
-  let searchExpanded: Bool?
+  let searchExpanded: Binding<Bool>?
   let leadingControls: AnyView?
   let navigationClearance: CGFloat
   let contentLeadingEdge: CGFloat?
@@ -91,7 +96,7 @@ struct KEIRATitlebarControlsInstaller<TrailingControls: View>: NSViewRepresentab
 
   init(
     showsSidebarButton: Bool,
-    searchExpanded: Bool? = nil,
+    searchExpanded: Binding<Bool>? = nil,
     leadingControls: AnyView? = nil,
     navigationClearance: CGFloat = 0,
     contentLeadingEdge: CGFloat? = nil,
@@ -130,7 +135,7 @@ struct KEIRATitlebarControlsInstaller<TrailingControls: View>: NSViewRepresentab
       onToggleSidebar: onToggleSidebar
     )
     view.navigationClearance = navigationClearance
-    view.updateSearch(searchExpanded)
+    view.updateSearch(searchExpanded?.wrappedValue)
     view.connect(to: geometryRelay)
     return view
   }
@@ -138,7 +143,7 @@ struct KEIRATitlebarControlsInstaller<TrailingControls: View>: NSViewRepresentab
   func updateNSView(_ nsView: InstallingView, context: Context) {
     nsView.navigationClearance = navigationClearance
     nsView.connect(to: geometryRelay)
-    nsView.updateSearch(searchExpanded)
+    nsView.updateSearch(searchExpanded?.wrappedValue)
     nsView.update(
       showsSidebarButton: showsSidebarButton,
       leadingControls: leadingControls,
@@ -325,7 +330,7 @@ struct KEIRATitlebarControlsInstaller<TrailingControls: View>: NSViewRepresentab
       }
       let animation = KEIRANativeSplitView.SidebarDisplayLinkAnimation(
         view: shell, duration: ToolbarSearchMotion.duration,
-        startPosition: start, endPosition: target
+        startPosition: start, endPosition: target, timing: ToolbarSearchMotion.easeOut
       ) { [weak self] width in
         self?.searchWidth = width
         self?.updateAccessoryFrames()

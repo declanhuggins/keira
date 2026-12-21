@@ -3,7 +3,7 @@ import SwiftUI
 
 /// `Settings` scenes remain content-locked on current macOS releases even
 /// when SwiftUI accepts `.windowResizability(.contentMinSize)`. This zero-size
-/// bridge restores the ordinary AppKit resize contract without owning or
+/// bridge restores the native resizing and minimizing controls without owning or
 /// retaining the scene's window.
 struct SettingsWindowResizabilityInstaller: NSViewRepresentable {
     let minimumContentSize: NSSize
@@ -19,12 +19,13 @@ struct SettingsWindowResizabilityInstaller: NSViewRepresentable {
 
     @MainActor
     static func configure(_ window: NSWindow, minimumContentSize: NSSize) {
-        window.styleMask.insert(.resizable)
+        window.styleMask.formUnion([.resizable, .miniaturizable])
         window.contentMinSize = minimumContentSize
         window.contentMaxSize = NSSize(
             width: CGFloat.greatestFiniteMagnitude,
             height: CGFloat.greatestFiniteMagnitude
         )
+        window.standardWindowButton(.miniaturizeButton)?.isEnabled = true
         window.standardWindowButton(.zoomButton)?.isEnabled = true
     }
 

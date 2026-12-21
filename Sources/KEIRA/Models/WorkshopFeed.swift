@@ -12,7 +12,7 @@ struct WorkshopFeed {
 
         static let approved = Self("Recently Approved Wallpapers")
         static let popular = Self("Popular Right Now")
-        static let collections = Self("Workshop Collections")
+        static let collections = Self("Collections")
         static let winter = Self("Winter")
         static let spring = Self("Spring")
         static let summer = Self("Summer")

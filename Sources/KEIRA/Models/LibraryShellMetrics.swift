@@ -66,6 +66,43 @@ enum LibraryShellMetrics {
     )
   }
 
+  struct NativeToolbarLayout: Equatable {
+    let showsActions: Bool
+    // How far Search can expand before it needs the title's space.
+    let titleClearance: CGFloat
+
+    func titleOpacity(searchWidth: CGFloat) -> CGFloat {
+      let travel = modernTitlebarExpandedSearchWidth - unifiedToolbarControlDiameter
+      if titleClearance >= travel { return 1 }
+      guard titleClearance > 0 else { return 0 }
+      let consumed = max(0, searchWidth - unifiedToolbarControlDiameter)
+      return max(0, 1 - consumed / titleClearance)
+    }
+  }
+
+  static func nativeToolbarLayout(
+    windowWidth: CGFloat, sidebarWidth: CGFloat, content: ModernTitlebarContent
+  ) -> NativeToolbarLayout {
+    let pitch = unifiedToolbarControlDiameter + unifiedToolbarControlSpacing
+    let leading = max(sidebarWidth, sidebarButtonLeadingEdge + unifiedToolbarControlDiameter)
+    let history = content == .discover ? 2 * pitch : 0
+    let sortWidth: CGFloat = 48
+    let menuWidth: CGFloat = 52
+    let groupWidth = 4 * unifiedToolbarControlDiameter + unifiedToolbarControlSpacing
+    let available = windowWidth - leading - history - unifiedToolbarTrailingInset
+      - sortWidth - 2 * unifiedToolbarControlSpacing
+
+    // Swapping a menu for four buttons mid-animation moves Sort backwards.
+    // Choose the action group once for both endpoints and let the title yield.
+    let showsActions = available >= groupWidth + modernTitlebarExpandedSearchWidth
+    let clearance = available - unifiedToolbarControlDiameter
+      - (showsActions ? groupWidth : menuWidth) - content.titleWidth
+    return NativeToolbarLayout(
+      showsActions: showsActions,
+      titleClearance: min(clearance, modernTitlebarExpandedSearchWidth - unifiedToolbarControlDiameter)
+    )
+  }
+
   enum ModernTitlebarLeadingActionSet: Equatable {
     case all
     case importOnly

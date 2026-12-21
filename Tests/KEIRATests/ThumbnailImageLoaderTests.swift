@@ -439,6 +439,62 @@ final class ThumbnailImageLoaderTests: XCTestCase {
         XCTAssertEqual(thumbnail?.height, 64)
     }
 
+    func testAnimatedPostersSkipBlackLeadInAndSurviveDiskReload() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = root.appendingPathComponent("cache")
+        let url = root.appendingPathComponent("preview.GIF")
+        try writeGIF([0, 0, 0, 1], to: url)
+        let loader = ThumbnailImageLoader(cacheDirectoryURL: cache)
+        let low = await loader.image(for: url, quality: .low)
+        let high = await loader.image(for: url, quality: .high)
+        await loader.waitForPendingDiskOperations()
+        let reader = ThumbnailImageLoader(cacheDirectoryURL: cache, decoder: { _, _ in nil })
+        let restored = await reader.image(for: url)
+        for image in [low, high, restored] {
+            XCTAssertGreaterThan(try brightness(image), 240)
+        }
+    }
+
+    func testAnimatedPosterKeepsUsableFirstFrameAndAllBlackFallback() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let loader = ThumbnailImageLoader()
+        for level: CGFloat in [0, 0.25] {
+            let url = root.appendingPathComponent("preview-\(level).gif")
+            try writeGIF([level, level == 0 ? 0 : 1], to: url)
+            let image = await loader.image(for: url)
+            XCTAssertEqual(try brightness(image), Int(level * 255), accuracy: 5)
+        }
+    }
+
+    private func writeGIF(_ levels: [CGFloat], to url: URL) throws {
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(
+            url as CFURL, "com.compuserve.gif" as CFString, levels.count, nil
+        ))
+        let context = try XCTUnwrap(CGContext(
+            data: nil, width: 32, height: 32, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        for level in levels {
+            context.setFillColor(red: level, green: level, blue: level, alpha: 1)
+            context.fill(CGRect(x: 0, y: 0, width: 32, height: 32))
+            CGImageDestinationAddImage(destination, try XCTUnwrap(context.makeImage()), nil)
+        }
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+    }
+
+    private func brightness(_ image: CGImage?) throws -> Int {
+        let context = try XCTUnwrap(CGContext(
+            data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        context.draw(try XCTUnwrap(image), in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        return Int(try XCTUnwrap(context.data).load(as: UInt8.self))
+    }
+
     private func makeImage(width: Int, height: Int) throws -> CGImage {
         guard let context = CGContext(
             data: nil,

@@ -3,6 +3,33 @@ import XCTest
 @testable import KEIRA
 
 final class LibraryShellMetricsTests: XCTestCase {
+  func testSearchFadesTitleBeforeSortReachesItInBothDirections() {
+    let layout = LibraryShellMetrics.nativeToolbarLayout(
+      windowWidth: 732, sidebarWidth: 210, content: .library
+    )
+    XCTAssertTrue(layout.showsActions)
+    let start = LibraryShellMetrics.unifiedToolbarControlDiameter
+    let end = LibraryShellMetrics.modernTitlebarExpandedSearchWidth
+    let half = start + layout.titleClearance / 2
+    let widths = [start, half, start + layout.titleClearance, end, half, start]
+    XCTAssertEqual(widths.map { layout.titleOpacity(searchWidth: $0) }, [1, 0.5, 0, 0, 0.5, 1])
+  }
+
+  func testSearchKeepsTheSameActionsAcrossToolbarBreakpoints() {
+    for content in [LibraryShellMetrics.ModernTitlebarContent.library, .discover] {
+      for width in 400...1100 {
+        let layout = LibraryShellMetrics.nativeToolbarLayout(
+          windowWidth: CGFloat(width), sidebarWidth: 210, content: content
+        )
+        let collapsed = layout.titleOpacity(searchWidth: LibraryShellMetrics.unifiedToolbarControlDiameter)
+        let expanded = layout.titleOpacity(searchWidth: LibraryShellMetrics.modernTitlebarExpandedSearchWidth)
+        XCTAssertLessThanOrEqual(expanded, collapsed)
+        if width == 610 { XCTAssertFalse(layout.showsActions) }
+        if width == 1100 { XCTAssertEqual(expanded, 1) }
+      }
+    }
+  }
+
   func testSortAndRestingSearchRespectTitleAndActionFrames() {
     for width in stride(from: CGFloat(140), through: 1400, by: 4) {
       for expanded in [false, true] {

@@ -346,7 +346,7 @@ enum SettingsCategory: String, Identifiable, CaseIterable {
     case .translation: "language translate titles descriptions properties downloads"
     case .motion: "animation hover previews reduce motion still"
     case .libraryLocations: "folders paths import"
-    case .playback: "pause audio mute volume battery power fullscreen music spotify mouse scaling web window coverage threshold"
+    case .playback: "pause audio mute volume battery power fullscreen music spotify media players metadata lyrics artwork swinsian apple tv quicktime vlc now playing browser safari helium chrome firefox mouse scaling web window coverage threshold"
     case .performance: "frame rate fps quality energy resolution effects shadows battery textures anti-aliasing"
     case .cache: "storage disk previews downloads aerials offline streaming"
     case .hotkeys: "hotkeys keys shortcuts global pause next previous"
