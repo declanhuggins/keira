@@ -8,6 +8,9 @@ final class SettingsCategoryTests: XCTestCase {
     XCTAssertEqual(SettingsCategory.matches("steam repair"), [.steam])
     XCTAssertEqual(SettingsCategory.matches("bundle identifier"), [.applicationRules])
     XCTAssertEqual(SettingsCategory.matches("window coverage"), [.playback])
+    for term in ["wallpaper access", "synced lyrics", "album artwork", "media players", "weather"] {
+      XCTAssertEqual(SettingsCategory.matches(term), [.wallpaperAccess])
+    }
     XCTAssertEqual(SettingsCategory.matches("hover"), [.motion])
     XCTAssertEqual(SettingsCategory.matches("global shortcuts"), [.hotkeys])
   }

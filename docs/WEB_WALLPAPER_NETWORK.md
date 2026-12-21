@@ -7,15 +7,15 @@ permissions.
 
 ## Using Kinetic Lyrics
 
-1. Enable **Settings → Playback → Share media metadata**. Allow
+1. Enable **Settings → Wallpaper Access → Share media metadata**. Allow
    macOS Automation access to the player if prompted.
-2. Select the installed wallpaper. Under **Wallpaper Access**, turn on
+2. Under **Online Services**, choose the wallpaper, then turn on
    **Synced lyrics** and confirm. Enable **Album artwork** separately.
 3. Leave the wallpaper’s provider at **Auto** or select **LRCLIB**. Keira
    reloads the active page on all its displays after permission changes.
    Choose **Keep Offline** to decline, or turn off either switch to revoke.
 
-The inspector distinguishes an offline wallpaper, a service error, an
+The lyrics status in Settings distinguishes an offline wallpaper, a service error, an
 unsupported provider, and a response without timed lyrics. A match can still
 be rejected by a wallpaper’s own scoring rules. A track may have only line
 timing, only plain text, or no matching recording. Audio response is separate.
@@ -35,7 +35,7 @@ mode, screen recording, Accessibility access or audio capture is required.
 
 ## System Now Playing
 
-1. Turn on **Settings → Playback → Web Wallpapers → Share media metadata**.
+1. Turn on **Settings → Wallpaper Access → Share media metadata**.
    In **Media players**, include **Browsers and other Now Playing apps** for
    system-wide playback. Music and Spotify are selected initially. Saved
    player exclusions remain in effect. Previous site-specific permissions
@@ -46,7 +46,7 @@ mode, screen recording, Accessibility access or audio capture is required.
    browser is using. **Private windows can publish metadata too.** Turn off
    this source to exclude it.
 3. To enable artwork on a compatible wallpaper, turn on **Album artwork**
-   under **Wallpaper Access**. To enable lyrics from this source, turn on
+   under **Wallpaper Access → Online Services**. To enable lyrics from this source, turn on
    **Synced lyrics** and **Include browsers and other players**. Eligible
    titles and artists go to LRCLIB, including music reported by private
    windows. Explicit video, advertisements and titles without artists are
@@ -92,7 +92,7 @@ native service commands are never sent to the page.
 | Download Unsplash images | Up to four static photo IDs from `images.unsplash.com` can populate HTML image elements present at load. Keira requests JPEGs, ignores the page’s query string and re-encodes validated images. |
 
 Each contacted service can see the connection’s IP address. Nothing is enabled
-by default. The inspector recognizes literal references in HTML, JavaScript
+by default. Keira recognizes literal references in HTML, JavaScript
 and CSS. Dynamically constructed names, arbitrary remote scripts, XHR, other
 providers and general Internet access are outside this compatibility layer.
 
@@ -137,7 +137,7 @@ release notes. No Windows runtime traffic was measured.
 | Files | Project files and explicitly selected files or permitted directory contents are readable. Symbolic links are rejected. [File rules](https://docs.wallpaperengine.io/en/web/first/environment.html#loading-local-files) | Keira grants a local read root, staging external selections in a temporary tree. Preserve containment and link checks independently of network policy. |
 | Navigation and input | Workshop pages cannot redirect, load frames, open windows, use camera or microphone, or receive keyboard input. Manually opened URLs have different rules. [Environment](https://docs.wallpaperengine.io/en/web/first/environment.html) and [2.9 release notes](https://store.steampowered.com/news/app/431960/view/686398872497422522) | Only the initial host-authorized main document loads. Popup, remote and subframe navigations are blocked. |
 | Storage | Local storage persists per display and is shared between wallpapers on that display. [Storage model](https://docs.wallpaperengine.io/en/web/first/environment.html#saving-data) | A fresh [nonpersistent store](https://developer.apple.com/documentation/webkit/wkwebsitedatastore/nonpersistent%28%29) per renderer avoids sharing website data. Keep permission decisions outside JavaScript storage. |
-| Music | Media integration is on by default and offers a player blocklist. The documented callbacks supply metadata, art and timing. [Media API](https://docs.wallpaperengine.io/en/web/audio/media.html) | [Playback settings](../Sources/Keira/Views/PlaybackSettingsView.swift) enable specific media players independently of audio response. [Media integration](../Sources/Keira/Services/WebMediaIntegrationProvider.swift) supports artwork with an additional per-project switch. |
+| Music | Media integration is on by default and offers a player blocklist. The documented callbacks supply metadata, art and timing. [Media API](https://docs.wallpaperengine.io/en/web/audio/media.html) | [Wallpaper Access settings](../Sources/Keira/Views/WebWallpaperAccessView.swift) enable specific media players independently of audio response. [Media integration](../Sources/Keira/Services/WebMediaIntegrationProvider.swift) supports artwork with an additional per-project switch. |
 
 The 2.9 announcement also describes Workshop review for new and updated
 items. Treat every import and update as untrusted. A [2020 developer

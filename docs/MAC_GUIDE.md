@@ -404,13 +404,13 @@ You can also add a copied Workshop content folder or import an individual projec
 
 ## Web wallpaper services
 
-For music wallpapers, enable **Settings → Playback → Share media metadata**.
+For music wallpapers, enable **Settings → Wallpaper Access → Share media metadata**.
 Under **Media players**, choose which players to include. Apple Music and
 Spotify are selected initially. A playing app takes priority over paused apps.
 Choose **Browsers and other Now Playing apps** for system media, including
 browser sessions. Private windows can publish titles and covers. No browser
-installation is needed. Select the wallpaper and enable **Synced lyrics**
-and **Album artwork** independently under **Wallpaper Access**. Enable
+installation is needed. Under **Online Services**, choose a wallpaper and enable
+**Synced lyrics** and **Album artwork** independently. Enable
 **Include browsers and other players** to send music metadata from this
 source to LRCLIB. In Kinetic Lyrics choose **Auto** or **LRCLIB**.
 See [system playback and privacy](WEB_WALLPAPER_NETWORK.md#system-now-playing).

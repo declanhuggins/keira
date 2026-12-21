@@ -257,6 +257,11 @@ struct SettingsView: View {
       SettingsPage(title: category.title) {
         LibraryLocationsSettingsView(store: store)
       }
+    case .wallpaperAccess:
+      SettingsPage(title: category.title) {
+        WebWallpaperAccessView(store: store)
+          .id(store.settings.showsMatureContent)
+      }
     case .playback:
       PlaybackSettingsView(store: store)
     case .performance:
@@ -301,6 +306,7 @@ enum SettingsCategory: String, Identifiable, CaseIterable {
   case motion
   case libraryLocations
   case playback
+  case wallpaperAccess
   case performance
   case cache
   case hotkeys
@@ -323,7 +329,7 @@ enum SettingsCategory: String, Identifiable, CaseIterable {
     if #available(macOS 26, *) { library.append(.translation) }
     return [
       Group(title: "App", pages: [.general, .hotkeys, .mobilePairing]),
-      Group(title: "Wallpaper", pages: [.displays, .systemIntegration, .motion, .sceneRuntime]),
+      Group(title: "Wallpaper", pages: [.displays, .systemIntegration, .motion, .sceneRuntime, .wallpaperAccess]),
       Group(title: "Behavior", pages: [.playback, .applicationRules, .automation, .performance]),
       Group(title: "Library", pages: library + [.cache]),
       Group(title: "Support", pages: [.about])
@@ -346,7 +352,8 @@ enum SettingsCategory: String, Identifiable, CaseIterable {
     case .translation: "language translate titles descriptions properties downloads"
     case .motion: "animation hover previews reduce motion still"
     case .libraryLocations: "folders paths import"
-    case .playback: "pause audio mute volume battery power fullscreen music spotify media players metadata lyrics artwork swinsian apple tv quicktime vlc now playing browser safari helium chrome firefox mouse scaling web window coverage threshold"
+    case .wallpaperAccess: "web permissions privacy synced album lrclib weather location fonts unsplash images music spotify media players metadata lyrics artwork swinsian apple tv quicktime vlc now playing browser safari helium chrome firefox"
+    case .playback: "pause audio mute volume battery power fullscreen mouse scaling web window coverage threshold"
     case .performance: "frame rate fps quality energy resolution effects shadows battery textures anti-aliasing"
     case .cache: "storage disk previews downloads aerials offline streaming"
     case .hotkeys: "hotkeys keys shortcuts global pause next previous"
@@ -369,6 +376,7 @@ enum SettingsCategory: String, Identifiable, CaseIterable {
     case .translation: "Translation"
     case .motion: "Motion"
     case .libraryLocations: "Library Locations"
+    case .wallpaperAccess: "Wallpaper Access"
     case .playback: "Playback"
     case .performance: "Performance"
     case .cache: "Cache & Network"
@@ -390,6 +398,7 @@ enum SettingsCategory: String, Identifiable, CaseIterable {
     case .translation: "globe"
     case .motion: "photo.stack"
     case .libraryLocations: "folder"
+    case .wallpaperAccess: "hand.raised"
     case .playback: "play.rectangle"
     case .performance: "gauge.with.dots.needle.50percent"
     case .cache: "internaldrive"

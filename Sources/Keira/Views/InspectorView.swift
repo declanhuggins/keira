@@ -168,11 +168,6 @@ struct InspectorView: View {
             )
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            if project.kind == .web {
-              WebWallpaperAccessView(store: store, project: project)
-                .id(project.entryURL)
-            }
-
             WallpaperPropertiesSection(store: store, project: project)
               .frame(maxWidth: .infinity, alignment: .leading)
 
