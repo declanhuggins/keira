@@ -499,7 +499,6 @@ struct ContentView: View {
   @available(macOS 26.0, *)
   private var modernToolbarBackdrop: some View {
     KeiraToolbarMaterial()
-      .overlay { modernPaneTint }
       .ignoresSafeArea()
   }
 

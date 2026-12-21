@@ -75,12 +75,16 @@ struct KeiraSidebarMaterial: NSViewRepresentable {
   }
 }
 
-/// Blur scrolled artwork across sibling hosting views inside this window.
-/// The split controller owns the exact clip and tracks both pane dividers.
+/// Diffuse color from the grid and inspector without making tile edges or
+/// text visible behind the toolbar. The controls supply their own glass.
 struct KeiraToolbarMaterial: NSViewRepresentable {
   func makeNSView(context: Context) -> NSVisualEffectView {
+    Self.makeEffectView()
+  }
+
+  static func makeEffectView() -> NSVisualEffectView {
     let effect = NSVisualEffectView()
-    effect.material = .headerView
+    effect.material = .popover
     effect.blendingMode = .withinWindow
     effect.state = .active
     effect.setAccessibilityElement(false)

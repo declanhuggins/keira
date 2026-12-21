@@ -333,6 +333,13 @@ final class NativeSplitViewTests: XCTestCase {
         XCTAssertEqual(splitView.dividerThickness, 0)
     }
 
+    func testToolbarDiffusesPaneContentWithinTheWindow() {
+        let effect = KeiraToolbarMaterial.makeEffectView()
+        XCTAssertEqual(effect.material, .popover)
+        XCTAssertEqual(effect.blendingMode, .withinWindow)
+        XCTAssertFalse(effect.isAccessibilityElement())
+    }
+
     func testToolbarBackdropTracksContentLeadingEdgeSynchronously() throws {
         let controller = KeiraNativeSplitView.Controller()
         controller.loadViewIfNeeded()
@@ -361,7 +368,11 @@ final class NativeSplitViewTests: XCTestCase {
         )
         splitView.dividerDragWillBegin?()
 
+        let backdrop = try XCTUnwrap(controller.view.subviews.compactMap {
+            $0 as? KeiraNativeSplitView.PassthroughHostingView
+        }.first)
         let initialFrame = try XCTUnwrap(controller.toolbarBackdropFrame)
+        XCTAssertNil(backdrop.hitTest(CGPoint(x: initialFrame.midX, y: initialFrame.midY)))
         XCTAssertEqual(initialFrame.minX, 244, accuracy: 0.5)
         XCTAssertEqual(initialFrame.maxX, 900, accuracy: 0.5)
         XCTAssertEqual(initialFrame.height, 52, accuracy: 0.5)
