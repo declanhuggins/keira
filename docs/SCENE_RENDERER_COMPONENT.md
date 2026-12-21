@@ -19,6 +19,13 @@ The Swift renderer requires no CMake, shader translation libraries or JIT entitl
 process and is not sandboxed. The signed app bundle is inspected by
 [BundledSceneRendererTests](../script/Tests/BundledSceneRendererTests.sh).
 
+During a live project switch, the Swift provider prepares one replacement
+at a time on a short-lived worker with an 8 MiB stack. Decoding and drawing
+the first frame can use as much stack as an initial load on the main thread.
+The old project stays active until the replacement is ready. The
+[provider integration test](../script/Tests/check_render_provider.py) checks
+a rejected load followed by two round trips on the same preview surface.
+
 Only developers with a separately maintained compatibility checkout can run
 the prior implementation. Configure its absolute root with
 `git config --local keira.compatibilityRoot /absolute/path/to/KeiraCompatibility`.

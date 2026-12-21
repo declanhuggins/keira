@@ -156,6 +156,13 @@ final class WorkshopEffectTests: XCTestCase {
         XCTAssertEqual(barAlpha(low, 7, 12), 0)
     }
 
+    func testLayerEffectKeepsLargeTrackSetsOffTheSwitchStack() {
+        // An optional inline control block costs its full stride on every pass,
+        // even when absent. The debug switch worker copies several passes while
+        // shading the first frame. Keep those values under 4 KiB on arm64.
+        XCTAssertLessThanOrEqual(MemoryLayout<LayerEffect>.stride, 4096)
+    }
+
     func testBarPeaksSurviveBandGroupingAndGainBeforeClipping() throws {
         let values: Object = ["Bar Count": 4, "Bar Spacing": 0, "Volume Factor": 0.5,
                               "Lower/Upper Bar Bounds": "0.25 0.6"]

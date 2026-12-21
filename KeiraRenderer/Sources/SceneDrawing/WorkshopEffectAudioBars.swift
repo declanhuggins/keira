@@ -5,7 +5,7 @@ import CoreImage
 /// A bounded local visualization of stereo bands supplied by the host. No
 /// capture or input source is opened by an effect. Rasterize one small bitmap
 /// rather than building a deep tree of per-bar Core Image compositions.
-struct WorkshopAudioBars {
+final class WorkshopAudioBars {
     private enum Shape: Int {
         case bottom, top, left, right, inward, outward, centeredHorizontal, centeredVertical, stereoHorizontal, stereoVertical
     }

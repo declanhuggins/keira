@@ -128,9 +128,9 @@ def test(app, root):
         wait_for_pixel(green)
         bad.write_text(project.read_text())
         (other / "scene.pkg").write_bytes((root / "scene.pkg").read_bytes())
-        # Prepare both directions on the actual playback worker. Its stack
-        # is smaller than the one used for the initial project.
-        for manifest, tint, expected in [(bad, "1 0 0", red), (project, "0 1 0", green)]:
+        # Exercise repeated off-main first-frame draws, including returning
+        # to the original graph after the initial rejected switch.
+        for manifest, tint, expected in [(bad, "1 0 0", red), (project, "0 1 0", green)] * 2:
             snapshot = root / (".scene-first-frame-%s.png" % uuid.uuid4())
             change.update(requestToken=str(uuid.uuid4()), projectManifestPath=str(manifest),
                           fallbackSnapshotPath=str(snapshot), properties={"tint": tint})

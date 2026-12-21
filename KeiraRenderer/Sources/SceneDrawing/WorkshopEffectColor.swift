@@ -5,7 +5,7 @@ import CoreImage
 /// Evaluate the exported adjustment controls in display RGB. Opacity and
 /// channel influence interpolate each matrix row against its identity row.
 /// A separate mask limits the whole adjustment.
-struct WorkshopColorGrade {
+final class WorkshopColorGrade {
     private let brightness, contrast, saturation, opacity, channels: Track
     private let gamma, temperature, tint: Track
     private let mask: Texture?

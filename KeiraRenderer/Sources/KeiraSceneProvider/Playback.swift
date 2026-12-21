@@ -471,12 +471,36 @@ final class Playback {
     // actor. No object in the new graph is shared with the outgoing one.
     private nonisolated static func prepare(_ next: Launch, bounds: CGRect, pointer: CGPoint?,
                                             contexts: Contexts) async throws -> sending Prepared {
+        // Drawing the first frame walks the same graph as the main thread.
+        // The cooperative pool's small worker stacks can overflow in a Debug
+        // renderer, even on one image. Only one switch can be in flight.
         try Task.checkCancellation()
-        let graph = try SceneFrames(config: next, commandQueue: contexts.queue)
-        try Task.checkCancellation()
-        let first = try graph.image(at: 0, bounds: bounds, scale: next.resolution,
-                                    pointer: pointer, spectrum: [])
-        return try Prepared(graph: graph, first: FrozenFrame(first, gpu: contexts.context(for: graph), bounds: bounds))
+        let cancelled = OSAllocatedUnfairLock(initialState: false)
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let worker = Thread {
+                    autoreleasepool {
+                        do {
+                            guard !cancelled.withLock({ $0 }) else { throw CancellationError() }
+                            let graph = try SceneFrames(config: next, commandQueue: contexts.queue)
+                            guard !cancelled.withLock({ $0 }) else { throw CancellationError() }
+                            let image = try graph.image(at: 0, bounds: bounds, scale: next.resolution,
+                                                        pointer: pointer, spectrum: [])
+                            let first = try FrozenFrame(image, gpu: contexts.context(for: graph), bounds: bounds)
+                            continuation.resume(returning: Prepared(graph: graph, first: first))
+                        } catch {
+                            continuation.resume(throwing: error)
+                        }
+                    }
+                }
+                worker.name = "Keira Scene preparation"
+                worker.qualityOfService = .userInitiated
+                worker.stackSize = 8 * 1024 * 1024
+                worker.start()
+            }
+        } onCancel: {
+            cancelled.withLock { $0 = true }
+        }
     }
 
     private func load(_ next: Launch, request: String, poster: URL?) {
