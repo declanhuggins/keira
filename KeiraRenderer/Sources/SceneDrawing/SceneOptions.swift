@@ -3,8 +3,8 @@
 import Foundation
 
 /// Select one live graph from a large export containing alternate option
-/// groups. This is only used with inert, saved properties. A group must have
-/// a literal option binding. Animated or scripted visibility is never a
+/// groups. Only a literal option binding may select a group, including when
+/// scripts are enabled. Animated or scripted visibility is never a
 /// reason to discard a layer. Parent links are checked before selection.
 struct SceneOptions {
     private struct Choice: Hashable {

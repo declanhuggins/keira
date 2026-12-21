@@ -31,6 +31,7 @@ func document(_ data: Data, limit: Int, sceneScriptEnabled: Bool = false,
     var remaining = 100_000
     var scriptBytes = 0
     var scriptCount = 0
+    var sources = Set<String>()
     func validate(_ value: Any, depth: Int) throws -> Any? {
         remaining -= 1
         guard remaining >= 0, depth < 48 else { throw SceneDrawingError.budget("JSON complexity") }
@@ -44,6 +45,7 @@ func document(_ data: Data, limit: Int, sceneScriptEnabled: Bool = false,
                 guard source.utf8.count <= 16_384, scriptCount <= 64, scriptBytes <= 131_072 else {
                     throw SceneDrawingError.budget("SceneScript document")
                 }
+                if sceneScriptEnabled, onDisabledScript != nil { sources.insert(source) }
                 guard sceneScriptEnabled || onDisabledScript != nil else {
                     throw SceneDrawingError.unsupported("SceneScript")
                 }
@@ -65,7 +67,7 @@ func document(_ data: Data, limit: Int, sceneScriptEnabled: Bool = false,
         return value
     }
     var selected = root
-    if let options, !sceneScriptEnabled, onDisabledScript != nil,
+    if let options, onDisabledScript != nil,
        let objects = root["objects"] as? [Object], objects.count > 128 {
         let variants = try SceneOptions(objects, bindings: options)
         // Validate each inactive option independently, without retaining its
@@ -76,15 +78,102 @@ func document(_ data: Data, limit: Int, sceneScriptEnabled: Bool = false,
             for object in group { _ = try validate(object, depth: 2) }
             scriptCount = 0
             scriptBytes = 0
+            sources.removeAll()
         }
         selected["objects"] = variants.selected
         onSelection?()
     }
-    guard let result = try validate(selected, depth: 0) as? Object else { throw SceneDrawingError.invalid("document") }
+    guard var result = try validate(selected, depth: 0) as? Object else { throw SceneDrawingError.invalid("document") }
     if !sceneScriptEnabled, let onDisabledScript {
         for _ in 0..<scriptCount { onDisabledScript() }
+    } else if let onDisabledScript, scriptCount > 0, var objects = result["objects"] as? [Object] {
+        // Only after full validation, and only for selected layers. Keep user
+        // bindings and timelines intact. Never suppress budget or runtime errors.
+        let fallback = try SavedScriptBindings(sources: sources)
+        for index in objects.indices {
+            fallback.apply(to: &objects[index], fields: ["visible", "alpha", "color", "origin",
+                                                         "scale", "text", "maxwidth"], onDisabledScript)
+            if var effects = objects[index]["effects"] as? [Object] {
+                for i in effects.indices {
+                    fallback.apply(to: &effects[i], fields: ["visible"], onDisabledScript)
+                    guard var passes = effects[i]["passes"] as? [Object] else { continue }
+                    for j in passes.indices {
+                        guard var values = passes[j]["constantshadervalues"] as? Object else { continue }
+                        fallback.apply(to: &values, fields: ["multiply", "alpha", "color"], onDisabledScript)
+                        passes[j]["constantshadervalues"] = values
+                    }
+                    effects[i]["passes"] = passes
+                }
+                objects[index]["effects"] = effects
+            }
+            // The particle scheduler needs a fixed playback scale to recover
+            // birth times at arbitrary timestamps, including after a seek.
+            if objects[index].present("particle") != nil,
+               var overrides = objects[index]["instanceoverride"] as? Object,
+               var rate = overrides["rate"] as? Object, rate.present("value") != nil,
+               let source = rate["script"] as? String, !source.isEmpty {
+                rate.removeValue(forKey: "script")
+                overrides["rate"] = rate
+                objects[index]["instanceoverride"] = overrides
+                onDisabledScript()
+            }
+        }
+        result["objects"] = objects
     }
     return result
+}
+
+/// Some exported layer updates depend on unavailable callbacks, such as
+/// media artwork or cursor events. Only opt-in playback may keep a saved
+/// binding at these sites. Untracked scripts must still fail graph validation.
+private struct SavedScriptBindings {
+    private var unsupported = Set<String>()
+    private var missingTint = Set<String>()
+
+    init(sources: Set<String>) throws {
+        var skippedWrites = Set<String>()
+        var liveWrites = Set<String>()
+        for source in sources {
+            let callback = source.contains(#/\bexport\s+function\s+(?:media\w+|cursor\w+)\s*\(/#)
+            let lookup = source.contains(#/\bthisLayer\.(?:getParent|getTextureAnimation)\s*\(/#)
+                || source.contains(#/\bthisScene\.(?:createLayer|getLayer)\s*\(/#)
+                || source.contains(#/\b\w+\.replace\s*\(/#)
+            if callback || lookup {
+                do {
+                    _ = try SceneScriptProgram(source)
+                } catch SceneDrawingError.unsupported {
+                    unsupported.insert(source)
+                }
+            }
+            for match in source.matches(of: #/\bshared\.(\w+)\s*=(?!=)/#) {
+                if unsupported.contains(source) { skippedWrites.insert(String(match.1)) }
+                else { liveWrites.insert(String(match.1)) }
+            }
+        }
+        // Keep ordinary reads of missing keys live, including explicit defaults.
+        // Only a vector component access with no remaining producer needs
+        // a saved tint. Enforce normal parse limits before replacing it.
+        let missing = skippedWrites.subtracting(liveWrites)
+        guard !missing.isEmpty else { return }
+        for source in sources where !unsupported.contains(source) {
+            guard source.contains(#/\bshared\.\w+\.[xyzw]\b/#) else { continue }
+            let reads = source.matches(of: #/\bshared\.(\w+)/#)
+            guard reads.allSatisfy({ missing.contains(String($0.1)) }) else { continue }
+            _ = try SceneScriptProgram(source)
+            missingTint.insert(source)
+        }
+    }
+
+    func apply(to object: inout Object, fields: [String], _ skipped: () -> Void) {
+        for field in fields {
+            guard var binding = object[field] as? Object, binding.present("value") != nil,
+                  let source = binding["script"] as? String, !source.isEmpty else { continue }
+            guard unsupported.contains(source) || (field == "color" && missingTint.contains(source)) else { continue }
+            binding.removeValue(forKey: "script")
+            object[field] = binding
+            skipped()
+        }
+    }
 }
 
 extension Dictionary where Key == String, Value == Any {

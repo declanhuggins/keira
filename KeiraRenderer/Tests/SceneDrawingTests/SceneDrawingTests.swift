@@ -113,6 +113,51 @@ final class SceneDrawingTests: XCTestCase {
         XCTAssertEqual(pixel(frame, 40, 40), [0, 0, 255, 255])
     }
 
+    func testAuthoredParallaxSeparatesOriginFromMouseAndMovesChildrenOnce() throws {
+        let background: Object = ["image": "blue.png", "size": "100 80", "parallaxDepth": "0 0"]
+        let parent: Object = ["id": 12, "image": "red.png", "size": "4 4", "origin": "70 30 0"]
+        let child: Object = ["parent": 12, "image": "white.png", "size": "4 4", "origin": "-10 0 0"]
+        var general: Object = ["cameraparallax": true, "cameraparallaxamount": 0.5, "cameraparallaxmouseinfluence": 0]
+        let fixed = try composition([background, parent, child], general: general)
+        let a = try fixed.frame(at: 0, size: size, pointer: .zero)
+        XCTAssertEqual(pixel(a, 80, 25), [255, 0, 0, 255])
+        XCTAssertEqual(pixel(a, 70, 25), [255, 255, 255, 255])
+        XCTAssertEqual(pixel(a, 60, 30), [0, 0, 255, 255])
+        general["cameraparallaxmouseinfluence"] = 0.4
+        let moving = try composition([background, parent, child], general: general)
+        let b = try moving.frame(at: 0, size: size, pointer: CGPoint(x: 1, y: 1))
+        XCTAssertEqual(pixel(b, 70, 33), [255, 0, 0, 255])
+        XCTAssertEqual(pixel(b, 60, 33), [255, 255, 255, 255])
+        XCTAssertEqual(pixel(b, 99, 1), [0, 0, 255, 255])
+    }
+
+    func testGenericImageLightUsesAuthoredColorAndIndependentFalloff() throws {
+        try requireMetal()
+        try write("model.json", ["material": "material.json"])
+        try write("material.json", ["passes": [["textures": ["white.png"], "shader": "genericimage4",
+                                                "combos": ["LIGHTING": 1]]]])
+        let plate: Object = ["image": "model.json", "size": "100 80", "parallaxDepth": "1 1"]
+        let general: Object = ["ambientcolor": "0.3 0.3 0.3", "cameraparallax": true, "cameraparallaxamount": 0.2]
+        let srgb = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let context = CIContext()
+        func sample(_ exponent: Int, shifted: Bool = false) throws -> [UInt8] {
+            let light: Object = ["light": "lpoint", "origin": "50 40 100", "color": "1 0.5 0",
+                                 "intensity": 2, "radius": 200, "exponent": exponent, "parallaxDepth": "0 0"]
+            let scene = try composition([plate, light], general: general)
+            let frame = try scene.frame(at: 0, size: size, pointer: shifted ? .zero : nil)
+            var sample = [UInt8](repeating: 0, count: 4)
+            let rect = CGRect(x: shifted ? 60 : 50, y: shifted ? 32 : 40, width: 1, height: 1)
+            context.render(frame, toBitmap: &sample, rowBytes: 4, bounds: rect, format: .RGBA8, colorSpace: srgb)
+            return sample
+        }
+        let value = try sample(2)
+        XCTAssertEqual(Int(value[2]), 77, accuracy: 1)
+        XCTAssertEqual(Int(value[0]), 118, accuracy: 2)
+        XCTAssertEqual(Int(value[1]), 97, accuracy: 2)
+        XCTAssertEqual(try sample(2, shifted: true), value)
+        XCTAssertGreaterThan(try sample(1)[0], value[0] + 35)
+    }
+
     func testUpscalingOpaqueArtworkPreservesCornerPixels() throws {
         let scene = try composition([base])
         XCTAssertEqual(scene.canvasSize, size)
@@ -255,9 +300,11 @@ final class SceneDrawingTests: XCTestCase {
         let layer: Object = ["image": "red.png", "size": "8 8"]
         let scene = try composition([base, layer], general: general)
         XCTAssertFalse(scene.isStatic)
-        for (time, y) in [(0.0, 40), (1.0, 56), (0.5, 48), (0.0, 40)] {
+        // A zero-speed camera holds on the positive X axis. The amplitude
+        // is a percentage of the smaller canvas dimension (80 pixels).
+        for (time, x) in [(0.0, 50), (1.0, 37), (0.5, 44), (0.0, 50)] {
             let frame = try scene.frame(at: time, size: size, pointer: nil)
-            XCTAssertEqual(pixel(frame, 50, y), [255, 0, 0, 255])
+            XCTAssertEqual(pixel(frame, x, 40), [255, 0, 0, 255])
         }
     }
 
@@ -416,6 +463,70 @@ extension SceneDrawingTests {
         XCTAssertFalse(try matches("mode", "01"))
         XCTAssertTrue(try matches("theme", "deep blue"))
         XCTAssertThrowsError(try matches("mode", String(repeating: "x", count: 513)))
+    }
+
+    func testMotePaletteRequiresExactPairAndResolvesEachControl() throws {
+        let scene = try write("scene.json", ["objects": [base]])
+        let input = try SceneArchive(manifestURL: scene)
+        let resources = SceneResources(input)
+        let bindings = try Bindings(["left": "1 0 0", "right": "0 1 0"])
+        var pass: Object = ["textures": ["white.png"], "shader": "particle", "blending": "additive",
+                            "combos": ["USERCOLORBLEND": 1, "WORLDBLUR": 1],
+                            "usershadervalues": ["left": "color1", "right": "color2"]]
+        let material = try MoteProgram.material(pass, resources: resources, bindings: bindings)
+        let palette = try XCTUnwrap(material.mote)
+        XCTAssertEqual(palette.first.x, 1)
+        XCTAssertEqual(palette.first.y, 0)
+        XCTAssertEqual(palette.second.y, 1)
+        XCTAssertEqual(palette.second.x, 0)
+        XCTAssertTrue(palette.worldBlur)
+        XCTAssertEqual(material.spriteScale, 0.5)
+        // Shader name and flags alone cannot opt a project into this mode.
+        try write("sprite.json", ["passes": [pass]])
+        XCTAssertNil(try resources.material("sprite.json", bindings: bindings).mote)
+        pass["combos"] = ["USERCOLORBLEND": 1, "WORLDBLUR": 2]
+        XCTAssertThrowsError(try MoteProgram.material(pass, resources: resources, bindings: bindings))
+        pass["textures"] = ["white.png", "red.png"]
+        XCTAssertThrowsError(try MoteProgram.material(pass, resources: resources, bindings: bindings))
+    }
+
+    func testMappedParticleTintUpdatesAndRejectsDuplicateAliases() throws {
+        try write("sprite.json", ["passes": [["shader": "genericparticle", "textures": ["white.png"],
+                                                "usershadervalues": ["accent": "Tint"]]]])
+        try write("particle.json", [
+            "material": "sprite.json", "maxcount": 1, "emitter": [["name": "boxrandom", "rate": 4]],
+            "initializer": [["name": "sizerandom", "min": 16]]
+        ])
+        let emitter: Object = ["particle": "particle.json", "origin": "30 50 0"]
+        let scene = try composition([base, emitter])
+        for (value, expected) in [("1 0 0", [255, 0, 0, 255]), ("0 1 0", [0, 255, 0, 255])] {
+            try scene.update(properties: ["accent": value])
+            let image = try scene.frame(at: 0.25, size: size, pointer: nil)
+            XCTAssertEqual(pixel(image, 30, 50), expected.map(UInt8.init))
+        }
+        try write("sprite.json", ["passes": [["shader": "genericparticle", "textures": ["white.png"],
+                                                "usershadervalues": ["a": "Tint", "b": "tint"]]]])
+        XCTAssertThrowsError(try composition([base, emitter]))
+    }
+
+    func testMaterialCommentDoesNotStripLiteralSlashesOrRelaxSceneJSON() throws {
+        let root = directory.appendingPathComponent("materials")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let contents = """
+        {
+            // "cullmode": "nocull",
+            "text": "a//b"
+        }
+        """
+        let file = try write("scene.json", ["objects": [base]])
+        for folder in [root, directory!] {
+            try contents.write(to: folder.appendingPathComponent("field.json"), atomically: true, encoding: .utf8)
+        }
+        let resources = try SceneResources(SceneArchive(manifestURL: file))
+        let field = try resources.json("materials/field.json")
+        XCTAssertEqual(field["text"] as? String, "a//b")
+        XCTAssertNil(field["cullmode"])
+        XCTAssertThrowsError(try resources.json("field.json"))
     }
 
     func testLiveParticlePickerReplacesFixedInitializerAndCountCanDisableIt() throws {
@@ -739,6 +850,18 @@ extension SceneDrawingTests {
         XCTAssertThrowsError(try composition([base, ["shape": "quad"]]))
     }
 
+    func testUnsizedLightQuadUsesTopOriginWithinProjection() throws {
+        try requireMetal()
+        let pass: Object = ["constantshadervalues": ["point0": "0.1 0.05", "point1": "0.9 0.05",
+                                                     "point2": "0.9 0.45", "point3": "0.1 0.45",
+                                                     "rayradius": 0.5, "noiseamount": 0] as Object]
+        let effect: Object = ["file": "effects/lightshafts/effect.json", "passes": [pass]]
+        let scene = try composition([base, ["shape": "quad", "effects": [effect]]])
+        let output = try scene.frame(at: 0, size: size, pointer: nil)
+        XCTAssertGreaterThan(pixel(output, 50, 60)[0], 15)
+        XCTAssertEqual(pixel(output, 50, 20), [0, 0, 255, 255])
+    }
+
     func testParticleAndEffectLimitsRejectUnsupportedInputs() throws {
         let particle: Object = ["particle": "particle.json"]
         try write("particle.json", ["material": "red.png", "emitter": [["name": "boxrandom", "rate": 257]]])
@@ -778,6 +901,19 @@ extension SceneDrawingTests {
             XCTAssertEqual(frame.extent, CGRect(origin: .zero, size: size))
             XCTAssertGreaterThan(pixel(frame, 50, 40)[0], 32, name)
         }
+    }
+
+    func testSystemFontAliasesUseScenePointUnitsAndPreserveMonospace() throws {
+        let url = try write("scene.json", ["objects": [base]])
+        let resources = try SceneResources(SceneArchive(manifestURL: url))
+        let clock = try resources.font("systemfont_consolas", pointSize: 33, text: nil)
+        XCTAssertEqual(CTFontGetSize(clock.face), SceneGlyphLine.emSize(points: 33), accuracy: 0.01)
+        XCTAssertTrue(CTFontGetSymbolicTraits(clock.face).contains(.traitMonoSpace))
+        XCTAssertNil(clock.data)
+        let label = try resources.font("systemfont_arial", pointSize: 12, text: "Label")
+        XCTAssertEqual(CTFontGetSize(label.face), 50, accuracy: 0.01)
+        let raw = try resources.font("Helvetica", pointSize: 12, text: "Label")
+        XCTAssertEqual(CTFontGetSize(raw.face), 12, accuracy: 0.01)
     }
 
     func testSceneGlyphsUsePointUnitsKerningAndTheLastVisibleEdge() throws {

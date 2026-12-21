@@ -24,7 +24,8 @@ final class SceneFrames {
                                            volumetrics: config.volumetrics, useSavedScriptValues: true,
                                            instancedParticles: true)
         if composition.disabledScriptCount > 0 {
-            let message = "SceneScript off. Using saved values for \(composition.disabledScriptCount) bindings.\n"
+            let count = composition.disabledScriptCount
+            let message = "Using saved values for \(count) SceneScript binding\(count == 1 ? "" : "s").\n"
             FileHandle.standardError.write(Data(message.utf8))
         }
         configure(config)
@@ -93,19 +94,19 @@ final class SceneFrames {
 /// back off. Timings exclude the time spent idle between frames.
 struct RenderBudget {
     private(set) var scale: Double
-    private let adaptive: Bool
+    let measuresGPU: Bool
     private let frameSeconds: Double
     private var late = 0
     private var early = 0
 
     init(config: Launch) {
         scale = config.resolution
-        adaptive = config.adaptive && config.resolution == 1
+        measuresGPU = config.adaptive && config.resolution == 1
         frameSeconds = 1 / Double(config.fps)
     }
 
     mutating func observe(_ duration: Double) {
-        guard adaptive, duration.isFinite, duration > 0 else { return }
+        guard measuresGPU, duration.isFinite, duration > 0 else { return }
         late = duration > frameSeconds * 1.05 ? late + 1 : 0
         early = duration < frameSeconds * 0.65 ? early + 1 : 0
         if late >= 8 {

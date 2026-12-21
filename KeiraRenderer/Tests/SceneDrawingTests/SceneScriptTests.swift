@@ -266,6 +266,30 @@ final class SceneScriptTests: XCTestCase {
         XCTAssertThrowsError(try ScriptBudget(duration: .seconds(-1)).step())
     }
 
+    func testOneMissedDeadlineHoldsCompletedValuesWithoutExtendingBudget() throws {
+        let scripts = SceneScripts(properties: [:], previous: nil)
+        let clock = SceneWallClock()
+        let slot = try scripts.bind("export function update(v) { return v + 1; }", field: "alpha",
+                                    base: .zero, width: 1, overrides: [:])
+        func tick(_ time: Double, _ budget: ScriptBudget) throws {
+            try scripts.advance(time: time, canvas: size, size: size, pointer: nil,
+                                spectrum: [], clock: clock, budget: budget)
+        }
+        func expired() -> ScriptBudget { ScriptBudget(duration: .seconds(-1)) }
+        XCTAssertThrowsError(try tick(0, expired()))
+        try tick(0, ScriptBudget())
+        XCTAssertEqual(slot.value.x, 1)
+        try tick(1, expired())
+        XCTAssertEqual(slot.value.x, 1)
+        try tick(2, ScriptBudget())
+        XCTAssertEqual(slot.value.x, 2)
+        XCTAssertThrowsError(try tick(3, ScriptBudget(instructions: 1)))
+        XCTAssertThrowsError(try tick(0, expired()))
+        try tick(4, expired())
+        XCTAssertThrowsError(try tick(5, expired()))
+        XCTAssertEqual(slot.value.x, 2)
+    }
+
     func testManySmallProgramsShareOneFrameBudget() throws {
         let bindings = try Bindings([:], sceneScriptEnabled: true)
         let source = "export function update(v) {" + String(repeating: "v.x++;", count: 96) + "return v;}"

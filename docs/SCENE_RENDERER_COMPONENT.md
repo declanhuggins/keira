@@ -43,10 +43,38 @@ always select the in-tree provider. See [licensing](../LICENSING.md).
 
 The host supplies overrides on top of scalar defaults in the project's
 `general.properties`. Clearing overrides restores those defaults. Ordinary
-2D SDR scenes use encoded sRGB interpolation and alpha blending. Models and
-HDR scenes use linear color. Plain enlarged RGBA TEX layers can wrap samples
-at their edges. Padded textures and sprite atlases stay isolated. Fit previews
-preserve transparent margins. Desktop windows keep a black backing.
+2D SDR scenes and batches made entirely of the supported stock SDR programs
+use encoded sRGB blending. Generic model lighting and HDR scenes use linear
+color. Standard bloom measures the brightest channel in display space,
+with a default threshold of 0.65 and strength of 2. The glow uses quarter-size
+buffers and keeps the highlight color. HDR uses its own linear pyramid and
+tone mapping.
+
+Plain TEX layers and supported scrolling layers honor nearest sampling
+independently of wrapping. The scroll effect applies signed quadratic speed
+in layer widths before repetition. Unpadded model color and normal maps can
+tile independently. Padded textures and sprite atlases stay isolated.
+Fit previews preserve transparent margins. Desktop windows keep a black
+backing.
+
+Composition layers with background copying disabled start transparent.
+Audio bars draw in their own transformed rectangle so downstream scrolling
+and lens effects stay local. Precise blur reads the vertical pass's third
+texture as coverage after both axes. Two-channel flow and shake maps use
+the two stored components, including the component stored as alpha.
+Puppet attachments inherit visibility independently of the rig's own paint
+opacity. Procedural light quads without an explicit size use the projection.
+System font aliases use the same 300 dpi point conversion as packaged fonts.
+Missing Consolas, Comic Sans MS, Cambria and Arial faces fall back to Menlo,
+Chalkboard SE, Georgia and Helvetica respectively.
+
+Desktop playback allows two outstanding Metal presents and skips a tick
+when both are busy. Surface filters submit in order on one command queue
+and wait before handing an image to another renderer or returning a frame.
+The renderer reuses immutable mask uploads up to 64 MiB and 128 entries.
+Animated inputs and framebuffer reads bypass this cache. Reduced-resolution
+2D puppets use the chosen scale for intermediate filters, and eligible mesh
+batches restrict their render targets to the visible bounds.
 
 The Swift renderer runs a restricted graph of operations for supported fragment
 programs. It never passes wallpaper text to a native compiler. Each fragment
@@ -62,11 +90,54 @@ direct copies or rearrangements of the first texture coordinates. The reader
 accepts at most 256 tokens and eight outputs. Additional transforms, uniforms,
 vertex programs and general shader functions remain unsupported.
 
-For model-only projects with no orthographic canvas, an authored eye, center
-and up vector can define a world-space camera. Up to eight camera paths,
-64 shots and 512 keys can be sampled with cuts and linear interpolation.
-Mixed image scenes, skinned models and explicit orthographic projects keep
-their scene-space projection.
+### Stock materials and cameras
+
+Keira recognizes 19 mesh shader pairs across three groups. The
+lookup uses SHA-256 over the two local files with a zero byte between them.
+Each stage is limited to 32 KiB. The selected Metal code is part of Keira.
+Changing either file prevents that match. Unrecognized layouts must pass the
+ordinary restricted interpreter or the renderer reports them as unsupported.
+
+| Stock scenes | Fixed material behavior |
+| --- | --- |
+| Fantastic Car and Ricepod | Packed paint and normal channels, glass after opaque submeshes, a reflected floor, hull lighting, engine glow and orbital layers |
+| Demon Core and DNA Fragment | Audio-driven displacement, sky and background color controls, helix and ribbon motion |
+| Neon Sunset and Retro | Moving terrain, striped sun, cloud horizon, tiled patterns and decals. A separate fixed effect reads the grain texture. |
+
+Razer Vortex uses a separate, fingerprinted color effect that samples the
+project's tint ramp with radial, spatial or time-based coordinates. Generic
+lit world meshes decode packed normal slopes and use the light map to mask
+direct lighting. Models without scene lights retain their baked lighting.
+
+Shimmering Particles uses a separate, fingerprinted sprite material. Its
+red-channel mask, depth-dependent softness and two-color palette run in
+the instanced particle pass. Both styles use the project's color controls
+and draw at half the generic particle diameter. Other particle materials keep their existing
+size conventions. Generic particle passes can also map a project property
+to `tint` when no explicit `color` is present.
+
+The reflection pass runs once per eligible batch, uses only objects marked
+`reflected` and caps the longest side at 1024 pixels. Disabling reflections
+skips that pass. Immutable packed maps reuse GPU uploads within a graph,
+up to 128 entries and 16,777,216 source pixels plus mip levels.
+
+For root-level 3D models without an orthographic canvas, the eye, center
+and up vector define a world-space camera. The renderer supports up to
+eight camera paths, 64 shots and 512 keys. One key holds for the whole shot.
+Two keys use a cubic curve with duplicated endpoints. Longer sequences
+interpolate linearly between keys. Shots cut at the next boundary. An omitted vertical
+field of view defaults to 50 degrees. Explicit values take precedence.
+Camera-facing particles project their positions, sizes and trail directions
+with the same view. They composite in layer order and do not share mesh
+depth. The supported fullscreen sky and framebuffer layers may accompany
+this camera. Other mixed image scenes, skinned models and explicit
+orthographic projects keep their scene-space projection.
+
+Opening a project, producing a nonuniform image and changing pixels over
+time are playback checks. Exact lighting, particle occlusion, camera framing
+and animation phase require [comparisons with matched desktop frames](SCENE_AB_TESTING.md#compare-stock-scenes-with-windows).
+
+### Compositing
 
 The image and text compositors support 32 numbered layer blend modes.
 They apply color operations to unassociated RGB, then combine coverage in

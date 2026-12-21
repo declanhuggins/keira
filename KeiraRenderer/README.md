@@ -33,6 +33,52 @@ A missing glyph and any following spaces share the substitute font. The
 hinted path uses the system font when available and falls back to Core
 Text if access is unavailable. Outlines can differ from Windows.
 
+The built-in scrolling `genericimage`, masked `swayimage`, and two- and
+four-texture `flowimage` layouts use a fixed Metal kernel. Scrolling tiles
+the image. Flow crossfades between displaced samples and clamps at the
+edges. Four-texture flow reads the first texture as a direction map and
+composites three independently timed color layers in order. The kernel
+accepts validated texture slots and numeric controls only.
+
+For an always-visible surface warp on an unmodified static layer, the
+renderer can sample the original art at displaced coordinates in one
+pass. This applies down to one quarter of the source dimensions, within
+the shared per-frame sampling budget. Shake maps encode signed motion in
+red and green. Subsequent maps can control time offset and opacity.
+Ordinary image layers keep mip filtering when scaled down.
+
+Root layers react to their distance from the center of the canvas even at
+zero mouse influence. Children inherit their parent's displacement once.
+Camera shake scales with the shorter canvas dimension and follows the
+authored speed and roughness. Image lighting uses the surface position
+before the camera moves. Lit generic images use authored RGB values for
+diffuse and specular lighting, then return to the linear mesh target.
+An RGB image embedded in a TEX keeps its channel values even if it carries
+an ICC profile. Standalone images retain their normal color conversion.
+
+Depth parallax uses a scalar focus plane and a smoothed pointer. Its higher
+quality modes trace at most 24 or 64 depth samples per pixel. Shine uses
+masked highlights, directional sampling and two blur passes with two
+half-resolution single-channel targets. These are bounded approximations.
+Use the [matched frame comparison](../docs/WEBSITE_SCENE_PREVIEWS.md#measuring-visual-agreement)
+to check the output against a reference.
+
+Custom materials can link a projection-only vertex shader that packs,
+scales or scrolls the primary texture coordinates. This includes editor
+fragments that read only `v_TexCoord`. The interpreter resolves mapped
+project properties, repeats unpadded TEX images when their flags allow it,
+and decodes normal maps using the original texture format. The combined
+program must fit 64 steps. Arbitrary vertex programs remain unsupported.
+
+For selected stock materials, Keira recognizes a pair of local shader files
+by digest and selects a fixed Metal implementation. This covers the moving
+terrain and striped sun in Neon Sunset, the car's paint, glass and reflected
+floor, Ricepod's exhaust, the helix in DNA Fragment, the audio response in
+Demon Core and Retro's animated pattern and grain. The renderer reads the
+user's assets and property values at runtime. The
+[renderer coverage notes](../docs/SCENE_RENDERER_COMPONENT.md#stock-materials-and-cameras)
+describe the input limits and visual differences that still need checking.
+
 Exported layer position, angle and scale animations require all three
 channel arrays. An empty array sets the component to zero. Omitting
 one array leaves the whole transform at its authored value. Coordinates

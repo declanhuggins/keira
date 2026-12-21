@@ -17,7 +17,7 @@ material bindings. The material loader never executes scripts. Other asset
 documents still reject them. A document allows at most 64 scripts, 16 KiB
 per script and 128 KiB of script text altogether.
 
-With scripts off and saved values enabled, an export containing more than
+With saved values enabled, an export containing more than
 128 objects can be split by literal visibility choices. Keira validates
 each dormant option separately under the same script and layer limits.
 The selected graph, including any ancestors of sound layers, must fit the
@@ -26,7 +26,17 @@ in the graph. The whole export is limited to 512 records, 64 dormant groups,
 8 MiB, 100,000 JSON nodes and 48 levels of nesting. Changing an option
 reselects from the original immutable bytes. A rejected edit leaves playback
 on the previous graph. The reported disabled count covers the selected graph
-and cached material bindings.
+and cached material bindings. With script permission, supported bindings
+on the selected layers still run, including clock, date and language changes.
+
+The provider can retain a serialized value for an unsupported cursor or
+media callback, layer lookup, texture animation lookup or string replacement
+on selected layer and effect properties. This requires an explicit saved value.
+A color that reads vector components exclusively from those skipped writers
+can also retain its saved tint. Particle instance rate uses the saved rate
+to keep births reproducible on a seek. These substitutions leave property
+overrides intact and count toward the reported skipped bindings. Budget
+violations, general syntax errors and runtime failures still fail playback.
 
 ## Runtime
 
@@ -106,6 +116,7 @@ fail the frame before publishing any of that frame’s script values.
   reflection. Vec2 includes rotation and perpendicular vectors. Vec3 includes
   spherical coordinates, cross products and refraction. Vector angles are in
   degrees. Normalizing a zero vector returns zero to preserve finite output.
+- A single-item string array can supply a date separator during concatenation.
 - [Clock scripts](https://docs.wallpaperengine.io/en/scene/scenescript/tutorial/basics.html)
   can use `Date.now()` and `new Date()` with `getTime()`, `getHours()`,
   `getMinutes()`, `getSeconds()`, `getMilliseconds()`, `getDay()`, `getDate()`,
@@ -127,7 +138,11 @@ nodes. Up to 32 helpers can each accept eight parameters. The longest call
 chain is eight helpers. Active statements and expressions share a 64-level
 stack. Each loop runs at most 128 iterations. Every binding, helper and loop
 shares the same 8,192-step frame budget. The interpreter checks a 12 ms
-deadline every 32 steps.
+deadline every 32 steps. If a running scene misses one wall-clock deadline
+at the same output size, the renderer discards that tick's staged writes
+and retains the last complete script state. The next tick has to succeed.
+Startup, property replacement, resize, rewind and instruction limit errors
+still fail immediately.
 
 ## Following paths
 

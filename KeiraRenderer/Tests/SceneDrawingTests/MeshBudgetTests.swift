@@ -11,6 +11,37 @@ final class MeshBudgetTests: XCTestCase {
     private let size = CGSize(width: 8, height: 8)
     private let context = CIContext(options: [.workingColorSpace: NSNull(), .cacheIntermediates: false])
 
+    func testPuppetTargetsFollowPoseAndPreservePixelPlacement() throws {
+        try requireMeshOutput()
+        let frame = CGSize(width: 120, height: 96)
+        let full = CGRect(origin: .zero, size: frame)
+        let plane = try SceneMesh.plane(size: CGSize(width: 12, height: 16), anchor: .zero)
+        let pass = try MeshPass(meshes: [plane])
+        let white = CIImage(color: .white).cropped(to: full)
+        var model = matrix_identity_float4x4
+        model.columns.3 = SIMD4(41, 24, 0, 1)
+        var draw = MeshDraw(index: 0, transform: model, perspective: false, color: white,
+                            normals: nil, emissive: nil, lighting: false, roughness: 0,
+                            metalness: 0, emission: 0, reflection: 0, castsShadow: false)
+        func bytes(_ draw: MeshDraw) throws -> [UInt8] {
+            let image = try pass.render([draw], size: frame, lights: [], background: white,
+                                        ambient: .white, focalLength: 64)
+            var result = [UInt8](repeating: 0, count: 120 * 96 * 4)
+            context.render(image, toBitmap: &result, rowBytes: 120 * 4, bounds: full,
+                           format: .RGBA8, colorSpace: nil)
+            return result
+        }
+        let expected = try bytes(draw)
+        XCTAssertTrue(expected.contains(255))
+        draw.posedVertices = plane.vertices
+        XCTAssertEqual(MeshPass.puppetBounds([draw], size: frame), CGRect(x: 38, y: 22, width: 18, height: 20))
+        XCTAssertEqual(try bytes(draw), expected)
+        draw.posedVertices?[0].position.x = -30
+        XCTAssertEqual(MeshPass.puppetBounds([draw], size: frame).minX, 8)
+        draw.additive = true
+        XCTAssertEqual(MeshPass.puppetBounds([draw], size: frame), full)
+    }
+
     private func sample(_ image: CIImage) -> [UInt8] {
         var result = [UInt8](repeating: 0, count: 4)
         context.render(image, toBitmap: &result, rowBytes: 4, bounds: CGRect(x: 4, y: 4, width: 1, height: 1),

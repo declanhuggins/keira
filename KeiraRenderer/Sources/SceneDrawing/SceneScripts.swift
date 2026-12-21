@@ -9,6 +9,7 @@ final class ScriptBudget {
     private var remaining: Int
     private var depth = 0
     private let deadline: ContinuousClock.Instant
+    private(set) var missedDeadline = false
 
     init(instructions: Int = 8192, duration: Duration = .milliseconds(12)) {
         remaining = instructions
@@ -25,7 +26,9 @@ final class ScriptBudget {
     func leave() { depth -= 1 }
 
     func step() throws {
-        guard remaining > 0, remaining % 32 != 0 || ContinuousClock.now <= deadline else {
+        guard remaining > 0 else { throw SceneDrawingError.budget("SceneScript execution") }
+        if remaining % 32 == 0, ContinuousClock.now > deadline {
+            missedDeadline = true
             throw SceneDrawingError.budget("SceneScript execution")
         }
         remaining -= 1
@@ -92,6 +95,7 @@ final class SceneScripts {
     private var lastPointer: CGPoint?
     private var lastSpectrum = [Float]()
     private var shared: ScriptShared
+    private var canHoldFrame = false
 
     init(properties: [String: String], previous: SceneScripts?) {
         previousBindings = previous?.bindings ?? []
@@ -139,7 +143,7 @@ final class SceneScripts {
     }
 
     func advance(time: Double, canvas: CGSize, size: CGSize, pointer: CGPoint?, spectrum: [Float],
-                 clock: SceneWallClock) throws {
+                 clock: SceneWallClock, budget: ScriptBudget? = nil) throws {
         guard !bindings.isEmpty else { return }
         guard spectrum.isEmpty || (spectrum.count == 128 && spectrum.allSatisfy(\.isFinite)) else {
             throw SceneDrawingError.invalid("SceneScript spectrum")
@@ -147,19 +151,31 @@ final class SceneScripts {
         if time == lastTime, size == lastSize, pointer == lastPointer, spectrum == lastSpectrum, changed.isEmpty {
             return
         }
+        let budget = budget ?? ScriptBudget()
         let rewind = time < (lastTime ?? time)
         let frame = ScriptFrame(time: time, delta: max(0, time - (lastTime ?? time)), canvas: canvas,
                                 size: size, pointer: pointer, spectrum: spectrum, properties: properties,
                                 changed: rewind ? properties : changed, resized: lastSize != nil && lastSize != size,
-                                clock: clock, shared: ScriptShared(rewind ? nil : shared))
+                                clock: clock, shared: ScriptShared(rewind ? nil : shared), budget: budget)
         // Publish all outputs together. Repeated track reads in the same draw
         // (including inherited poses) never invoke the script again.
-        let states = try bindings.map { slot in
-            let evaluator = ScriptEvaluator(slot: slot, frame: frame,
-                                            state: rewind ? slot.initialState : slot.state)
-            return try evaluator.run()
+        let states: [ScriptState]
+        do {
+            states = try bindings.map { slot in
+                let evaluator = ScriptEvaluator(slot: slot, frame: frame,
+                                                state: rewind ? slot.initialState : slot.state)
+                return try evaluator.run()
+            }
+        } catch SceneDrawingError.budget("SceneScript execution") where budget.missedDeadline &&
+                    canHoldFrame && !rewind && lastSize == size && changed.isEmpty {
+            // Wall time also includes descheduling under load. Discard this
+            // tick's staged writes, keep the last complete state, and allow
+            // one normal evaluation on the next tick. Never retry in-frame.
+            canHoldFrame = false
+            return
         }
         for (slot, state) in zip(bindings, states) { slot.state = state }
+        canHoldFrame = true
         shared = frame.shared
         lastTime = time
         lastSize = size
@@ -203,7 +219,7 @@ struct ScriptFrame {
     let resized: Bool
     let clock: SceneWallClock
     let shared: ScriptShared
-    let budget = ScriptBudget()
+    let budget: ScriptBudget
 
     var screenPosition: Vector {
         let x = min(1, max(0, pointer?.x ?? 0.5))

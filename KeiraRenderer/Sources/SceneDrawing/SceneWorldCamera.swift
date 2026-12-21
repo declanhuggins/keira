@@ -3,7 +3,7 @@
 import Foundation
 import simd
 
-/// Model-only scenes supply eye, target and up in the same world coordinates
+/// Perspective scenes supply eye, target and up in the same world coordinates
 /// as their surfaces and lights. Keep that space intact until rasterization.
 struct SceneWorldCamera {
     struct View {
@@ -17,8 +17,11 @@ struct SceneWorldCamera {
         let up: Vector
         let timestamp: Double
 
-        func interpolated(to other: Frame, time: Double) -> Frame {
-            let t = (time - timestamp) / (other.timestamp - timestamp)
+        func interpolated(to other: Frame, time: Double, twoKeys: Bool) -> Frame {
+            let u = (time - timestamp) / (other.timestamp - timestamp)
+            // With two poses the camera spline duplicates both endpoints.
+            // Its endpoint speed is half the linear speed, not zero.
+            let t = twoKeys ? u * (0.5 + u * (1.5 - u)) : u
             return Frame(eye: eye + (other.eye - eye) * t,
                          center: center + (other.center - center) * t,
                          up: up + (other.up - up) * t, timestamp: time)
@@ -31,7 +34,7 @@ struct SceneWorldCamera {
 
         func sample(_ time: Double) -> Frame {
             for i in 1..<frames.count where frames[i].timestamp >= time {
-                return frames[i - 1].interpolated(to: frames[i], time: time)
+                return frames[i - 1].interpolated(to: frames[i], time: time, twoKeys: frames.count == 2)
             }
             return frames[frames.count - 1]
         }
@@ -47,14 +50,15 @@ struct SceneWorldCamera {
     private let duration: Double
 
     var isStatic: Bool {
-        shots.isEmpty && eye.isConstant && center.isConstant && up.isConstant && fov.isConstant
+        if !shots.isEmpty { return shots.count == 1 && shots[0].frames.count == 1 && fov.isConstant }
+        return eye.isConstant && center.isConstant && up.isConstant && fov.isConstant
     }
 
     init(camera: Object, general: Object, bindings: Bindings, resources: SceneResources) throws {
         eye = try bindings.track(camera, "eye", .zero, count: 3)
         center = try bindings.track(camera, "center", .zero, count: 3)
         up = try bindings.track(camera, "up", .zero, count: 3)
-        fov = try bindings.track(camera["fov"] == nil ? general : camera, "fov", Vector(repeating: 60))
+        fov = try bindings.track(camera["fov"] == nil ? general : camera, "fov", Vector(repeating: 50))
         near = try bindings.scalar(general, "nearz", 0.1)
         far = try bindings.scalar(general, "farz", 10_000)
         guard (0.001...1_000_000).contains(near), near + 0.001 < far, far <= 1_000_000 else {
@@ -81,7 +85,7 @@ struct SceneWorldCamera {
                     let points = try entry.objects("transforms", limit: 512)
                     count += points.count
                     guard count <= 512 else { throw SceneDrawingError.budget("camera transforms") }
-                    guard (0.001...86_400).contains(seconds), points.count >= 2 else {
+                    guard (0.001...86_400).contains(seconds), !points.isEmpty else {
                         throw SceneDrawingError.invalid("camera shot duration or key count")
                     }
                     var frames = [Frame]()

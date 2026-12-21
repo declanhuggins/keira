@@ -395,8 +395,8 @@ final class ScenePuppetTests: XCTestCase {
         try write(["objects": [child, layer], "general": general], "scene.json")
         let scene = try SceneComposition(archive: SceneArchive(manifestURL: directory.appendingPathComponent("scene.json")))
         XCTAssertFalse(scene.isStatic)
-        func red(_ time: Double, x: Int = 3, y: Int = 3) throws -> UInt8 {
-            let frame = try scene.frame(at: time, size: size, pointer: nil)
+        func red(_ time: Double, x: Int = 3, y: Int = 3, from variant: SceneComposition? = nil) throws -> UInt8 {
+            let frame = try (variant ?? scene).frame(at: time, size: size, pointer: nil)
             var pixel = [UInt8](repeating: 0, count: 4)
             context.render(frame, toBitmap: &pixel, rowBytes: 4, bounds: CGRect(x: x, y: y, width: 1, height: 1),
                            format: .RGBA8, colorSpace: nil)
@@ -408,6 +408,20 @@ final class ScenePuppetTests: XCTestCase {
         XCTAssertEqual(try red(0, x: 12, y: 6), 255)
         XCTAssertEqual(try red(1, x: 12, y: 6), 0)
         XCTAssertEqual(try red(1, x: 14, y: 8), 255)
+        // The rig can be a transparent control image. Hidden variants
+        // still suppress the entire attachment tree.
+        for visible in [true, false] {
+            var helper = layer
+            helper["alpha"] = 0
+            helper["visible"] = visible
+            // Keep the hidden variant drawable away from the sampled pixels.
+            let marker: Object = ["image": "triangle.png", "origin": "21 21 0", "size": "2 2"]
+            try write(["objects": [marker, child, helper], "general": general], "scene.json")
+            let variant = try SceneComposition(archive: SceneArchive(manifestURL: directory.appendingPathComponent("scene.json")))
+            XCTAssertEqual(try red(0, from: variant), 0)
+            XCTAssertEqual(try red(0, x: 12, y: 6, from: variant), visible ? 255 : 0)
+            XCTAssertEqual(try red(1, x: 14, y: 8, from: variant), visible ? 255 : 0)
+        }
         child["attachment"] = "absent"
         try write(["objects": [child, layer], "general": general], "scene.json")
         let broken = try SceneArchive(manifestURL: directory.appendingPathComponent("scene.json"))

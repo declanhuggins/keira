@@ -163,7 +163,11 @@ extension WorkshopFilter {
             ]).applyingFilter("CIColorClamp")
             let fire = f.mix(CIImage(color: f.color("colorend")), over: CIImage(color: f.color("colorstart", .zero)), mask: field)
             let result = fire.applyingFilter("CIScreenBlendMode", parameters: [kCIInputBackgroundImageKey: input])
-            return f.mix(result, over: input, amount: f.factor("multiply"))
+            // The procedural field is opaque. Keep the input silhouette
+            // through the color pass unless the material requests an alpha write.
+            let colored = (flags["WRITEALPHA"] ?? 0) > 0 ? result
+                : result.applyingFilter("CISourceInCompositing", parameters: [kCIInputBackgroundImageKey: input])
+            return f.mix(colored, over: input, amount: f.factor("multiply"))
         case .shimmer:
             let speed = abs(f.scalar("speed", 0.2)).clamped(to: 0.001...32)
             let period = 1 / speed + f.scalar("delay").clamped(to: 0...1000)

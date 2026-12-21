@@ -3,19 +3,54 @@ import AppKit
 import CoreImage
 import IOSurface
 import Metal
+import os
 import QuartzCore
 import KeiraFilters
 import SceneDrawing
 import SceneInput
 
-/// A single synchronous GPU submission per tick bounds the number of live
-/// frames. The UI host, library and network services run in other processes.
+/// A desktop frame can be encoded while Metal finishes the previous draw.
+/// Retain no drawables here. The completion handler only releases capacity.
+final class DesktopFrameQueue: Sendable {
+    private struct State {
+        var outstanding = 0
+        var failed = false
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    // Only the playback actor can submit. Completion on a Metal thread can
+    // give back a slot even if the main run loop is busy evaluating a scene.
+    func available() throws -> Bool {
+        try state.withLock {
+            guard !$0.failed else { throw ProviderError.frame }
+            return $0.outstanding < 2
+        }
+    }
+
+    func submit(_ buffer: MTLCommandBuffer) throws {
+        try state.withLock {
+            guard !$0.failed, $0.outstanding < 2 else { throw ProviderError.frame }
+            $0.outstanding += 1
+        }
+        buffer.addCompletedHandler { [self] completed in
+            let failed = completed.status != .completed
+            state.withLock {
+                $0.outstanding -= 1
+                if failed { $0.failed = true }
+            }
+        }
+        buffer.commit()
+    }
+}
+
 @MainActor
 final class Playback {
     private var frames: SceneFrames
     private var config: Launch { frames.config }
     private let channel: HostChannel
     private var budget: RenderBudget
+    private var desktopFrames = DesktopFrameQueue()
     private var switchTask: Task<Void, Never>?
     private var spectrum: [Float] = []
     private var parentMonitor: DispatchSourceProcess?
@@ -47,8 +82,7 @@ final class Playback {
     private let layer: CAMetalLayer?
     private let window: NSWindow?
     private var surface: IOSurfaceRef?
-    private var clock = 0.0
-    private var previous: Double?
+    private var clock = SceneFrameClock()
     private var timer: Timer?
     private var displayLink: CADisplayLink?
     private var targetScreen: NSScreen?
@@ -190,11 +224,11 @@ final class Playback {
             displayLink = nil
             timer?.invalidate()
             timer = nil
-            previous = nil
+            clock.suspend()
             return
         }
+        clock.start(at: CACurrentMediaTime())
         guard timer == nil, displayLink == nil else { return }
-        previous = CACurrentMediaTime()
         if let screen = targetScreen {
             let link = screen.displayLink(target: self, selector: #selector(refresh(_:)))
             let fps = Float(min(config.fps, max(1, screen.maximumFramesPerSecond)))
@@ -223,18 +257,26 @@ final class Playback {
             pointer = CGPoint(x: (mouse.x - screenRect.minX) / screenRect.width,
                               y: (screenRect.maxY - mouse.y) / screenRect.height)
         }
-        return try frames.image(at: clock, bounds: bounds, scale: budget.scale, pointer: pointer, spectrum: spectrum)
+        return try frames.image(at: clock.seconds, bounds: bounds, scale: budget.scale, pointer: pointer, spectrum: spectrum)
     }
 
-    private func present(_ image: CIImage, on target: IOSurfaceRef? = nil) throws {
+    private func present(_ image: CIImage, on target: IOSurfaceRef? = nil, streaming: Bool = false) throws {
         if let surface = target ?? surface {
             gpu.render(image, to: surface, bounds: bounds, colorSpace: color)
         } else if let layer {
-            guard let drawable = layer.nextDrawable(), let buffer = queue.makeCommandBuffer() else {
+            guard let drawable = layer.nextDrawable() else {
+                // The compositor can temporarily withdraw the drawable
+                // pool during a display transition. Retry on the next tick.
+                if streaming { return }
                 throw ProviderError.frame
             }
+            guard let buffer = queue.makeCommandBuffer() else { throw ProviderError.frame }
             gpu.render(image, to: drawable.texture, commandBuffer: buffer, bounds: bounds, colorSpace: color)
             buffer.present(drawable)
+            if streaming {
+                try desktopFrames.submit(buffer)
+                return
+            }
             buffer.commit()
             buffer.waitUntilCompleted()
             guard buffer.status == .completed else { throw ProviderError.frame }
@@ -243,16 +285,16 @@ final class Playback {
 
     private func tick(presentationTime: Double? = nil) {
         guard !paused || needsFrame else { return }
-        let now = CACurrentMediaTime()
-        // A busy main queue changes callback latency without changing the
-        // presentation interval. Measure GPU work separately on the host.
-        let sample = presentationTime ?? now
-        if !paused, let previous {
-            clock += SceneFrameClock.elapsed(previous: previous, sample: sample) * config.rate
-        }
-        previous = sample
         do {
-            try autoreleasepool { try present(image()) }
+            // First frames, isolated surfaces, one-shot updates and adaptive
+            // quality measurements still require a completed GPU frame.
+            let streaming = presentationTime != nil && layer != nil && !budget.measuresGPU
+            if streaming, try !desktopFrames.available() { return }
+            let now = CACurrentMediaTime()
+            // Keep the last rendered timestamp on backpressure. The next
+            // accepted tick advances through any missed display intervals.
+            if !paused { clock.advance(to: presentationTime ?? now, rate: config.rate) }
+            try autoreleasepool { try present(image(), streaming: streaming) }
             budget.observe(CACurrentMediaTime() - now)
             needsFrame = false
         } catch { finish() }
@@ -272,8 +314,9 @@ final class Playback {
             source.setEventHandler { [weak self] in
                 guard let self else { return }
                 if number == SIGTERM { self.finish(); return }
-                self.paused = number == SIGUSR1
-                self.previous = nil
+                let paused = number == SIGUSR1
+                guard self.paused != paused else { return }
+                self.paused = paused
                 self.syncSound()
                 self.updateClock()
             }
@@ -385,8 +428,8 @@ final class Playback {
                 // previous surface, audio, clock or animation state.
                 frames.composition.soundtrack.setPlayback(paused: true, muted: true, volume: 0, rate: 1)
                 frames = prepared.graph
-                clock = 0
-                previous = nil
+                desktopFrames = DesktopFrameQueue()
+                clock = SceneFrameClock()
                 spectrum = []
                 budget = RenderBudget(config: next)
                 syncSound()
@@ -417,7 +460,24 @@ final class Playback {
     }
 }
 
-enum SceneFrameClock {
+struct SceneFrameClock {
+    private(set) var seconds = 0.0
+    private var previous: Double?
+
+    // Mute requests and live edits can reassert playback. Starting an
+    // already ticking scene must preserve the last presentation interval.
+    mutating func start(at time: Double) {
+        if previous == nil { previous = time }
+    }
+
+    mutating func suspend() { previous = nil }
+
+    mutating func advance(to sample: Double, rate: Double) {
+        guard let previous, sample > previous else { return }
+        seconds += Self.elapsed(previous: previous, sample: sample) * rate
+        self.previous = sample
+    }
+
     static func elapsed(previous: Double, sample: Double) -> Double {
         max(0, min(sample - previous, 0.25))
     }

@@ -318,6 +318,46 @@ extension WorkshopEffectTests {
             .composited(over: gray.cropped(to: filterBox))
     }
 
+    func testDepthPlaneIsIndependentOfPointerCenter() throws {
+        let resources = try fixture([:], images: ["depth.png": CIImage(color: .white).cropped(to: filterBox)])
+        func render(_ center: Double, eye: CGPoint? = nil, quality: Int = 1) throws -> [UInt8] {
+            let pass: Object = ["textures": [NSNull(), "depth.png"], "combos": ["QUALITY": quality],
+                                "constantshadervalues": ["sens": 1, "scale": "1 1", "center": center]]
+            let description: Object = ["file": "effects/depthparallax/effect.json", "passes": [pass]]
+            let effect = try XCTUnwrap(LayerEffect(description, bindings: Bindings([:]), resources: resources))
+            return try pixels(effect.apply(to: splitImage, time: 0, canvas: splitImage,
+                                           pointer: .zero, parallaxPointer: eye))
+        }
+        let middle = CGPoint(x: 0.5, y: 0.5)
+        let baseline = try render(0, eye: middle)
+        XCTAssertEqual(try render(0.3, eye: middle), baseline)
+        XCTAssertEqual(try render(1, eye: middle, quality: 2), baseline)
+        XCTAssertNotEqual(try render(1), baseline)
+        XCTAssertNotEqual(try render(1, quality: 0), baseline)
+    }
+
+    func testShineHighlightsHonorThresholdMaskTintAndTransparency() throws {
+        let resources = try fixture([:], images: ["black.png": CIImage(color: .black).cropped(to: filterBox)])
+        func render(_ threshold: Double, masked: Bool = false, input: CIImage? = nil) throws -> [UInt8] {
+            let settings: Object = ["ui_editor_properties_ray_threshold": threshold, "color": "0 1 0",
+                                    "raylength": 0, "noiseamount": 0]
+            var pass: Object = ["constantshadervalues": settings]
+            if masked { pass["textures"] = [NSNull(), "black.png"] }
+            let desc: Object = ["file": "effects/shine/effect.json", "passes": [pass]]
+            let effect = try XCTUnwrap(LayerEffect(desc, bindings: Bindings([:]), resources: resources))
+            return try pixels(effect.apply(to: input ?? splitImage, time: 0, canvas: splitImage))
+        }
+        let off = try render(1)
+        XCTAssertEqual(try render(0, masked: true), off)
+        let on = try render(0.75)
+        let left = (32 * 64 + 16) * 4, right = (32 * 64 + 48) * 4
+        XCTAssertGreaterThan(Int(on[left+1]), Int(off[left+1]) + 100)
+        XCTAssertEqual(on[left], off[left])
+        XCTAssertEqual(on[right+1], off[right+1])
+        let empty = CIImage(color: .clear).cropped(to: filterBox)
+        XCTAssertEqual(try render(0, input: empty), pixels(empty))
+    }
+
     func testFilterRoutingPreservesLayerSourceAndRejectsForeignTargets() throws {
         let values: Object = ["Noise Intensity": 0.4, "Scan Line Intensity": 0.7,
                               "Scan Line Size": 2, "Scan Line Speed": 1, "Vignette Intensity": 0.3]

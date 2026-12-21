@@ -25,8 +25,9 @@ final class SceneResources {
     private var meshes: [String: SceneMesh] = [:]
     private var vertexCount = 0
     private var interpreter: FragmentPass?
+    private var imageMotion: ImageMotionPass?
     var fragmentCombinations: FragmentCombinations?
-    private var surface: SurfaceRenderer?
+    private(set) var surface: SurfaceRenderer?
     private let useSavedMaterials: Bool
     private(set) var disabledMaterialScripts = 0
 
@@ -51,6 +52,13 @@ final class SceneResources {
         }
     }
 
+    func motionRenderer() throws -> ImageMotionPass {
+        if let imageMotion { return imageMotion }
+        let renderer = try ImageMotionPass()
+        imageMotion = renderer
+        return renderer
+    }
+
     func fragmentRenderer() throws -> FragmentPass {
         if let interpreter { return interpreter }
         let renderer = try FragmentPass()
@@ -66,6 +74,27 @@ final class SceneResources {
 
     func font(_ name: String, pointSize: Double, text: String?) throws -> (face: CTFont, data: Data?) {
         guard name.contains("/") || name.contains("\\") else {
+            let prefix = "systemfont_"
+            if name.lowercased().hasPrefix(prefix) {
+                // The editor serializes an alias rather than a PostScript
+                // name. These labels use the same units as packaged fonts.
+                let alias = String(name.dropFirst(prefix.count))
+                let family: String
+                let substitute: String
+                switch alias.lowercased() {
+                case "consolas": (family, substitute) = ("Consolas", "Menlo")
+                case "comicsans": (family, substitute) = ("Comic Sans MS", "Chalkboard SE")
+                case "cambria": (family, substitute) = ("Cambria", "Georgia")
+                case "arial": (family, substitute) = ("Arial", "Helvetica")
+                default: (family, substitute) = (alias, "Helvetica")
+                }
+                let size = SceneGlyphLine.emSize(points: pointSize)
+                let requested = CTFontCreateWithName(family as CFString, size, nil)
+                let actual = CTFontCopyFamilyName(requested) as String
+                let matched = actual.caseInsensitiveCompare(family) == .orderedSame ||
+                    (CTFontCopyPostScriptName(requested) as String).caseInsensitiveCompare(family) == .orderedSame
+                return (matched ? requested : CTFontCreateWithName(substitute as CFString, size, nil), nil)
+            }
             return (CTFontCreateWithName(name as CFString, pointSize, nil), nil)
         }
         let em = SceneGlyphLine.emSize(points: pointSize)
@@ -121,7 +150,20 @@ final class SceneResources {
         var disabled = 0
         let material = path.lowercased().hasPrefix("materials/")
         let fallback: (() -> Void)? = useSavedMaterials && material ? { disabled += 1 } : nil
-        let object = try document(data, limit: 1_048_576, onDisabledScript: fallback)
+        // Some model materials contain a whole commented-out field. Only
+        // strip standalone comment lines, never a URL or inline script text.
+        let input: Data
+        if material, data.count <= 1_048_576, data.range(of: Data("//".utf8)) != nil {
+            var normalized = Data()
+            for line in data.split(separator: 10, omittingEmptySubsequences: false) {
+                if !line.drop(while: { $0 == 32 || $0 == 9 }).starts(with: [47, 47]) {
+                    normalized.append(contentsOf: line)
+                }
+                normalized.append(10)
+            }
+            input = normalized.dropLast()
+        } else { input = data }
+        let object = try document(input, limit: 1_048_576, onDisabledScript: fallback)
         guard disabledMaterialScripts + disabled <= 64 else { throw SceneDrawingError.budget("material scripts") }
         disabledMaterialScripts += disabled
         documents[path] = object
@@ -212,6 +254,10 @@ final class SceneResources {
         if let fixed = try FragmentImageMaterial.resolve(shader, passes: passes, resources: self, bindings: bindings) {
             return fixed
         }
+        if shader == "particle", passes.count == 1,
+           try MeshProgram.pair(shader, resources: self) == MoteProgram.digest {
+            return try MoteProgram.material(pass, resources: self, bindings: bindings)
+        }
         let litShaders = ["generic", "generic2", "genericmodel", "genericmodel2", "model", "standard", "pbr", "lit"]
         let solid = shader == "flat" && model["solidlayer"] as? Bool == true
         if ["composelayer", "passthrough"].contains(shader),
@@ -222,6 +268,9 @@ final class SceneResources {
         }
         guard solid || ["genericimage", "genericimage2", "genericimage3", "genericimage4", "image", "particle", "particles", "genericparticle", "unlit"]
             .contains(shader) || litShaders.contains(shader) else {
+            if let fixed = try MeshProgram.resolve(shader, passes: passes, resources: self, bindings: bindings) {
+                return fixed
+            }
             let steps = try passes.map { try MaterialStep($0, resources: self, bindings: bindings) }
             let source = (pass["textures"] as? [Any])?.first as? String ?? ""
             let framebuffer = ["_rt_fullframebuffer", "_rt_framebuffer"].contains(source.lowercased())
@@ -235,7 +284,8 @@ final class SceneResources {
         }
         let textures = pass["textures"] as? [Any] ?? []
         guard textures.count <= 16 else { throw SceneDrawingError.budget("material texture count") }
-        let rawParameters = pass["constantshadervalues"] as? Object ?? [:]
+        let rawParameters = try shader == "genericparticle" ? MaterialStep.parameters(pass, bindings: bindings)
+            : pass["constantshadervalues"] as? Object ?? [:]
         var parameters = Object()
         for (key, value) in rawParameters {
             let name = key.lowercased()
@@ -251,14 +301,14 @@ final class SceneResources {
             }
         }
         if shader == "genericparticle" {
-            let allowed = ["color", "alpha", "brightness", "overbright", "ui_editor_properties_overbright",
+            let allowed = ["color", "tint", "alpha", "brightness", "overbright", "ui_editor_properties_overbright",
                            "refractamount", "ui_editor_properties_refract_amount"]
             guard parameters.keys.allSatisfy(allowed.contains), let path = textures.first as? String,
                   textures.count <= 2 else { throw SceneDrawingError.unsupported("particle material") }
             try flags.rejectActive(["COLORBLENDMODE", "BLENDMODE", "AUDIORESPONSIVE", "CUTOUT"])
             let gain = parameters["overbright"] == nil ? "ui_editor_properties_overbright" : "overbright"
             var result = try Material(texture: image(path), blend: Blend(pass.text("blending", default: "normal")),
-                                      tint: bindings.vector(parameters, "color", .white),
+                                      tint: bindings.vector(parameters, parameters["color"] == nil ? "tint" : "color", .white),
                                       alpha: bindings.scalar(parameters, "alpha", 1),
                                       brightness: bindings.scalar(parameters, "brightness", 1) * bindings.scalar(parameters, gain, 1))
             result.spriteScale = 0.5
@@ -337,6 +387,7 @@ final class SceneResources {
             result.usesLayerColor = false
         }
         result.lighting = lit
+        result.imageLighting = genericImage && lit
         result.unlit = shader == "unlit"
         result.roughness = try bindings.scalar(parameters, "roughness", 0.7).clamped(to: 0.04...1)
         result.metalness = try bindings.scalar(parameters, parameters["metalness"] == nil ? "metallic" : "metalness")
@@ -374,6 +425,9 @@ final class SceneResources {
 struct Texture {
     let first: CIImage
     private(set) var wrapped: CIImage?
+    private(set) var texFormat: Int?
+    private(set) var repeatsAtEdges = false
+    private(set) var nearestSampling = false
     private(set) var pageSize: CGSize?
     private struct Frame {
         let end: Double
@@ -405,6 +459,9 @@ struct Texture {
     }
 
     init(decoded: SceneTextureFrames, remaining: inout Int) throws {
+        texFormat = decoded.texFormat
+        repeatsAtEdges = decoded.repeatsAtEdges
+        nearestSampling = decoded.nearestSampling
         let images = decoded.images, samples = decoded.frames
         guard let base = images.first, images.count <= 256, samples.count <= 4096 else {
             throw SceneDrawingError.budget("texture atlas")
@@ -513,11 +570,14 @@ struct Texture {
 
 struct Material {
     let texture: Texture
+    var meshProgram: MeshProgram?
+    var mote: MoteProgram?
     var blend: Blend = .normal
     var tint: Vector = .white
     var alpha = 1.0
     var brightness = 1.0
     var lighting = false
+    var imageLighting = false
     var unlit = false
     var roughness = 0.7
     var metalness = 0.0
@@ -541,7 +601,7 @@ struct Material {
     var caption: SceneCaption?
 
     var isStatic: Bool {
-        caption == nil && !texture.isAnimated && programs.allSatisfy(\.isStatic) &&
+        meshProgram == nil && caption == nil && !texture.isAnimated && programs.allSatisfy(\.isStatic) &&
             mask?.isAnimated != true && emissionTrack?.isConstant != false &&
             normals?.isAnimated != true && emissive?.isAnimated != true && lightMap?.isAnimated != true
     }

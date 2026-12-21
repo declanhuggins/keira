@@ -81,6 +81,66 @@ final class SceneOptionsTests: XCTestCase {
         XCTAssertEqual(ids.count, 53)
     }
 
+    func testOptedInVariantsKeepLiveScriptsWhenRebuilt() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let path = directory.appendingPathComponent("scene.json")
+        let source = "export function update() { return 'Day ' + [':'] + 7; }"
+        var records = [Object]()
+        for (index, token) in ["first", "second", "missing"].enumerated() {
+            let id = index * 100
+            records.append(group(id, token))
+            for offset in 1...43 {
+                var layer: Object = ["id": id + offset, "parent": id,
+                                     "text": ["script": source, "value": "saved"]]
+                if offset <= index + 1 {
+                    layer["visible"] = ["script": "export function cursorUp() {}", "value": true]
+                }
+                records.append(layer)
+            }
+        }
+        try JSONSerialization.data(withJSONObject: ["objects": records]).write(to: path)
+        let archive = try SceneArchive(manifestURL: path)
+        XCTAssertThrowsError(try SceneComposition(archive: archive, sceneScriptEnabled: true))
+        let scene = try SceneComposition(archive: archive, sceneScriptEnabled: true, useSavedScriptValues: true)
+        XCTAssertEqual(scene.disabledScriptCount, 1)
+        try scene.update(properties: ["choice": "second"])
+        XCTAssertEqual(scene.disabledScriptCount, 2)
+        XCTAssertFalse(scene.isStatic)
+    }
+
+    func testUnsupportedBindingFallbackPreservesControlsClockAndBudgets() throws {
+        let bindings = try Bindings(["choice": "second"], sceneScriptEnabled: true)
+        let source = "export function update() { return 5 + [':'] + 7; }"
+        let visible: Object = ["script": "export function cursorUp() {}", "value": true,
+                               "user": ["name": "choice", "condition": "first"]]
+        let layer: Object = ["visible": visible, "text": ["script": source, "value": "saved"]]
+        let particles: Object = ["particle": "particles/test.json",
+                                 "instanceoverride": ["rate": ["value": 1.5, "script": source]]]
+        var disabled = 0
+        func parse(_ layers: [Object]) throws -> Object {
+            let data = try JSONSerialization.data(withJSONObject: ["objects": layers])
+            return try document(data, limit: 8_388_608, sceneScriptEnabled: true,
+                                selecting: bindings, onDisabledScript: { disabled += 1 })
+        }
+        let live: Object = ["visible": ["script": "export function update() { return true; }", "value": false]]
+        let scene = try parse([layer, particles, live])
+        let records = try XCTUnwrap(scene["objects"] as? [Object])
+        XCTAssertEqual(disabled, 2)
+        XCTAssertEqual(try bindings.scalar(records[0], "visible"), 0)
+        let overrides = try XCTUnwrap(records[1]["instanceoverride"] as? Object)
+        XCTAssertEqual(try bindings.scalar(overrides, "rate"), 1.5)
+        let label = try bindings.textTrack(records[0]["text"])
+        let visibility = try bindings.track(records[2], "visible", .zero)
+        try bindings.validateScripts(in: scene)
+        try bindings.beginFrame(time: 0, canvas: .zero, size: .zero, pointer: nil)
+        XCTAssertEqual(label.value, "5:7")
+        XCTAssertEqual(visibility.at(0).x, 1)
+        XCTAssertThrowsError(try parse(Array(repeating: particles, count: 65)))
+        XCTAssertThrowsError(try parse([["visible": ["script": String(repeating: "x", count: 16_385), "value": true]]]))
+    }
+
     func testAllBranchesValidateWithActiveGraphAndScriptCaps() throws {
         let bindings = try Bindings([:])
         func validate(_ objects: [Object]) throws {
@@ -108,5 +168,41 @@ final class SceneOptionsTests: XCTestCase {
         for i in invalid.indices { invalid[i].removeValue(forKey: "visible") }
         XCTAssertThrowsError(try validate(invalid))
         XCTAssertThrowsError(try SceneOptions(Array(repeating: [:], count: 513), bindings: bindings))
+    }
+
+    func testMediaCallbacksKeepIndependentUpdatesAndRejectUnknownTargets() throws {
+        let media = "export function mediaThumbnailChanged(event) { shared.tint = event.primaryColor; }"
+        let reader = "export function update() { return new Vec3(shared.tint.x, 0, 0); }"
+        let layer: Object = ["color": ["value": "0 1 0", "script": reader],
+                             "text": ["value": "Artist", "script": "export function mediaPropertiesChanged(event) {}"],
+                             "effects": [["visible": ["value": true, "script": media],
+                                          "passes": [["constantshadervalues": ["alpha": ["value": 0.4, "script": media]]]]]]]
+        var skipped = 0
+        func selected(_ layers: [Object]) throws -> [Object] {
+            let data = try JSONSerialization.data(withJSONObject: ["objects": layers])
+            let scene = try document(data, limit: 8_388_608, sceneScriptEnabled: true,
+                                     onDisabledScript: { skipped += 1 })
+            return try XCTUnwrap(scene["objects"] as? [Object])
+        }
+        let saved = try selected([layer])
+        XCTAssertEqual(skipped, 4)
+        XCTAssertEqual(try Bindings([:]).textTrack(saved[0]["text"]).value, "Artist")
+        let live: Object = ["alpha": ["value": 1, "script":
+            "export function update() { shared.tint = new Vec3(1, 0, 0); return 1; }"]]
+        skipped = 0
+        let both = try selected([live, layer])
+        XCTAssertEqual(skipped, 3)
+        let bindings = try Bindings([:], sceneScriptEnabled: true)
+        _ = try bindings.track(both[0], "alpha", .zero)
+        let tint = try bindings.track(both[1], "color", .zero, count: 3)
+        try bindings.validateScripts(in: ["objects": both])
+        try bindings.beginFrame(time: 0, canvas: .zero, size: .zero, pointer: nil)
+        XCTAssertEqual(tint.at(0).x, 1)
+
+        let untracked = try selected([["metadata": ["value": 1, "script": media]]])
+        let strict = try Bindings([:], sceneScriptEnabled: true)
+        XCTAssertThrowsError(try strict.validateScripts(in: ["objects": untracked]))
+        let invalid = try selected([["text": ["value": "old", "script": "export function update() { eval(); }"]]])
+        XCTAssertThrowsError(try strict.textTrack(invalid[0]["text"]))
     }
 }

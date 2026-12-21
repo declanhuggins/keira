@@ -35,10 +35,16 @@ struct LayerEffect {
     private var fluid: FluidEffect?
     private var relativeRadius = false
     private var blurScale: Track?
+    var usesSurfaceQueue: Bool { surface != nil }
+    var generatesAudioBars: Bool { audioBars != nil }
     var independentOfCanvas: Bool { programs.isEmpty && filter?.independentOfCanvas != false }
     var referenceID: Int? { surface?.referenceID ?? filter?.referenceID }
     var usesSpectrum: Bool { audioBars != nil || surface?.usesSpectrum == true || filter?.usesSpectrum == true || following.contains(where: \.usesSpectrum) }
     var passCount: Int { fluid == nil ? max(1, programs.count) : FluidEffect.passCount }
+    var samplesSource: Bool {
+        visible.isConstant && visible.at(0).x != 0 && surface?.samplesSource == true && referenceID == nil
+    }
+
     var fragmentCount: Int { programs.count + (surface == nil && fluid == nil ? 0 : 1) }
 
     /// Two consecutive unconditional Metal passes keep just the second
@@ -115,6 +121,10 @@ struct LayerEffect {
         let parameters0 = authored.first?["constantshadervalues"] as? Object ?? [:]
         if fluidLayout {
             fluid = try FluidEffect(effect, passes: authored, resources: resources)
+        } else if name == "tintwave", let pass = try SampledEffectLayout.tint.resolve(
+            path: originalPath, overrides: authored, resources: resources, bindings: bindings
+        ) {
+            surface = try SurfaceEffect(kind: .sampledTint, passes: [pass], bindings: bindings, resources: resources)
         } else if parts.count == 3, WorkshopFilter.names.contains(name) {
             filter = try WorkshopFilter(name: name, passes: authored, bindings: bindings, resources: resources)
         } else if parts.count == 3, name == "audiobars" {
@@ -132,7 +142,13 @@ struct LayerEffect {
            !(kind == .fringe && parameters0["centerfalloff"] == nil && parameters0["ui_editor_properties_center_falloff"] == nil),
            !(kind == .scroll && parameters0["speed"] != nil),
            !(authored.isEmpty && (kind == .pulse || kind == .shake || kind == .scroll)) {
-            surface = try SurfaceEffect(kind: kind, passes: authored, bindings: bindings, resources: resources)
+            if kind == .filmgrain, let pass = try SampledEffectLayout.grain.resolve(
+                path: path, overrides: authored, resources: resources, bindings: bindings
+            ) {
+                surface = try SurfaceEffect(kind: .sampledGrain, passes: [pass], bindings: bindings, resources: resources)
+            } else {
+                surface = try SurfaceEffect(kind: kind, passes: authored, bindings: bindings, resources: resources)
+            }
         }
         if surface != nil || filter != nil || audioBars != nil || colorGrade != nil || gradient != nil ||
             lens != nil || trail != nil || fluid != nil {
@@ -216,6 +232,22 @@ struct LayerEffect {
                 mask = try resources.image(path)
             }
         }
+        // The second, vertical pass of precise blur has two implicit inputs
+        // (horizontal blur and original art). Its third slot is the painted
+        // coverage, applied after filtering both axes.
+        if operation == .blur, passes.count == 2, let raw = passes[1]["textures"] {
+            guard let textures = raw as? [Any], textures.count <= 8 else {
+                throw SceneDrawingError.invalid("blur textures")
+            }
+            let flags = passes[1]["combos"] as? Object ?? [:]
+            if textures.count > 2, try bindings.scalar(flags, "ENABLEMASK", 1) != 0,
+               !(textures[2] is NSNull), textures[2] as? String != "" {
+                guard mask == nil, let path = textures[2] as? String, !path.lowercased().hasPrefix("_rt_") else {
+                    throw SceneDrawingError.unsupported("blur mask")
+                }
+                mask = try resources.image(path)
+            }
+        }
         self.mask = mask
         var parameters = parameters0
         for (key, raw) in parameters0 where key.hasPrefix("ui_editor_properties_") {
@@ -257,8 +289,14 @@ struct LayerEffect {
         }
     }
 
+    func scrollExtent(_ bounds: CGRect, time: Double) -> CGRect? {
+        guard following.isEmpty, visible.at(time).x != 0 else { return nil }
+        return surface?.scrollExtent(bounds, time: time)
+    }
+
     func apply(to input: CIImage, time: Double, canvas: CIImage, spectrum: [Float] = [],
-               pointer: CGPoint = CGPoint(x: 0.5, y: 0.5), previousLayers: [Int: CIImage] = [:]) throws -> CIImage {
+               pointer: CGPoint = CGPoint(x: 0.5, y: 0.5), parallaxPointer: CGPoint? = nil,
+               previousLayers: [Int: CIImage] = [:], target: CGRect? = nil, pointScroll: Bool = false) throws -> CIImage {
         guard visible.at(time).x != 0 else { return input }
         if let filter {
             return try filter.apply(to: input, time: time, pointer: pointer, spectrum: spectrum, canvas: canvas,
@@ -270,7 +308,11 @@ struct LayerEffect {
         if let lens { return try lens.apply(to: input, time: time, pointer: pointer) }
         if let trail { return try trail.apply(to: input, at: time) }
         if let fluid { return try fluid.apply(to: input, time: time, pointer: pointer) }
-        if let surface { return try surface.apply(to: input, time: time, spectrum: spectrum, pointer: pointer, previousLayers: previousLayers, following: following) }
+        if let surface {
+            return try surface.apply(to: input, time: time, spectrum: spectrum, pointer: pointer,
+                                     parallaxPointer: parallaxPointer, previousLayers: previousLayers, following: following,
+                                     target: target, pointScroll: pointScroll)
+        }
         let bounds = input.extent
         let value = amount.at(time).x
         let width = (blurScale.map { track in
@@ -405,7 +447,7 @@ struct LayerEffect {
         // Opacity masks scale coverage even when alpha is one. A black mask
         // removes the layer, whereas a black tint mask restores its input.
         let background = operation == .opacity ? CIImage(color: .clear).cropped(to: bounds) : input
-        return filtered.applyingFilter(paint ? "CIBlendWithRedMask" : "CIBlendWithMask", parameters: [
+        return filtered.applyingFilter(paint || operation == .blur ? "CIBlendWithRedMask" : "CIBlendWithMask", parameters: [
             kCIInputBackgroundImageKey: background,
             kCIInputMaskImageKey: matte.transformed(by: scale)
         ]).cropped(to: bounds)

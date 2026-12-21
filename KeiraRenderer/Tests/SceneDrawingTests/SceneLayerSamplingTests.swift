@@ -70,6 +70,35 @@ final class SceneLayerSamplingTests: XCTestCase {
         XCTAssertEqual(sampling.available, before)
     }
 
+    func testOriginalWarpTexturesAndPyramidsShareOneAllowance() {
+        let sampling = SceneLayerSampling()
+        let before = sampling.available
+        let frame = CGRect(x: 0, y: 0, width: 3840, height: 2160)
+        XCTAssertTrue(sampling.reserveSource(frame))
+        XCTAssertFalse(sampling.reserveSource(frame))
+        XCTAssertFalse(sampling.reserveSource(frame.offsetBy(dx: 0.5, dy: 0)))
+        XCTAssertFalse(sampling.reserveSource(.infinite))
+        XCTAssertEqual(sampling.available, before - 3840 * 2160)
+        XCTAssertTrue(sampling.reservePyramid(for: CGSize(width: 2048, height: 1024)))
+        XCTAssertLessThan(sampling.available, before - 3840 * 2160)
+    }
+
+    func testFittedSurfaceUsesTheCurrentTextureAcrossLayerChanges() throws {
+        guard MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("Requires Metal") }
+        let renderer = try SurfaceRenderer()
+        let source = CGRect(x: 0, y: 0, width: 72, height: 72)
+        let target = CGRect(x: 0, y: 0, width: 24, height: 24)
+        let red = CIImage(color: .red).cropped(to: source)
+        let blue = CIImage(color: .blue).cropped(to: source)
+        var controls = [SIMD4<Float>](repeating: .zero, count: 12)
+        controls[0].x = Float(SurfaceEffect.Kind.shake.rawValue)
+        for input in [red, red, blue, red] {
+            let image = try renderer.apply([input, nil, nil, nil], uniforms: controls, target: target)
+            XCTAssertEqual(image.extent, target)
+            XCTAssertEqual(pixel(image, x: 12, y: 12), input === red ? [255, 0, 0, 255] : [0, 0, 255, 255])
+        }
+    }
+
     func testOddDimensionsWithSolidEdgesPreserveCoverage() {
         let sampling = SceneLayerSampling()
         let source = CIImage(color: .green).cropped(to: CGRect(x: 0, y: 0, width: 35, height: 17))

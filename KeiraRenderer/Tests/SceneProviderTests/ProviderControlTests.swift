@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import Metal
 import XCTest
 @testable import KeiraSceneProvider
 
@@ -8,6 +9,51 @@ final class ProviderControlTests: XCTestCase {
         XCTAssertEqual(SceneFrameClock.elapsed(previous: 92, sample: 92), 0)
         XCTAssertEqual(SceneFrameClock.elapsed(previous: 92, sample: 0), 0)
         XCTAssertEqual(SceneFrameClock.elapsed(previous: 92, sample: 105), 0.25)
+    }
+
+    func testResumeAndGraphChangePreserveTheFirstPresentationInterval() {
+        var clock = SceneFrameClock()
+        clock.start(at: 0)
+        clock.advance(to: 0.03, rate: 1)
+        clock.start(at: 0.05)
+        // One missed display tick, followed by a stale callback.
+        clock.advance(to: 0.09, rate: 1)
+        clock.advance(to: 0.06, rate: 1)
+        clock.advance(to: 0.12, rate: 1)
+        XCTAssertEqual(clock.seconds, 0.12, accuracy: 1e-9)
+        clock.suspend()
+        clock.advance(to: 99, rate: 1)
+        clock.start(at: 100)
+        clock.advance(to: 100.03, rate: 2)
+        XCTAssertEqual(clock.seconds, 0.18, accuracy: 1e-9)
+        clock = SceneFrameClock()
+        clock.start(at: 102)
+        clock.advance(to: 102.03, rate: 1)
+        XCTAssertEqual(clock.seconds, 0.03, accuracy: 1e-9)
+    }
+
+    func testDesktopQueueBoundsUnfinishedSubmissionsAndRecoversOnCompletion() throws {
+        guard let gpu = MTLCreateSystemDefaultDevice(), let queue = gpu.makeCommandQueue(),
+              let gate = gpu.makeSharedEvent() else { throw XCTSkip("Requires Metal shared events") }
+        let frames = DesktopFrameQueue()
+        let first = try XCTUnwrap(queue.makeCommandBuffer())
+        let second = try XCTUnwrap(queue.makeCommandBuffer())
+        let third = try XCTUnwrap(queue.makeCommandBuffer())
+        first.encodeWaitForEvent(gate, value: 1)
+        defer { gate.signaledValue = 1 }
+        try frames.submit(first)
+        XCTAssertTrue(try frames.available())
+        try frames.submit(second)
+        XCTAssertFalse(try frames.available())
+        XCTAssertThrowsError(try frames.submit(third))
+        XCTAssertEqual(third.status, .notEnqueued)
+        gate.signaledValue = 1
+        second.waitUntilCompleted()
+        XCTAssertTrue(try frames.available())
+        try frames.submit(third)
+        third.waitUntilCompleted()
+        XCTAssertEqual(third.status, .completed)
+        XCTAssertTrue(try frames.available())
     }
 
     private func environment(_ root: URL) -> [String: String] {
@@ -49,6 +95,7 @@ final class ProviderControlTests: XCTestCase {
     func testRenderBudgetHasHysteresisAndRespectsFixedScale() throws {
         var env = ["SCENE_GUI_PROJECT": "/tmp/project.json", "KEIRA_SCENE_DYNAMIC_RESOLUTION": "1"]
         var budget = try RenderBudget(config: Launch(env))
+        XCTAssertTrue(budget.measuresGPU)
         for _ in 0..<7 { budget.observe(0.1) }
         XCTAssertEqual(budget.scale, 1)
         budget.observe(0.1)
@@ -62,6 +109,7 @@ final class ProviderControlTests: XCTestCase {
         env["KEIRA_SCENE_METALFX"] = "1"
         env["KEIRA_SCENE_METALFX_SCALE"] = "0.67"
         var fixed = try RenderBudget(config: Launch(env))
+        XCTAssertFalse(fixed.measuresGPU)
         for _ in 0..<128 { fixed.observe(1) }
         XCTAssertEqual(fixed.scale, 0.67)
     }

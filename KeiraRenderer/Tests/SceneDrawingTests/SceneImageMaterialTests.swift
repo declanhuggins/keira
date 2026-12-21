@@ -38,23 +38,24 @@ final class SceneImageMaterialTests: XCTestCase {
     }
 
     private func scene(_ shader: String, maps: [Any], flags: Object, parameters: Object,
-                       lights: [Object] = [], reflections: Bool = true) throws -> SceneComposition {
+                       lights: [Object] = [], reflections: Bool = true, effects: [Object] = []) throws -> SceneComposition {
         let material = directory.appendingPathComponent("surface.json")
         let pass: Object = ["shader": shader, "textures": maps, "combos": flags,
                             "blending": "translucent", "constantshadervalues": parameters]
         try JSONSerialization.data(withJSONObject: ["passes": [pass]]).write(to: material)
         let general: Object = ["orthogonalprojection": ["width": 24, "height": 24],
                                "ambientcolor": "0 0 0", "clearcolor": "0 1 0"]
-        let scene: Object = ["objects": [["image": "surface.json", "size": "24 24"]] + lights, "general": general]
+        let layer: Object = ["image": "surface.json", "size": "24 24", "effects": effects]
+        let scene: Object = ["objects": [layer] + lights, "general": general]
         let url = directory.appendingPathComponent("scene.json")
         try JSONSerialization.data(withJSONObject: scene).write(to: url)
         return try SceneComposition(archive: SceneArchive(manifestURL: url), reflections: reflections)
     }
 
-    private func pixel(_ scene: SceneComposition, at time: Double = 0) throws -> [UInt8] {
+    private func pixel(_ scene: SceneComposition, at time: Double = 0, x: CGFloat = 12, y: CGFloat = 12) throws -> [UInt8] {
         let image = try scene.frame(at: time, size: size, pointer: nil)
         var bytes = [UInt8](repeating: 0, count: 4)
-        context.render(image, toBitmap: &bytes, rowBytes: 4, bounds: CGRect(x: 12, y: 12, width: 1, height: 1),
+        context.render(image, toBitmap: &bytes, rowBytes: 4, bounds: CGRect(x: x, y: y, width: 1, height: 1),
                        format: .RGBA8, colorSpace: nil)
         return bytes
     }
@@ -130,14 +131,194 @@ final class SceneImageMaterialTests: XCTestCase {
         let sway = try scene("swayimage", maps: ["split.png", "white.png"], flags: [:], parameters: settings)
         for material in [scroll, flow, sway] {
             XCTAssertFalse(material.isStatic)
-            XCTAssertGreaterThan(try pixel(material)[2], 120)
-            XCTAssertGreaterThan(try pixel(material, at: 1)[0], 90)
+            XCTAssertGreaterThan(try pixel(material)[2], 200)
         }
-        let rates: Object = ["Amount": 1, "Speed": 0.25, "Speed0": 0.25, "Speed1": 0.15, "Speed2": 0.2]
-        let layers = try scene("flowimage", maps: ["white.png", "split.png", "split.png", "split.png"],
-                               flags: [:], parameters: rates)
-        XCTAssertGreaterThan(try pixel(layers)[2], 240)
-        XCTAssertGreaterThan(try pixel(layers, at: 1)[0], 240)
+        // Only a scrolling texture wraps. The flow map displaces to the right
+        // and must not pull the red stripe onto the opposite edge.
+        XCTAssertGreaterThan(try pixel(scroll, at: 1)[0], 240)
+        XCTAssertEqual(try pixel(flow, at: 1, x: 23), [0, 0, 255, 255])
+        XCTAssertGreaterThan(Int(try pixel(flow, x: 10)[0]) - Int(try pixel(flow, at: 1, x: 10)[0]), 50)
+        XCTAssertEqual(try pixel(flow, x: 10), try pixel(flow, at: 2, x: 10))
+        XCTAssertGreaterThan(Int(try pixel(sway, x: 11)[0]) - Int(try pixel(sway, at: 0.5, x: 11)[0]), 90)
         XCTAssertThrowsError(try scene("flowimage", maps: ["split.png"], flags: [:], parameters: settings))
+    }
+
+    func testFlowClampsNegativeOffsetsAndCrossfadesAtPhaseReset() throws {
+        let negative = try scene("flowimage", maps: ["split.png", "black.png"], flags: [:],
+                                 parameters: ["Amount": 2, "Speed": 0.25])
+        XCTAssertEqual(try pixel(negative, at: 1, x: 0), [255, 0, 0, 255])
+        // The contribution that jumps from maximum displacement to zero
+        // has zero weight on both sides of the restart.
+        for x in [CGFloat(12), 13, 14, 15] {
+            let before = try pixel(negative, at: 1.9999, x: x)
+            let after = try pixel(negative, at: 2.0001, x: x)
+            XCTAssertEqual(Int(before[0]), Int(after[0]), accuracy: 1)
+        }
+        let still = try scene("swayimage", maps: ["split.png", "black.png"], flags: [:],
+                              parameters: ["Amount": 4, "Speed": 1])
+        XCTAssertEqual(try pixel(still, at: 0.5, x: 11), [255, 0, 0, 255])
+        XCTAssertEqual(try pixel(still, at: 0.5, x: 12), [0, 0, 255, 255])
+    }
+
+    func testFlowMapVerticalAxisUsesTopLeftOriginAndRespectsZeroSpeed() throws {
+        let rect = CGRect(origin: .zero, size: size)
+        let bottom = CIImage(color: .red).cropped(to: CGRect(x: 0, y: 0, width: 24, height: 12))
+        let split = bottom.composited(over: CIImage(color: .blue).cropped(to: rect))
+        try context.writePNGRepresentation(of: split, to: directory.appendingPathComponent("horizontal.png"),
+                                           format: .RGBA8, colorSpace: XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)))
+        let down = try scene("flowimage", maps: ["horizontal.png", "white.png"], flags: [:],
+                             parameters: ["Amount": 1, "Speed": 0])
+        XCTAssertTrue(down.isStatic)
+        XCTAssertEqual(try pixel(down, y: 12), [255, 0, 0, 255])
+        XCTAssertEqual(try pixel(down, y: 14), [0, 0, 255, 255])
+    }
+
+    func testLayeredFlowRespectsOcclusionAndIndependentRates() throws {
+        let rates: Object = ["Amount": 1, "Speed0": 0.25, "Speed1": 0.15, "Speed2": 0.2]
+        func layered(_ middle: String, _ front: String) throws -> SceneComposition {
+            try scene("flowimage", maps: ["white.png", "red.png", middle, front], flags: [:], parameters: rates)
+        }
+        XCTAssertEqual(try pixel(layered("blue.png", "clear.png")), [0, 0, 255, 255])
+        XCTAssertEqual(try pixel(layered("clear.png", "blue.png")), [0, 0, 255, 255])
+        XCTAssertEqual(try pixel(layered("clear.png", "clear.png")), [255, 0, 0, 255])
+        let layers = try layered("blue.png", "split.png")
+        XCTAssertFalse(layers.isStatic)
+        XCTAssertGreaterThan(try pixel(layers)[2], 240)
+        XCTAssertGreaterThan(try pixel(layers, at: 0.5, x: 10)[0], 135)
+        XCTAssertEqual(try pixel(layers, x: 10), try pixel(layers, at: 2.5, x: 10))
+    }
+
+    func testShakeReadsDirectionThenTimeOffsetThenOpacity() throws {
+        func load(_ mask: String, bounds: String = "0 1") throws -> SceneComposition {
+            let settings: Object = ["speed": 1, "strength": 0.32, "bounds": bounds]
+            let pass: Object = ["constantshadervalues": settings,
+                                "textures": [NSNull(), "side.png", "black.png", mask]]
+            let effect: Object = ["file": "effects/shake/effect.json", "passes": [pass]]
+            return try scene("genericimage", maps: ["split.png"], flags: [:], parameters: [:], effects: [effect])
+        }
+        let shake = try load("white.png")
+        XCTAssertEqual(try pixel(shake, at: 0, x: 10), [255, 0, 0, 255])
+        XCTAssertEqual(try pixel(shake, at: .pi / 2, x: 10), [0, 0, 255, 255])
+        XCTAssertEqual(try pixel(shake, at: 3 * .pi / 2, x: 13), [255, 0, 0, 255])
+        XCTAssertEqual(try pixel(load("black.png"), at: .pi / 2, x: 10), [255, 0, 0, 255])
+        XCTAssertEqual(try pixel(load("white.png", bounds: "0.5 0.5"), at: .pi / 2, x: 10), [255, 0, 0, 255])
+    }
+
+    private func movement(_ name: String, _ values: Object, _ maps: [String],
+                          combos: Object = [:]) throws -> SceneComposition {
+        var textures: [Any] = [NSNull()]
+        textures.append(contentsOf: maps)
+        let pass: Object = ["constantshadervalues": values, "combos": combos, "textures": textures]
+        let effect: Object = ["file": "effects/\(name)/effect.json", "passes": [pass]]
+        return try scene("genericimage", maps: ["split.png"], flags: [:], parameters: [:], effects: [effect])
+    }
+
+    func testRG88ShakeHonorsNeutralDirectionAndIndependentChannels() throws {
+        // Real two-channel TEX data enters Core Image as gray plus alpha.
+        // A neutral vector must never drag an entire layer with it.
+        func shake(_ x: UInt8, _ y: UInt8) throws -> SceneComposition {
+            var tex = Data("TEXV0005\0TEXI0001\0".utf8)
+            func words(_ values: [UInt32]) {
+                for var word in values { withUnsafeBytes(of: &word) { tex.append(contentsOf: $0) } }
+            }
+            words([8, 2, 1, 1, 1, 1, 0])
+            tex.append(contentsOf: "TEXB0003\0".utf8)
+            words([1, .max, 1, 1, 1, 0, 0, 2])
+            tex.append(contentsOf: [x, y])
+            let name = "flow-\(x)-\(y).tex"
+            try tex.write(to: directory.appendingPathComponent(name))
+            return try movement("shake", ["strength": 0.4], [name], combos: ["DIRECTION": 1])
+        }
+        let neutral = try shake(127, 127)
+        for time in [0, Double.pi / 2, Double.pi] {
+            XCTAssertGreaterThan(try pixel(neutral, at: time, x: 12)[2], 235)
+            XCTAssertGreaterThan(try pixel(neutral, at: time, x: 11)[0], 235)
+        }
+        XCTAssertEqual(try pixel(shake(255, 127), at: .pi / 2, x: 10), [0, 0, 255, 255])
+        XCTAssertGreaterThan(try pixel(shake(127, 32), at: .pi / 2, x: 12)[2], 235)
+    }
+
+    func testShakeBoundsGateMotionAndCoverageFollowsDisplacedSource() throws {
+        let settings: Object = ["speed": 1, "strength": 0.32, "bounds": "0.994 0.997", "friction": "1 3"]
+        let forward = try movement("shake", settings, ["side.png"], combos: ["DIRECTION": 1])
+        let red: [UInt8] = [255, 0, 0, 255], blue: [UInt8] = [0, 0, 255, 255]
+        XCTAssertEqual(try pixel(forward, at: 0, x: 10), red)
+        // The rising half's cubic friction is still below the narrow window.
+        XCTAssertEqual(try pixel(forward, at: .pi / 2 - 0.05, x: 10), red)
+        XCTAssertEqual(try pixel(forward, at: .pi / 2 + 0.05, x: 10), blue)
+        XCTAssertEqual(try pixel(forward, at: .pi, x: 10), red)
+        let reverse = try movement("shake", settings, ["side.png"], combos: ["DIRECTION": 2])
+        XCTAssertEqual(try pixel(reverse, at: 0, x: 13), red)
+        // The source moves across the red-channel coverage boundary. The
+        // original texel survives even though the destination mask is white.
+        let clipped = try movement("shake", settings, ["side.png", "black.png", "split.png"],
+                                   combos: ["DIRECTION": 1])
+        XCTAssertEqual(try pixel(clipped, at: .pi / 2 + 0.05, x: 10), red)
+    }
+
+    func testWaterWavesTravelAcrossNormalizedUVAndUsePerpendicularDisplacement() throws {
+        let settings: Object = ["speed": 1, "strength": 0.32, "scale": Double.pi, "direction": 0,
+                                "speed2": 0, "scale2": 0]
+        let wave = try movement("waterwaves", settings, ["white.png"])
+        let red: [UInt8] = [255, 0, 0, 255], blue: [UInt8] = [0, 0, 255, 255]
+        XCTAssertEqual(try pixel(wave, at: 0, x: 10), blue)
+        XCTAssertEqual(try pixel(wave, at: 0, x: 10, y: 23), red)
+        XCTAssertEqual(try pixel(wave, at: .pi, x: 13), red)
+        let still = try movement("waterwaves", settings, ["white.png"], combos: ["DUALWAVES": 1])
+        XCTAssertEqual(try pixel(still, at: 0, x: 10), red)
+        let identity = try movement("waterwaves", settings, ["white.png"], combos: ["PERSPECTIVE": 1])
+        XCTAssertEqual(try pixel(identity, at: 0, x: 10), blue)
+        let masked = try movement("waterwaves", settings, ["black.png"])
+        XCTAssertEqual(try pixel(masked, x: 10), red)
+    }
+
+    func testFoliageSeparatesSpatialPhaseFromTheTimeBands() throws {
+        let settings: Object = ["speeduv": 1, "strength": 0.95, "phase": 0, "ratio": 0.03]
+        let sway = try movement("foliagesway", settings, ["white.png", "black.png"])
+        XCTAssertEqual(try pixel(sway, at: 0, x: 10), [255, 0, 0, 255])
+        XCTAssertEqual(try pixel(sway, at: .pi / 2, x: 10), [0, 0, 255, 255])
+        let noAsset = try movement("foliagesway", settings, ["white.png"])
+        XCTAssertEqual(try pixel(noAsset, at: .pi / 2, x: 10), [0, 0, 255, 255])
+    }
+
+    func testReflectionRotatesAfterFlippingAndDefaultsToAdditiveLight() throws {
+        let turn: Object = ["direction": Double.pi / 2]
+        let add = try movement("reflection", turn, ["white.png"])
+        let replace = try movement("reflection", turn, ["white.png"], combos: ["BLENDMODE": 0])
+        // The bottom half samples the right (blue) side of the image.
+        XCTAssertEqual(try pixel(add, x: 6, y: 5), [255, 0, 255, 255])
+        XCTAssertEqual(try pixel(replace, x: 6, y: 5), [0, 0, 255, 255])
+        XCTAssertEqual(try pixel(replace, x: 6, y: 18), [255, 0, 0, 255])
+        let projected = try movement("reflection", turn, ["white.png"],
+                                     combos: ["PERSPECTIVE": 1, "BLENDMODE": 0])
+        XCTAssertEqual(try pixel(projected, x: 6, y: 5), [255, 0, 0, 255])
+    }
+
+    func testSurfaceWarpSamplesOriginalPixelCentersOnlyWhenAlwaysVisible() throws {
+        // The 3:1 reduction maps output pixel 12 to source pixel 37.
+        // An intermediate mip would already have mixed away the red line.
+        let background = CIImage(color: .blue).cropped(to: CGRect(x: 0, y: 0, width: 72, height: 72))
+        let line = CIImage(color: .red).cropped(to: CGRect(x: 37, y: 0, width: 1, height: 72))
+        try context.writePNGRepresentation(of: line.composited(over: background),
+                                           to: directory.appendingPathComponent("fine.png"), format: .RGBA8,
+                                           colorSpace: XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)))
+        func load(_ visible: Any) throws -> SceneComposition {
+            let pass: Object = ["constantshadervalues": ["strength": 0], "textures": [NSNull(), "side.png"]]
+            let effect: Object = ["file": "effects/shake/effect.json", "passes": [pass], "visible": visible]
+            return try scene("genericimage", maps: ["fine.png"], flags: [:], parameters: [:], effects: [effect])
+        }
+        let fixed = try load(true)
+        XCTAssertEqual(try pixel(fixed), [255, 0, 0, 255])
+        XCTAssertEqual(try pixel(fixed, at: 1), [255, 0, 0, 255])
+        XCTAssertEqual(try pixel(fixed, x: 11), [0, 0, 255, 255])
+        let hidden = try pixel(load(false))
+        XCTAssertLessThan(hidden[0], 180)
+        let timeline: Object = ["mode": "single", "fps": 1,
+                                "keyframes": [["frame": 0, "value": 0], ["frame": 1, "value": 1]]]
+        let changing = try load(["value": 0, "animation": timeline])
+        XCTAssertEqual(try pixel(changing), hidden)
+        // A visibility track retains the original mip path on both sides
+        // of the transition, even when the surface is currently active.
+        XCTAssertLessThan(try pixel(changing, at: 1)[0], 180)
     }
 }

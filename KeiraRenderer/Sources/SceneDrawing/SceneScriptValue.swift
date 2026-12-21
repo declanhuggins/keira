@@ -91,8 +91,9 @@ enum ScriptValue: Equatable {
     }
 
     func operation(_ op: String, _ rhs: Self) throws -> Self {
-        if op == "+", isText || rhs.isText {
-            let a = try string(), b = try rhs.string()
+        if op == "+", concatenationText != nil || rhs.concatenationText != nil {
+            let a = try concatenationText ?? string()
+            let b = try rhs.concatenationText ?? rhs.string()
             guard a.utf8.count + b.utf8.count <= 4096 else { throw SceneDrawingError.budget("SceneScript text") }
             return .text(a + b)
         }
@@ -184,6 +185,16 @@ enum ScriptValue: Equatable {
 }
 
 extension ScriptValue {
+    // A clock can store its separator as a one-item literal string array.
+    // Coerce it only for addition, keeping indexing and equality unchanged.
+    private var concatenationText: String? {
+        switch self {
+        case .text(let text): return text
+        case .labels(let labels) where labels.count == 1: return labels[0]
+        default: return nil
+        }
+    }
+
     private var isText: Bool {
         if case .text = self { return true }
         return false

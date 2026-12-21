@@ -58,6 +58,13 @@ final class SpriteBatch {
 
     func append(_ image: CIImage, _ matrix: CGAffineTransform, _ tint: Vector,
                 _ opacity: Double, _ blend: Blend) throws {
+        try appendMote(image, matrix, tint, opacity, blend, .zero)
+    }
+
+    /// A zero upper edge selects the ordinary textured sprite. Keep the
+    /// soft-mask limits in the two lanes freed by sharing viewport scale.
+    func appendMote(_ image: CIImage, _ matrix: CGAffineTransform, _ tint: Vector,
+                    _ opacity: Double, _ blend: Blend, _ edges: SIMD2<Float>) throws {
         let add: Bool
         switch blend {
         case .normal: add = false
@@ -85,9 +92,10 @@ final class SpriteBatch {
         let size = image.extent.size
         let axes = SIMD4(Float(matrix.a * size.width), Float(matrix.b * size.width),
                          Float(matrix.c * size.height), Float(matrix.d * size.height))
-        let pos = SIMD4(Float(matrix.tx), Float(matrix.ty), 2 / Float(bounds.width), 2 / Float(bounds.height))
+        let pos = SIMD4(Float(matrix.tx), Float(matrix.ty), edges.x, edges.y)
+        let maxOpacity = edges.y > 0 ? 32.0 : 1.0
         let color = SIMD4(Float(tint.x.clamped(to: 0...32)), Float(tint.y.clamped(to: 0...32)),
-                          Float(tint.z.clamped(to: 0...32)), Float(opacity.clamped(to: 0...1)))
+                          Float(tint.z.clamped(to: 0...32)), Float(opacity.clamped(to: 0...maxOpacity)))
         instances.append(Instance(axes: axes, placement: pos, color: color))
     }
 }
@@ -186,6 +194,8 @@ final class SpritePass {
         }
         encoder.setFragmentTexture(backdrop, index: 1)
         encoder.setFragmentTexture(normals, index: 2)
+        var scale = SIMD2(2 / Float(batch.bounds.width), 2 / Float(batch.bounds.height))
+        encoder.setVertexBytes(&scale, length: MemoryLayout<SIMD2<Float>>.stride, index: 1)
         for (index, run) in batch.runs.enumerated() {
             let end = index + 1 < batch.runs.count ? batch.runs[index + 1].start : batch.instances.count
             var offset = Float(run.source === batch.firstTexture ? refraction : 0)
@@ -208,19 +218,27 @@ final class SpritePass {
     #include <metal_stdlib>
     using namespace metal;
     struct Sprite { float4 axes, pos, color; };
-    struct Vertex { float4 pos [[position]]; float2 uv; float4 color; };
-    vertex Vertex placeSprite(uint v [[vertex_id]], uint i [[instance_id]], device const Sprite *data [[buffer(0)]]) {
+    struct Vertex { float4 pos [[position]]; float2 uv; float4 color; float2 edges [[flat]]; };
+    vertex Vertex placeSprite(uint v [[vertex_id]], uint i [[instance_id]], device const Sprite *data [[buffer(0)]],
+                              constant float2 &scale [[buffer(1)]]) {
         Sprite s = data[i];
         float2 local = float2(v & 1, v >> 1);
         float2 pixel = s.pos.xy + local.x * s.axes.xy + local.y * s.axes.zw;
-        float2 ndc = pixel * s.pos.zw - 1;
-        return {float4(ndc.x,-ndc.y,0,1),local,s.color};
+        float2 ndc = pixel * scale - 1;
+        return {float4(ndc.x,-ndc.y,0,1),local,s.color,s.pos.zw};
     }
     fragment float4 shadeSprite(Vertex v [[stage_in]], texture2d<float> color [[texture(0)]],
                                 texture2d<float> scene [[texture(1)]], texture2d<float> normals [[texture(2)]],
                                 constant float &strength [[buffer(0)]]) {
         constexpr sampler s(address::clamp_to_edge, filter::linear);
         float4 tex = color.sample(s,v.uv);
+        if (v.edges.y > 0) {
+            float mask = v.edges.x < v.edges.y ? smoothstep(v.edges.x, v.edges.y, tex.r) : step(v.edges.y, tex.r);
+            // The texture gates both the palette and opacity. Premultiply
+            // once here for the additive pipeline and retain HDR highlights.
+            float coverage = mask * v.color.a;
+            return float4(v.color.rgb * mask * coverage, saturate(coverage));
+        }
         if (strength != 0) {
             float2 uv = v.pos.xy / float2(scene.get_width(),scene.get_height());
             float2 shift = (normals.sample(s,v.uv).rg * 2 - 1) * strength * 0.015;

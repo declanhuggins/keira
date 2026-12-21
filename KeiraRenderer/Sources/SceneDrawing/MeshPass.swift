@@ -15,6 +15,7 @@ struct SceneLight {
     private let kind: Float
     private let intensity: Track
     private let radius: Track
+    private let exponent: Track
     private let cone: Track
     private let shadow: Track
     private let volume: Track
@@ -33,6 +34,7 @@ struct SceneLight {
         intensity = try bindings.track(source, "intensity", .white)
         endpoint = try bindings.track(source, "controlpoint", .zero, count: 3)
         radius = try bindings.track(source, source["radius"] != nil ? "radius" : "range", Vector(repeating: 500))
+        exponent = try bindings.track(source, "exponent", Vector(repeating: 2))
         cone = try bindings.track(source, "angle", Vector(repeating: 45))
         let casts = try bindings.scalar(source, "castshadows", 0) != 0
         shadow = try bindings.track(source, "shadowstrength", Vector(repeating: casts ? 0.5 : 0))
@@ -41,7 +43,7 @@ struct SceneLight {
     }
 
     var isStatic: Bool {
-        intensity.isConstant && radius.isConstant && cone.isConstant && shadow.isConstant &&
+        intensity.isConstant && radius.isConstant && exponent.isConstant && cone.isConstant && shadow.isConstant &&
             volume.isConstant && endpoint.isConstant
     }
 
@@ -60,7 +62,7 @@ struct SceneLight {
         return MeshLight(positionAndKind: SIMD4(position, kind),
                          colorAndRange: SIMD4(rgb, Float(max(0.001, radius.at(time).x * scale))),
                          directionAndCone: SIMD4(direction.x, direction.y, direction.z, Float(cos(angle * .pi / 360))),
-                         effects: SIMD4(Float(opacity), Float(density), 0, 0))
+                         effects: SIMD4(Float(opacity), Float(density), Float(exponent.at(time).x.clamped(to: 0...32)), 0))
     }
 }
 
@@ -93,6 +95,26 @@ struct MeshDraw {
     var detailInAlpha = false
     var secondUV = false
     var additive = false
+    var cameraShift: CGPoint = .zero
+    var imageLighting = false
+    var tileColor = false
+    var tileNormals = false
+    var normalFormat: Int? = nil
+
+    /// 0 is absent, 1 is an RGB normal. Two-channel TEX data is decoded
+    /// to alpha/green (2) or gray/alpha (3) by SceneInput.
+    var normalEncoding: Float {
+        guard normals != nil else { return 0 }
+        switch normalFormat {
+        case 4, 6, 7: return 2
+        case 8: return 3
+        default: return 1
+        }
+    }
+
+    var program: MeshProgram?
+    var reflected = false
+    var modulation = SIMD4<Float>(repeating: 1)
 }
 
 /// A run of consecutive model layers shares a depth buffer. Image, text and
@@ -120,19 +142,28 @@ final class MeshPass {
         let height: Int
         let normal: Bool
         let mipmapped: Bool
+        let channels: Bool
     }
     private struct Uniforms {
         let model: simd_float4x4
-        let camera: simd_float4x4
-        let eye: SIMD4<Float>
-        let viewport: SIMD4<Float>
+        var camera: simd_float4x4
+        var eye: SIMD4<Float>
+        var viewport: SIMD4<Float>
         let ambient: SIMD4<Float>
         let surface: SIMD4<Float>
         let specular: SIMD4<Float>
         let emission: SIMD4<Float>
         let maps: SIMD4<Float>
+        let projection: SIMD4<Float>
         var flags: SIMD4<Float>
         var shadow: SIMD4<Float> = .zero
+        var playback: SIMD4<Float> = .zero
+        var modulation: SIMD4<Float> = .zero
+        var sky: SIMD4<Float> = .zero
+        var lightPosition: SIMD4<Float> = .zero
+        var lightColor: SIMD4<Float> = .zero
+        var spectrum = simd_float4x4(diagonal: .zero)
+        var controls = (simd_float4x4(diagonal: .zero), simd_float4x4(diagonal: .zero), simd_float4x4(diagonal: .zero))
     }
 
     private let device: MTLDevice
@@ -140,13 +171,47 @@ final class MeshPass {
     private let pipeline: MTLRenderPipelineState
     private let additivePipeline: MTLRenderPipelineState
     private let depth: MTLDepthStencilState
+    private let readOnlyDepth: MTLDepthStencilState
+    private let writeOnlyDepth: MTLDepthStencilState
     private let geometry: [Int: MTLBuffer]
     private let imagePlanes: [CGSize?]
     private var poses: [Int: MTLBuffer] = [:]
+    // Only immutable packed maps and decoded stills are retained. Keep the source alive so
+    // ObjectIdentifier cannot be reused for a different image.
+    private var maps = [UploadKey: (source: CIImage, texture: MTLTexture)]()
+    private var mapPixels = 0
     private let context: CIContext
     private let linear: CGColorSpace
 
-    init(meshes: [SceneMesh?]) throws {
+    /// A puppet often occupies only a corner of the screen. Keep the original
+    /// viewport and move it by whole pixels into a smaller transparent target.
+    static func puppetBounds(_ draws: [MeshDraw], size: CGSize) -> CGRect {
+        let canvas = CGRect(origin: .zero, size: size)
+        var lower = SIMD2<Float>(repeating: .infinity)
+        var upper = -lower
+        var remaining = 32_768
+        for draw in draws {
+            guard let pose = draw.posedVertices, pose.count <= remaining,
+                  !draw.perspective, !draw.additive, draw.program == nil else { return canvas }
+            remaining -= pose.count
+            for vertex in pose {
+                let world = draw.transform * vertex.position
+                let point = SIMD2(world.x, world.y)
+                lower = simd_min(lower, point)
+                upper = simd_max(upper, point)
+            }
+        }
+        guard all(lower .< upper), all(abs(lower) .< 16_777_216), all(abs(upper) .< 16_777_216) else { return canvas }
+        // Keep neighboring derivatives on the same 2x2 pixel grid.
+        let origin = floor(lower / 2) * 2 - 2
+        let span = ceil(upper / 2) * 2 + 2 - origin
+        let region = canvas.intersection(CGRect(x: CGFloat(origin.x), y: CGFloat(origin.y),
+                                                width: CGFloat(span.x), height: CGFloat(span.y)))
+        guard !region.isEmpty, region.width * region.height < size.width * size.height * 0.75 else { return canvas }
+        return region
+    }
+
+    init(meshes: [SceneMesh?], programs: Bool = false) throws {
         guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue(),
               let space = CGColorSpace(name: CGColorSpace.extendedLinearSRGB) else {
             throw SceneDrawingError.unsupported("3D rendering without Metal")
@@ -155,7 +220,9 @@ final class MeshPass {
         self.queue = queue
         linear = space
         context = CIContext(mtlDevice: device, options: [.cacheIntermediates: false])
-        let library = try device.makeLibrary(source: Self.shader, options: nil)
+        let fixed = programs ? VehicleShaders.source + "\n" + MolecularShaders.source + "\n" + SynthShaders.source : ""
+        let source = Self.shader.replacingOccurrences(of: "/* MATERIALS */", with: fixed)
+        let library = try device.makeLibrary(source: (programs ? "#define MESH_PROGRAMS 1\n" : "") + source, options: nil)
         let descriptor = MTLRenderPipelineDescriptor()
         descriptor.vertexFunction = library.makeFunction(name: "projectMesh")
         descriptor.fragmentFunction = library.makeFunction(name: "shadeSurface")
@@ -179,6 +246,13 @@ final class MeshPass {
             throw SceneDrawingError.invalid("depth state")
         }
         depth = state
+        test.isDepthWriteEnabled = false
+        guard let read = device.makeDepthStencilState(descriptor: test) else { throw SceneDrawingError.invalid("depth test") }
+        readOnlyDepth = read
+        test.isDepthWriteEnabled = true
+        test.depthCompareFunction = .always
+        guard let write = device.makeDepthStencilState(descriptor: test) else { throw SceneDrawingError.invalid("depth write") }
+        writeOnlyDepth = write
         var geometry: [Int: MTLBuffer] = [:]
         for (index, mesh) in meshes.enumerated() {
             guard let mesh else { continue }
@@ -195,7 +269,8 @@ final class MeshPass {
 
     func render(_ draws: [MeshDraw], size: CGSize, lights: [MeshLight], background: CIImage,
                 ambient: Vector, focalLength: Double, sampling: SceneLayerSampling = SceneLayerSampling(),
-                camera: SceneWorldCamera.View? = nil) throws -> CIImage {
+                camera: SceneWorldCamera.View? = nil, time: Double = 0, spectrum: [Float] = [],
+                sky: Vector = .zero, displayBlending: Bool = false) throws -> CIImage {
         guard size.width.rounded() == size.width, size.height.rounded() == size.height,
               let buffer = queue.makeCommandBuffer() else { throw SceneDrawingError.invalid("3D viewport") }
         // A render completes its command buffer before returning. Reuse one
@@ -221,6 +296,11 @@ final class MeshPass {
                                                                      height: Int(size.height), mipmapped: mipmapped)
             descriptor.storageMode = .private
             descriptor.usage = usage
+            if format == .depth32Float, camera == nil, device.supportsFamily(.apple1) {
+                descriptor.storageMode = .memoryless
+                if let depth = device.makeTexture(descriptor: descriptor) { return depth }
+                descriptor.storageMode = .private
+            }
             if mipmapped {
                 if let texture = device.makeTexture(descriptor: descriptor) { return texture }
                 descriptor.mipmapLevelCount = 1
@@ -230,14 +310,22 @@ final class MeshPass {
             }
             return texture
         }
+        // Packed SDR materials expect transparency, emission and subsequent
+        // bloom in display space. Keep mixed batches and HDR in linear light.
+        let encoded = displayBlending && draws.allSatisfy { $0.program != nil }
+            ? CGColorSpace(name: CGColorSpace.extendedSRGB) : nil
+        let outputColor = encoded ?? linear
         let seeded = draws.contains(where: \.additive)
-        let output = try texture(size, .rgba16Float, seeded ? [.renderTarget, .shaderRead, .shaderWrite]
+        // A projected shadow can extend beyond every source vertex.
+        let compactPose = camera == nil && !lights.contains { $0.effects.x > 0 }
+        let region = compactPose ? Self.puppetBounds(draws, size: size) : CGRect(origin: .zero, size: size)
+        let output = try texture(region.size, .rgba16Float, seeded ? [.renderTarget, .shaderRead, .shaderWrite]
                                                            : [.renderTarget, .shaderRead])
         if seeded {
             context.render(background, to: output, commandBuffer: buffer, bounds: CGRect(origin: .zero, size: size),
-                           colorSpace: linear)
+                           colorSpace: outputColor)
         }
-        let z = try texture(size, .depth32Float, .renderTarget)
+        let z = try texture(region.size, .depth32Float, .renderTarget)
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = output
         pass.colorAttachments[0].loadAction = seeded ? .load : .clear
@@ -251,7 +339,13 @@ final class MeshPass {
         // Keep the original path for batches that already fit. Even when
         // minifying, bound source work as well as actual GPU allocations.
         let needsReflection = draws.contains(where: { $0.reflection > 0 })
-        var sourcePixels = needsReflection ? 1_024 * 1_024 : 0
+        let mirrorPlane = camera != nil && draws.contains(where: { $0.reflected })
+            ? draws.first(where: { $0.program?.reflection == true })?.transform.columns.3.y : nil
+        let mirrorScale = min(1, 1024 / max(size.width, size.height))
+        let mirrorSize = CGSize(width: max(1, (size.width * mirrorScale).rounded()),
+                                height: max(1, (size.height * mirrorScale).rounded()))
+        let mirrorPixels = mirrorPlane == nil ? 0 : 2 * Int(mirrorSize.width * mirrorSize.height)
+        var sourcePixels = mirrorPixels + (needsReflection ? 1_024 * 1_024 : 0)
         for draw in draws {
             for image in [draw.color, draw.normals, draw.emissive, draw.mask, draw.lightMap].compactMap({ $0 }) {
                 let size = image.extent.integral.size
@@ -264,18 +358,25 @@ final class MeshPass {
         }
         guard sourcePixels <= 4 * Self.uploadLimit else { throw SceneDrawingError.budget("model texture filtering") }
         let compact = sourcePixels > Self.uploadLimit
-        var pixels = 0
+        var pixels = mirrorPixels
         var cached = [UploadKey: MTLTexture]()
+        var pending = [UploadKey: (source: CIImage, texture: MTLTexture)]()
+        var pendingPixels = 0
         func upload(_ input: CIImage, projected: CGSize? = nil, normal: Bool = false,
-                    albedo: Bool = false) throws -> MTLTexture {
+                    albedo: Bool = false, channels: Bool = false) throws -> MTLTexture {
             var bounds = input.extent.integral
             let size = Self.uploadSize(bounds.size, projected: compact ? projected : nil)
             let mipmapped = albedo && (projected.map { size.width > $0.width || size.height > $0.height } ?? true)
             let key = UploadKey(source: ObjectIdentifier(input), width: Int(size.width), height: Int(size.height),
-                                normal: normal, mipmapped: mipmapped)
+                                normal: normal, mipmapped: mipmapped, channels: channels)
             if let existing = cached[key] { return existing }
             pixels += key.width * key.height
             guard pixels <= Self.uploadLimit else { throw SceneDrawingError.budget("model texture samples") }
+            let retain = channels || (camera == nil && !albedo && input.cgImage != nil)
+            if retain, let map = maps[key] {
+                cached[key] = map.texture
+                return map.texture
+            }
             var image = input
             if size != bounds.size {
                 let centered = input.transformed(by: CGAffineTransform(translationX: -bounds.minX, y: -bounds.minY))
@@ -283,14 +384,27 @@ final class MeshPass {
                 bounds = CGRect(origin: .zero, size: size)
                 image = sampling.place(centered, by: scale, croppedTo: bounds)
             }
-            let result = try texture(size, .rgba16Float, [.shaderRead, .shaderWrite, .renderTarget],
+            let result = try texture(size, channels ? .rgba8Unorm : .rgba16Float, [.shaderRead, .shaderWrite, .renderTarget],
                                      mipmapped: mipmapped && sampling.reservePyramid(for: size))
-            context.render(image, to: result, commandBuffer: buffer, bounds: bounds,
-                           colorSpace: normal ? (CGColorSpace(name: CGColorSpace.sRGB) ?? linear) : linear)
+            if channels {
+                let target = CIRenderDestination(mtlTexture: result, commandBuffer: buffer)
+                target.colorSpace = CGColorSpace(name: CGColorSpace.sRGB)
+                target.alphaMode = .unpremultiplied
+                try context.startTask(toRender: image, from: bounds, to: target, at: .zero)
+            } else {
+                context.render(image, to: result, commandBuffer: buffer, bounds: bounds,
+                               colorSpace: normal ? (CGColorSpace(name: CGColorSpace.sRGB) ?? linear) : linear)
+            }
             if result.mipmapLevelCount > 1 {
                 guard let blit = buffer.makeBlitCommandEncoder() else { throw SceneDrawingError.invalid("mesh mips") }
                 blit.generateMipmaps(for: result)
                 blit.endEncoding()
+            }
+            // Charge half-float stills twice against the existing 64 MiB limit.
+            let units = key.width * key.height * (channels ? 1 : 2)
+            if retain, maps.count + pending.count < 128, mapPixels + pendingPixels + units <= 16_777_216 {
+                pending[key] = (input, result)
+                pendingPixels += units
             }
             cached[key] = result
             return result
@@ -306,9 +420,17 @@ final class MeshPass {
                           height: span.height * CGFloat(hypot(y.x, y.y) / w))
         }
         let inputs = try draws.map { draw in
+            if draw.program != nil {
+                let base = try upload(draw.color, albedo: true, channels: true)
+                let rest = try [draw.normals, draw.emissive, draw.mask].map { map in
+                    try map.map { try upload($0, albedo: true, channels: true) } ?? base
+                }
+                return [base] + rest + [base]
+            }
             let projected = projectedSize(draw)
             let base = try upload(draw.color, projected: projected, albedo: true)
-            return try [base, draw.normals.map { try upload($0, projected: projected, normal: true) } ?? base,
+            return try [base, draw.normals.map { try upload($0, projected: projected, normal: true,
+                                                  channels: draw.normalEncoding > 1) } ?? base,
                         draw.emissive.map { try upload($0, projected: projected) } ?? base,
                         draw.mask.map { try upload($0, projected: projected, normal: true) } ?? base,
                         draw.lightMap.map { try upload($0) } ?? base]
@@ -320,29 +442,24 @@ final class MeshPass {
         } else {
             reflection = nil
         }
-        guard let encoder = buffer.makeRenderCommandEncoder(descriptor: pass) else {
-            throw SceneDrawingError.invalid("mesh pass")
-        }
-        encoder.setRenderPipelineState(pipeline)
-        encoder.setDepthStencilState(depth)
         var lightBuffer = lights
         if lights.isEmpty {
             lightBuffer.append(MeshLight(positionAndKind: .zero, colorAndRange: .zero,
                                          directionAndCone: .zero, effects: .zero))
         }
-        lightBuffer.withUnsafeBytes { bytes in
-            encoder.setFragmentBytes(bytes.baseAddress!, length: bytes.count, index: 1)
-        }
-        func encode(_ draw: MeshDraw, textures: [MTLTexture], shadow: MeshLight?) throws {
+        let exhausts = draws.filter { $0.program?.id == 6 }.prefix(3)
+        let shadowLights = lights.filter { $0.effects.x > 0 }
+        guard shadowLights.count <= 4 else { throw SceneDrawingError.budget("shadow lights") }
+        var mirror: MTLTexture?
+        func encode(_ draw: MeshDraw, textures: [MTLTexture], shadow: MeshLight?,
+                    encoder: MTLRenderCommandEncoder, reflected: Bool) throws {
             guard let vertices = draw.posedVertices == nil ? geometry[draw.index] : poses[draw.index] else {
-                encoder.endEncoding()
                 throw SceneDrawingError.invalid("missing mesh")
             }
             let count = vertices.length / MemoryLayout<MeshVertex>.stride
             let range = draw.vertexRange ?? 0..<count
             guard range.lowerBound >= 0, range.upperBound <= count, !range.isEmpty,
                   range.lowerBound.isMultiple(of: 3), range.count.isMultiple(of: 3) else {
-                encoder.endEncoding()
                 throw SceneDrawingError.invalid("model surface range")
             }
             func tint(_ color: Vector, mask: Bool = false) -> SIMD4<Float> {
@@ -357,9 +474,48 @@ final class MeshPass {
                 ambient: SIMD4(Float(ambient.x), Float(ambient.y), Float(ambient.z), Float(lights.count)),
                 surface: SIMD4(Float(draw.roughness), Float(draw.metalness), Float(draw.emission), draw.lighting ? 1 : 0),
                 specular: tint(draw.specularTint, mask: draw.mask != nil), emission: tint(draw.emissiveColor),
-                maps: SIMD4(draw.lightMap == nil ? 0 : 1, draw.detailInAlpha ? 1 : 0, draw.secondUV ? 1 : 0, 0),
-                flags: SIMD4(draw.normals == nil ? 0 : 1, draw.emissive == nil ? 0 : 1, 0, Float(draw.reflection))
+                maps: SIMD4(draw.lightMap == nil ? 0 : 1, draw.detailInAlpha ? 1 : 0, draw.secondUV ? 1 : 0, draw.tileColor ? 1 : 0),
+                projection: SIMD4(Float(draw.cameraShift.x), Float(draw.cameraShift.y), draw.imageLighting ? 1 : 0, draw.tileNormals ? 1 : 0),
+                flags: SIMD4(draw.normalEncoding, draw.emissive == nil ? 0 : 1, 0, Float(draw.reflection))
             )
+            if reflected, let y = mirrorPlane {
+                var flip = simd_float4x4(diagonal: SIMD4<Float>(1, -1, 1, 1))
+                flip.columns.3.y = 2 * y
+                uniforms.camera = uniforms.camera * flip
+                uniforms.eye.y = 2 * y - uniforms.eye.y
+                uniforms.viewport.x = Float(mirrorSize.width)
+                uniforms.viewport.y = Float(mirrorSize.height)
+            }
+            if let program = draw.program, shadow == nil {
+                uniforms.playback = SIMD4(Float(time.truncatingRemainder(dividingBy: 432_000)), Float(program.id),
+                                          reflected || encoded != nil ? 1 : 0, 0)
+                uniforms.modulation = draw.modulation
+                uniforms.sky = SIMD4<Float>(sky)
+                if let light = lights.first {
+                    uniforms.lightPosition = light.positionAndKind
+                    uniforms.lightColor = light.colorAndRange
+                }
+                // Playback supplies 64 left bands followed by 64 right.
+                let stride = spectrum.count >= 64 ? 4 : 1
+                for i in 0..<min(16, spectrum.count / stride) {
+                    var sum: Float = 0
+                    for bin in spectrum[(i * stride)..<((i + 1) * stride)] where bin.isFinite {
+                        sum += min(1, max(0, bin))
+                    }
+                    uniforms.spectrum[i / 4][i % 4] = sum / Float(stride)
+                }
+                for (i, track) in program.controls.enumerated() {
+                    let v = SIMD4<Float>(track.at(time))
+                    switch i {
+                    case 0..<4: uniforms.controls.0[i] = v
+                    case 4..<8: uniforms.controls.1[i-4] = v
+                    default: uniforms.controls.2[i-8] = v
+                    }
+                }
+                if program.id == 5 {
+                    for (i, nozzle) in exhausts.enumerated() { uniforms.controls.0[i+1] = nozzle.transform.columns.3 }
+                }
+            }
             if let shadow {
                 uniforms.flags.z = shadow.effects.x
                 uniforms.shadow = shadow.positionAndKind
@@ -372,33 +528,82 @@ final class MeshPass {
             encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
             encoder.setFragmentBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 0)
             for (index, texture) in textures.enumerated() { encoder.setFragmentTexture(texture, index: index) }
+            if !reflected, draw.program?.reflection == true, let mirror {
+                encoder.setFragmentTexture(mirror, index: 1)
+            }
             encoder.setFragmentTexture(reflection ?? textures[0], index: 5)
             encoder.drawPrimitives(type: .triangle, vertexStart: range.lowerBound, vertexCount: range.count)
         }
-        let shadowLights = lights.filter { $0.effects.x > 0 }
-        guard shadowLights.count <= 4 else {
-            encoder.endEncoding()
-            throw SceneDrawingError.budget("shadow lights")
+        // Preserve layer order. Within each model draw opaque submeshes
+        // before glass so the color behind a transparent front face exists.
+        var ordered = [Int]()
+        var start = 0
+        while start < draws.count {
+            var end = start + 1
+            while end < draws.count && draws[end].index == draws[start].index { end += 1 }
+            for translucent in [false, true] {
+                ordered.append(contentsOf: (start..<end).filter { (draws[$0].program?.translucent ?? false) == translucent })
+            }
+            start = end
         }
-        // Project casters onto the wallpaper plane behind the 3D batch.
-        encoder.setDepthStencilState(nil)
-        for light in shadowLights {
-            for (draw, textures) in zip(draws, inputs) where draw.castsShadow {
-                try encode(draw, textures: textures, shadow: light)
+        func encodePass(_ descriptor: MTLRenderPassDescriptor, reflected: Bool) throws {
+            guard let encoder = buffer.makeRenderCommandEncoder(descriptor: descriptor) else {
+                throw SceneDrawingError.invalid("mesh pass")
+            }
+            defer { encoder.endEncoding() }
+            if !reflected && region.size != size {
+                encoder.setViewport(MTLViewport(originX: -region.minX, originY: -region.minY,
+                                                width: size.width, height: size.height, znear: 0, zfar: 1))
+            }
+            encoder.setRenderPipelineState(pipeline)
+            encoder.setFrontFacing(reflected ? .counterClockwise : .clockwise)
+            lightBuffer.withUnsafeBytes { bytes in
+                encoder.setFragmentBytes(bytes.baseAddress!, length: bytes.count, index: 1)
+            }
+            if !reflected {
+                for light in shadowLights {
+                    for (draw, textures) in zip(draws, inputs) where draw.castsShadow {
+                        try encode(draw, textures: textures, shadow: light, encoder: encoder, reflected: false)
+                    }
+                }
+            }
+            for index in ordered {
+                let draw = draws[index], textures = inputs[index]
+                if reflected && (!draw.reflected || draw.program?.reflection == true) { continue }
+                encoder.setRenderPipelineState(draw.additive ? additivePipeline : pipeline)
+                let test = draw.program?.testsDepth ?? true
+                let write = draw.program?.writesDepth ?? true
+                encoder.setDepthStencilState(test ? (write ? depth : readOnlyDepth) : (write ? writeOnlyDepth : nil))
+                encoder.setCullMode(draw.program?.cullsBack == true ? .back : .none)
+                try encode(draw, textures: textures, shadow: nil, encoder: encoder, reflected: reflected)
             }
         }
-        encoder.setDepthStencilState(depth)
-        for (draw, textures) in zip(draws, inputs) {
-            encoder.setRenderPipelineState(draw.additive ? additivePipeline : pipeline)
-            try encode(draw, textures: textures, shadow: nil)
+        if mirrorPlane != nil {
+            // One non-recursive, bounded pass in the same command buffer.
+            // Only explicitly reflected objects contribute to the horizontal plane.
+            let descriptor = MTLRenderPassDescriptor()
+            mirror = try texture(mirrorSize, .rgba16Float, [.renderTarget, .shaderRead])
+            descriptor.colorAttachments[0].texture = mirror
+            descriptor.colorAttachments[0].loadAction = .clear
+            descriptor.colorAttachments[0].storeAction = .store
+            descriptor.depthAttachment.texture = try texture(mirrorSize, .depth32Float, .renderTarget)
+            descriptor.depthAttachment.loadAction = .clear
+            descriptor.depthAttachment.clearDepth = 1
+            descriptor.depthAttachment.storeAction = .dontCare
+            try encodePass(descriptor, reflected: true)
         }
-        encoder.endEncoding()
+        try encodePass(pass, reflected: false)
         buffer.commit()
         buffer.waitUntilCompleted()
-        guard buffer.status == .completed, let image = CIImage(mtlTexture: output, options: [.colorSpace: linear]) else {
+        guard buffer.status == .completed, let image = CIImage(mtlTexture: output, options: [.colorSpace: outputColor]) else {
             throw SceneDrawingError.invalid("Metal mesh output")
         }
-        return image
+        if !pending.isEmpty {
+            maps.merge(pending) { old, _ in old }
+            mapPixels += pendingPixels
+        }
+        if region.origin == .zero { return image }
+        return image.transformed(by: CGAffineTransform(translationX: region.minX, y: region.minY))
     }
 
     // Only this fixed application source is compiled. No project-supplied code,
@@ -407,7 +612,14 @@ final class MeshPass {
     #include <metal_stdlib>
     using namespace metal;
     struct Vertex { float4 point, normal, uv; };
-    struct Params { float4x4 model, camera; float4 eye, viewport, ambient, surface, specular, emission, maps, flags, shadow; };
+    struct Params {
+        float4x4 model, camera;
+        float4 eye, viewport, ambient, surface, specular, emission, maps, projection, flags, shadow;
+        float time, program, displayOutput, padding;
+        float4 modulation, sky, lightPosition, lightColor;
+        float spectrum[16];
+        float4 controls[12];
+    };
     struct Light { float4 positionKind, colorRange, directionCone, effects; };
     struct Raster {
         float4 clip [[position]];
@@ -416,7 +628,10 @@ final class MeshPass {
         float2 uv;
         float2 lightUV;
         float coverage;
+        float3 local;
+        float4 extra;
     };
+    /* MATERIALS */
     vertex Raster projectMesh(uint id [[vertex_id]], device const Vertex *vertices [[buffer(0)]],
                               constant Params &p [[buffer(1)]]) {
         Vertex v = vertices[id];
@@ -434,7 +649,16 @@ final class MeshPass {
         float w = p.viewport.w > 0 ? 1.0 - world.z / p.viewport.z : 1.0;
         float depth = p.viewport.w > 0 ? w - 0.1 / p.viewport.z : 0.5 - world.z / 200000.0;
         float4 clip = p.eye.w > 0 ? p.camera * float4(world, 1) : float4(normalized.x, -normalized.y, depth, w);
-        return {clip, world, n, v.uv.xy, v.uv.zw, 1 - v.normal.w};
+        // Camera movement affects projection, never the light-to-surface vector.
+        world.xy -= p.projection.xy;
+        Raster f = {clip, world, n, v.uv.xy, v.uv.zw, 1 - v.normal.w, v.point.xyz, float4(0)};
+    #if MESH_PROGRAMS
+        int code = int(p.program);
+        if (code >= 40) synthVertex(code, v, p, f);
+        else if (code >= 20) molecularVertex(code, v, p, f);
+        else if (code > 0) vehicleVertex(code, v, p, f);
+    #endif
+        return f;
     }
 
     fragment float4 shadeSurface(Raster f [[stage_in]], constant Params &p [[buffer(0)]],
@@ -442,9 +666,29 @@ final class MeshPass {
                                  texture2d<float> normals [[texture(1)]], texture2d<float> emission [[texture(2)]],
                                  texture2d<float> mask [[texture(3)]], texture2d<float> lightMap [[texture(4)]],
                                  texture2d<float> background [[texture(5)]]) {
+    #if MESH_PROGRAMS
+        int code = int(p.program);
+        if (code > 0) {
+            float4 value;
+            if (code >= 40) value = synthColor(code, f, p, albedo, normals, emission, mask);
+            else if (code >= 20) value = molecularColor(code, f, p, albedo, normals, emission, mask);
+            else value = vehicleColor(code, f, p, albedo, normals, emission, mask);
+            value *= p.modulation;
+            if (!all(isfinite(value))) discard_fragment();
+            float opacity = saturate(value.a * f.coverage);
+            if (opacity < 0.0001f) discard_fragment();
+            float3 rgb = clamp(value.rgb, 0.0f, 64.0f);
+            if (p.displayOutput > 0) return float4(rgb * opacity, opacity);
+            float3 linear = select(pow((rgb + 0.055f) / 1.055f, float3(2.4f)), rgb / 12.92f, rgb <= 0.04045f);
+            return float4(linear * opacity, opacity);
+        }
+    #endif
         constexpr sampler linearSampler(coord::normalized, address::clamp_to_edge, filter::linear);
         constexpr sampler albedoSampler(coord::normalized, address::clamp_to_edge, filter::linear, mip_filter::linear);
-        float4 texel = albedo.sample(albedoSampler, f.uv);
+        // Repeating model surfaces often span several tiles. Use sampler
+        // addressing so derivatives and bilinear taps survive a tile seam.
+        constexpr sampler tiled(coord::normalized, address::repeat, filter::linear, mip_filter::linear);
+        float4 texel = p.maps.w > 0 ? albedo.sample(tiled, f.uv) : albedo.sample(albedoSampler, f.uv);
         float3 dx = dfdx(f.world), dy = dfdy(f.world);
         float2 du = dfdx(f.uv), dv = dfdy(f.uv);
         float opacity = (p.maps.y > 0 ? 1.0f : texel.a) * f.coverage;
@@ -452,6 +696,13 @@ final class MeshPass {
         if (opacity < 0.0001) discard_fragment();
         if (p.flags.z > 0) return float4(0, 0, 0, opacity * p.flags.z);
         float3 base = texel.rgb / max(texel.a, 0.0001);
+        bool imageLight = p.projection.z > 0 && p.surface.w > 0;
+        // Flat image lighting operates on authored color values. The shared
+        // render target and 3D materials use linear light.
+        if (imageLight) {
+            base = select(1.055f * pow(max(base, 0.0f), float3(1.0f / 2.4f)) - 0.055f,
+                          12.92f * base, base <= 0.0031308f);
+        }
         // The generic image material packs its reflection and emission
         // controls into a single map. CI renders premultiplied RGBA.
         float4 controls = p.specular.w > 0 ? mask.sample(linearSampler, f.uv) : float4(1);
@@ -463,7 +714,15 @@ final class MeshPass {
             if (abs(det) > 1e-12 && length(tangent) > 1e-12) {
                 tangent = normalize(tangent) * sign(det);
                 float3 bitangent = normalize(cross(n, tangent));
-                float3 local = normals.sample(linearSampler, f.uv).xyz * 2.0 - 1.0;
+                float4 mapped = p.projection.w > 0 ? normals.sample(tiled, f.uv) : normals.sample(linearSampler, f.uv);
+                float3 local = mapped.xyz * 2.0 - 1.0;
+                if (p.flags.x > 1) {
+                    // Packed maps are sampled unpremultiplied. Their alpha is
+                    // a slope, not surface coverage. Rebuild the positive Z.
+                    float2 slopes = (p.flags.x == 2 ? mapped.ag : mapped.ra) * 2 - 1;
+                    local = float3(slopes, sqrt(saturate(1 - dot(slopes, slopes))));
+                    if (dot(bitangent, (dy * du.x - dx * dv.x) * sign(det)) < 0) bitangent = -bitangent;
+                }
                 n = normalize(float3x3(tangent, bitangent, n) * local);
             }
         }
@@ -472,7 +731,11 @@ final class MeshPass {
         float metalness = saturate(p.surface.y);
         float3 indirect = p.maps.x > 0 ? lightMap.sample(linearSampler, p.maps.z > 0 ? f.lightUV : f.uv).rgb
                                        : p.ambient.xyz;
-        float3 result = p.surface.w > 0 ? base * indirect : base;
+        // In lit world models the light map masks the direct lighting too.
+        // Preserve its baked contribution for metal, which has no diffuse
+        // lobe. A scene without lights still uses the map on its own.
+        bool baked = p.eye.w > 0 && p.maps.x > 0 && p.ambient.w > 0 && p.surface.w > 0;
+        float3 result = p.surface.w > 0 ? base * (baked ? p.ambient.rgb + metalness : indirect) : base;
         for (int i = 0; i < int(p.ambient.w) && p.surface.w > 0; ++i) {
             Light light = lights[i];
             float3 direction = light.directionCone.xyz;
@@ -488,7 +751,7 @@ final class MeshPass {
                 float dist = max(length(delta), 0.0001);
                 direction = delta / dist;
                 float range = saturate(1 - dist / light.colorRange.w);
-                weight = range * range;
+                weight = range > 0 ? pow(range, light.effects.z) : 0;
                 if (light.positionKind.w == 2) {
                     float cutoff = light.directionCone.w;
                     weight *= smoothstep(cutoff, mix(cutoff, 1.0f, 0.25f), dot(direction, light.directionCone.xyz));
@@ -520,8 +783,24 @@ final class MeshPass {
             float spec = pow(saturate(dot(n, h)), max(2.0f, 2.0f / (roughness * roughness) - 2.0f));
             float3 reflectance = mix(float3(0.04), base, metalness);
             float3 fresnel = reflectance + (1 - reflectance) * pow(1.0f - saturate(dot(view, h)), 5.0f);
-            result += (base * (1 - metalness) + fresnel * spec * p.specular.rgb * detail)
-                      * light.colorRange.xyz * (cosine * weight);
+            float3 diffuse = base * (1 - metalness);
+            if (imageLight) {
+                // Lambert diffuse plus a normalized GGX lobe. Use the Smith
+                // visibility term to keep grazing point lights well behaved.
+                float a2 = powr(roughness, 4.0f);
+                float nh = saturate(dot(n,h)), nv = saturate(dot(n,view));
+                float d = nh * nh * (a2 - 1) + 1;
+                float visibility = nv * sqrt(a2 + (1 - a2) * cosine * cosine)
+                                 + cosine * sqrt(a2 + (1 - a2) * nv * nv);
+                spec = a2 / max(2 * M_PI_F * d * d * visibility, 1e-8f);
+                diffuse *= (1 - fresnel) / M_PI_F;
+            }
+            result += (diffuse + fresnel * spec * p.specular.rgb * detail) * light.colorRange.xyz * (cosine * weight);
+        }
+        if (baked) result *= indirect;
+        if (imageLight) {
+            result = select(pow((max(result, 0.0f) + 0.055f) / 1.055f, float3(2.4f)),
+                            result / 12.92f, result <= 0.04045f);
         }
         if (p.flags.w > 0) {
             float3 reflected = reflect(-view, n);

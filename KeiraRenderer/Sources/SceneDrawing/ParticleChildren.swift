@@ -40,6 +40,8 @@ struct ParticleChild {
     var hasMovement: Bool { system.hasMovement }
     var usesSpectrum: Bool { system.usesSpectrum }
     private let placement: CGAffineTransform
+    private let depth: Double
+    private let depthScale: Double
     private let probability: Double
 
     init(system: SpriteSystem, item: Object, parentCount: Int, bindings: Bindings) throws {
@@ -59,6 +61,8 @@ struct ParticleChild {
         }
         self.system = system
         self.mode = mode
+        depth = origin.z
+        depthScale = scale.z
         probability = chance > 1 ? chance * 0.01 : chance
         instances = mode == .independent ? 1 : min(parentCount, count)
         placement = CGAffineTransform(translationX: origin.x, y: origin.y)
@@ -67,7 +71,8 @@ struct ParticleChild {
 
     func draw(events: ParticleEvents, time: Double, transform: CGAffineTransform,
               canvas: inout CIImage, pointer: CGPoint?, spectrum: [Float], wind: CGSize,
-              instance: UInt64, budget: ParticleFrameBudget, sink: ParticleSink?) throws -> Bool {
+              instance: UInt64, appearance: ParticleAppearance, budget: ParticleFrameBudget,
+              sink: ParticleSink?, world: WorldParticleProjection?) throws -> Bool {
         guard instances > 0, probability > 0 else { return false }
         let material = system.material
         func render(at point: Vector, age: Double, key: UInt64, into canvas: inout CIImage) throws -> Bool {
@@ -78,7 +83,8 @@ struct ParticleChild {
                 .tint(material.tint * material.brightness, alpha: material.alpha)
             return try system.draw(image, time: age, transform: matrix, blend: material.blend,
                                    canvas: &canvas, pointer: pointer, spectrum: spectrum, wind: wind,
-                                   budget: budget, sink: sink, instance: key)
+                                   budget: budget, sink: sink, instance: key, inherited: appearance,
+                                   world: world?.child(offset: point.z + depth, scale: depthScale))
         }
         if mode == .independent {
             return try render(at: .zero, age: time, key: instance, into: &canvas)

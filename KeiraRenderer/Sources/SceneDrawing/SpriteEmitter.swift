@@ -2,6 +2,26 @@
 
 import CoreImage
 
+typealias MoteSink = (CIImage, CGAffineTransform, Vector, Double, Blend, SIMD2<Float>) throws -> Void
+
+extension MoteProgram {
+    func shade(red: Double, z: Double, depth: SIMD2<Double>) -> (tint: Vector, edges: SIMD2<Float>) {
+        let unit = (worldBlur ? (depth.x + depth.y * z) / 500 + 0.5 : (z + 1) / 2).clamped(to: 0...1)
+        let focus = unit * unit * (3 - 2 * unit)
+        let width = Float(worldBlur ? 0.5 * focus * focus * focus : 0.4 * focus)
+        let edges = SIMD2((worldBlur ? 0.5 : 0.4) - width, 0.5 + width)
+        return (first + (second - first) * red, edges)
+    }
+}
+
+/// The host layer controls the appearance of the entire particle hierarchy.
+/// Sample it once at scene time, even for children running on an event clock.
+struct ParticleAppearance {
+    let size: Double
+    let opacity: Double
+    let tint: Vector
+}
+
 struct SpriteSystem {
     let material: Material
     let capacity: Int
@@ -10,6 +30,9 @@ struct SpriteSystem {
     private let rope: ParticleRope?
     private let drawsHead: Bool
     private let children: [ParticleChild]
+    private let sizeTrack: Track
+    private let opacityTrack: Track
+    private let colorTrack: Track
     var hasMovement: Bool {
         emitters.contains(where: \.hasMovement) || children.contains(where: \.hasMovement)
     }
@@ -50,8 +73,20 @@ struct SpriteSystem {
             throw SceneDrawingError.invalid("particle material")
         }
         material = try resources.material(reference, bindings: bindings)
+        if material.mote != nil, !ancestors.isEmpty || style != "sprite" || drawsHead {
+            throw SceneDrawingError.unsupported("particle palette renderer")
+        }
+        let instance = layer["instanceoverride"] as? Object ?? [:]
+        let overrides = try bindings.scalar(instance, "enabled", 1) == 0 ? [:] : instance
+        let appearance = ancestors.isEmpty ? overrides : [:]
+        sizeTrack = try bindings.track(appearance, "size", .white)
+        opacityTrack = try bindings.track(appearance, "alpha", .white)
+        let hasPicker = appearance["colorn"] != nil
+        colorTrack = try bindings.track(appearance, hasPicker ? "colorn" : "color", .white, count: 3)
+        guard (0...1000).contains(sizeTrack.at(0).x) else { throw SceneDrawingError.budget("particle size") }
         emitters = try emissions.enumerated().map { index, emission in
-            try SpriteEmitter(spec, emission: emission, index: index, layer: layer, bindings: bindings)
+            try SpriteEmitter(spec, emission: emission, index: index, layer: layer, bindings: bindings,
+                              overrides: overrides, hasPicker: hasPicker)
         }
         let parentCount = emitters.reduce(0) { $0 + $1.capacity }
         guard try Double(parentCount) <= bindings.scalar(spec, "maxcount", 1000) else {
@@ -81,7 +116,12 @@ struct SpriteSystem {
     func draw(_ source: CIImage, time: Double, transform: CGAffineTransform,
               blend: Blend, canvas: inout CIImage, pointer: CGPoint? = nil,
               spectrum: [Float] = [], wind: CGSize = .zero, budget: ParticleFrameBudget = ParticleFrameBudget(),
-              sink: ParticleSink? = nil, instance: UInt64 = 0) throws -> Bool {
+              sink: ParticleSink? = nil, instance: UInt64 = 0, inherited: ParticleAppearance? = nil,
+              world: WorldParticleProjection? = nil, moteDepth: SIMD2<Double> = SIMD2(0, 1),
+              moteSink: MoteSink? = nil) throws -> Bool {
+        guard time.isFinite, (0...1e12).contains(time) else { throw SceneDrawingError.invalid("particle time") }
+        let appearance = inherited ?? ParticleAppearance(size: sizeTrack.at(time).x, opacity: opacityTrack.at(time).x,
+                                                         tint: SpriteEmitter.pickerRGB(colorTrack.at(time)))
         var drew = false
         let local = pointer.map { $0.applying(transform.inverted()) }.map { Vector($0.x, $0.y, 0, 0) }
         let acceleration = wind.applying(transform.inverted())
@@ -94,22 +134,28 @@ struct SpriteSystem {
                 var none = ParticleEvents([])
                 if try emitter.draw(source, time: time, transform: transform, spriteScale: material.spriteScale,
                                     blend: blend, canvas: &canvas, trail: nil, rope: nil, pointer: local,
-                                    instance: instance, events: &none, spectrum: spectrum, wind: localWind,
-                                    budget: budget, sink: sink) {
+                                    instance: instance, appearance: appearance, events: &none, spectrum: spectrum,
+                                    wind: localWind, budget: budget, sink: sink, world: world) {
                     drew = true
                 }
             }
             if try emitter.draw(source, time: time, transform: transform, spriteScale: material.spriteScale,
                                 blend: blend, canvas: &canvas, trail: trail, rope: rope, pointer: local,
-                                instance: instance, events: &events, spectrum: spectrum, wind: localWind,
-                                budget: budget, sink: sink) {
+                                instance: instance, appearance: appearance, events: &events, spectrum: spectrum,
+                                wind: localWind, budget: budget, sink: sink, world: world,
+                                mote: material.mote, moteDepth: moteDepth, moteSink: moteSink) {
                 drew = true
             }
         }
+        guard !children.isEmpty else { return drew }
+        // Inherited picker RGB modulates the child's own random color.
+        // Convert it once even if an event starts another child system.
+        let childAppearance = inherited ?? ParticleAppearance(size: appearance.size, opacity: appearance.opacity,
+                                                              tint: appearance.tint * appearance.tint)
         for child in children {
             if try child.draw(events: events, time: time, transform: transform, canvas: &canvas,
                               pointer: pointer, spectrum: spectrum, wind: wind,
-                              instance: instance, budget: budget, sink: sink) {
+                              instance: instance, appearance: childAppearance, budget: budget, sink: sink, world: world) {
                 drew = true
             }
         }
@@ -120,7 +166,7 @@ struct SpriteSystem {
 /// Evaluate a bounded window of particle births at an absolute time. Seeking, dropping
 /// frames and changing the display rate do not accumulate simulation error.
 private struct SpriteEmitter {
-    private static func pickerRGB(_ raw: Vector) -> Vector {
+    static func pickerRGB(_ raw: Vector) -> Vector {
         let scale: Double = max(raw.x, raw.y, raw.z) > 1 ? 255 : 1
         return Vector(raw.x / scale, raw.y / scale, raw.z / scale, 1)
     }
@@ -199,12 +245,8 @@ private struct SpriteEmitter {
     private let duration: Double
     private let burst: Int
     private let seed: UInt64
-    private let sizeTrack: Track
     private let speedMultiplier: Double
     private let lifetimeMultiplier: Double
-    private let opacityTrack: Track
-    private let colorTrack: Track
-    private let hasPicker: Bool
     private var fixedSwatch: Vector?
     private var lifetime = Range(Vector(repeating: 1))
     private var size = Range(Vector(repeating: 8))
@@ -234,7 +276,8 @@ private struct SpriteEmitter {
         fields.contains { $0.audio != nil } || vortices.contains { $0.audio != nil }
     }
 
-    init(_ spec: Object, emission: Object, index: Int, layer: Object, bindings: Bindings) throws {
+    init(_ spec: Object, emission: Object, index: Int, layer: Object, bindings: Bindings,
+         overrides: Object, hasPicker: Bool) throws {
         let name = try emission.text("name").lowercased()
         switch name {
         case "boxrandom", "box": sphere = false
@@ -246,7 +289,8 @@ private struct SpriteEmitter {
         // Legacy projects may use arbitrary signed magnitudes. Only
         // direction matters; they must never scale the spawn radius.
         let rawSign = try bindings.vector(emission, "sign")
-        sign = Vector(rawSign.x == 0 ? 0 : (rawSign.x > 0 ? 1 : -1), rawSign.y == 0 ? 0 : (rawSign.y > 0 ? 1 : -1), 0, 0)
+        func direction(_ x: Double) -> Double { x == 0 ? 0 : (x > 0 ? 1 : -1) }
+        sign = Vector(direction(rawSign.x), direction(rawSign.y), direction(rawSign.z), 0)
         cone = try bindings.scalar(emission, "cone")
         guard (0...1).contains(cone) else {
             throw SceneDrawingError.invalid("particle cone or sign")
@@ -258,14 +302,8 @@ private struct SpriteEmitter {
             ? Range(low: -span.high, high: span.high, exponent: span.exponent) : span
         radialSpeed = try Range(emission, bindings: bindings, prefix: "speed")
         seed = UInt64(abs(try bindings.scalar(layer, "id", 1))) &+ 1 &+ UInt64(index) &* 0x2545F4914F6CDD1D
-        let instance = layer["instanceoverride"] as? Object ?? [:]
-        let overrides = try bindings.scalar(instance, "enabled", 1) == 0 ? [:] : instance
-        sizeTrack = try bindings.track(overrides, "size", .white)
         speedMultiplier = try bindings.scalar(overrides, "speed", 1)
         lifetimeMultiplier = try bindings.scalar(overrides, "lifetime", 1)
-        opacityTrack = try bindings.track(overrides, "alpha", .white)
-        hasPicker = overrides["colorn"] != nil
-        colorTrack = try bindings.track(overrides, hasPicker ? "colorn" : "color", .white, count: 3)
         let count: Double
         if let setting = overrides["count"] as? Object, let animation = setting["animation"] as? Object {
             try setting.rejectActive(["script"])
@@ -291,7 +329,7 @@ private struct SpriteEmitter {
         let requestedBurst = try bindings.scalar(emission, "instantaneous")
         // These are requested attempts. Only live slots will be simulated.
         guard rate >= 0, requestedBurst >= 0, duration >= 0, count >= 0,
-              (0...100).contains(lifetimeMultiplier), (0...1000).contains(sizeTrack.at(0).x),
+              (0...100).contains(lifetimeMultiplier),
               abs(speedMultiplier) <= 100 else { throw SceneDrawingError.budget("particle emission") }
         burst = Int(requestedBurst)
         for item in try spec.objects("initializer", limit: 24) {
@@ -347,8 +385,8 @@ private struct SpriteEmitter {
                 guard forces.count < 8 else { throw SceneDrawingError.budget("particle forces") }
                 forces.append(try ParticleAttraction(item, system: spec, bindings: bindings))
             case "alphafade":
-                fadeIn = try bindings.scalar(item, "fadeintime", 0.1).clamped(to: 0...1)
-                fadeOut = try bindings.scalar(item, "fadeouttime", 0.9).clamped(to: fadeIn...1)
+                fadeIn = try bindings.scalar(item, "fadeintime", 0.5).clamped(to: 0...1)
+                fadeOut = try bindings.scalar(item, "fadeouttime", 0.5).clamped(to: fadeIn...1)
             case "sizechange": sizeChange = try Change(item, bindings: bindings)
             case "colorchange": colorChange = try Change(item, bindings: bindings)
             case "alphachange": alphaChange = try Change(item, bindings: bindings)
@@ -390,9 +428,11 @@ private struct SpriteEmitter {
     func draw(_ source: CIImage, time: Double, transform: CGAffineTransform,
               spriteScale: Double, blend: Blend, canvas: inout CIImage, trail: SpriteTrail?,
               rope: ParticleRope?, pointer: Vector?,
-              instance: UInt64, events: inout ParticleEvents, spectrum: [Float], wind: Vector,
-              budget: ParticleFrameBudget, sink: ParticleSink?) throws -> Bool {
-        guard time.isFinite, (0...1e12).contains(time) else { throw SceneDrawingError.invalid("particle time") }
+              instance: UInt64, appearance: ParticleAppearance, events: inout ParticleEvents,
+              spectrum: [Float], wind: Vector,
+              budget: ParticleFrameBudget, sink: ParticleSink?, world: WorldParticleProjection?,
+              mote: MoteProgram? = nil, moteDepth: SIMD2<Double> = SIMD2(0, 1),
+              moteSink: MoteSink? = nil) throws -> Bool {
         guard clockScale > 0 else { return false }
         let elapsed = time * clockScale - delay
         guard elapsed.isFinite, elapsed <= 1e12 else { throw SceneDrawingError.invalid("particle clock") }
@@ -420,14 +460,11 @@ private struct SpriteEmitter {
         }
         let births = ParticleBirths(attempts: attempts, burst: burst, capacity: capacity, period: birthPeriod)
         let output = canvas.extent
-        // Instance overrides follow scene time, independently of each
-        // particle's lifetime, start delay and speed multiplier.
-        let opacityMultiplier = opacityTrack.at(time).x
-        let sizeMultiplier = sizeTrack.at(time).x
+        let opacityMultiplier = appearance.opacity
+        let sizeMultiplier = appearance.size
         guard sizeMultiplier.isFinite, sizeMultiplier <= 1000 else { throw SceneDrawingError.budget("particle size") }
         if !events.enabled && (sizeMultiplier <= 0 || opacityMultiplier <= 0) { return false }
-        let selected = colorTrack.at(time)
-        var colorMultiplier = Self.pickerRGB(selected)
+        var colorMultiplier = appearance.tint
         if let fixedSwatch {
             // Preserve the authored 8-bit swatch while the picker matches it.
             let differs = (0..<3).contains { abs(fixedSwatch[$0] - colorMultiplier[$0]) > 1.0 / 255 }
@@ -504,15 +541,34 @@ private struct SpriteEmitter {
                 // heading even at zero radius so a point emitter can spray.
                 let draw = random.next()
                 let angle = cone == 0 ? 2 * .pi * draw : .pi * (2 * draw - 1) * (1 - cone)
-                var direction = Vector(cos(angle), sin(angle), 0, 0) * directions
+                var direction = Vector(cos(angle), sin(angle), 0, 0)
+                if (world != nil || mote != nil) && directions.z != 0 {
+                    // A full sphere has uniform polar height. A two-axis
+                    // emitter stays on its authored disk.
+                    if directions.x != 0 && directions.y != 0 {
+                        let height = 2 * random.next() - 1
+                        let ring = sqrt(max(0, 1 - height * height))
+                        direction = Vector(direction.x * ring, direction.y * ring, height, 0)
+                        let inner = distance.low.x, outer = distance.high.x
+                        if outer > inner, inner >= 0 {
+                            let t = (position.x - inner) / (outer - inner)
+                            position.x = cbrt(inner * inner * inner * (1 - t) + outer * outer * outer * t)
+                        }
+                    } else {
+                        direction.z = directions.x == 0 ? direction.x : direction.y
+                    }
+                }
+                direction *= directions
                 if sign.x != 0 { direction.x = abs(direction.x) * sign.x }
                 if sign.y != 0 { direction.y = abs(direction.y) * sign.y }
+                if sign.z != 0 { direction.z = abs(direction.z) * sign.z }
                 heading = direction
                 position = direction * position.x
             } else {
                 position *= directions
                 if sign.x != 0 { position.x = abs(position.x) * sign.x }
                 if sign.y != 0 { position.y = abs(position.y) * sign.y }
+                if world != nil, sign.z != 0 { position.z = abs(position.z) * sign.z }
                 heading = position
             }
             let sequenceSpeed = sequence?.apply(birth: birth, pointer: pointer,
@@ -524,7 +580,8 @@ private struct SpriteEmitter {
             let spawn = position + offset
             var speed = Vector.zero
             if gravity != nil {
-                let unit = heading / max(0.0001, hypot(heading.x, heading.y))
+                let planar = hypot(heading.x, heading.y)
+                let unit = heading / max(0.0001, world == nil ? planar : hypot(planar, heading.z))
                 speed = velocity.sample(&random) + unit * radialSpeed.sample(&random).x + sequenceSpeed
                 for gust in gusts { speed += gust.sample(birth: start, random: &motion) }
                 speed *= speedMultiplier
@@ -610,15 +667,26 @@ private struct SpriteEmitter {
                 continue
             }
             guard alpha > 0 else { continue }
+            let center: CGAffineTransform
+            let tangent: CGPoint
+            if let world {
+                guard let visible = world.billboard(at: position, velocity: trail == nil ? nil : current,
+                                                    transform: transform) else { continue }
+                center = visible.placement
+                tangent = visible.velocity
+            } else {
+                center = transform.translatedBy(x: position.x, y: position.y)
+                tangent = CGPoint(x: current.x, y: current.y)
+            }
             let scale = diameter * spriteScale / source.extent.width
             var stretch = 1.0
             if let trail {
-                let speed = hypot(current.x, current.y)
+                let speed = hypot(tangent.x, tangent.y)
                 stretch = trail.stretch(at: speed)
-                if speed > 1e-6 { angle += atan2(-current.x, current.y) * 180 / .pi }
+                if speed > 1e-6 { angle += atan2(-tangent.x, tangent.y) * 180 / .pi }
             }
             guard stretch > 0 else { continue }
-            let placement = transform.translatedBy(x: position.x, y: position.y)
+            let placement = center
                 .rotated(by: angle * .pi / 180).scaledBy(x: scale, y: scale * stretch)
                 .translatedBy(x: -source.extent.midX, y: -source.extent.midY)
             let bounds = source.extent.applying(placement)
@@ -626,7 +694,11 @@ private struct SpriteEmitter {
             guard bounds.width < 16_777_216, bounds.height < 16_777_216 else {
                 throw SceneDrawingError.budget("particle coverage")
             }
-            if let sink {
+            if let mote {
+                guard let moteSink else { throw SceneDrawingError.unsupported("particle palette without Metal") }
+                let sample = mote.shade(red: tint.x, z: position.z, depth: moteDepth)
+                try moteSink(source, placement, sample.tint, alpha * 0.5, blend, sample.edges)
+            } else if let sink {
                 try sink(source, placement, tint, alpha, blend)
             } else {
                 let sprite = source.tint(tint, alpha: alpha)

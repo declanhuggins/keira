@@ -6,7 +6,8 @@ import XCTest
 @testable import SceneDrawing
 
 final class ParticleChildTests: XCTestCase {
-    private func system(_ children: [Object], burst: Int = 1, nested: [Object] = []) throws -> SpriteSystem {
+    private func system(_ children: [Object], burst: Int = 1, nested: [Object] = [],
+                        instance: Object = [:], fade: Object? = nil) throws -> SpriteSystem {
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -14,17 +15,20 @@ final class ParticleChildTests: XCTestCase {
         try CIContext().writePNGRepresentation(of: stamp, to: folder.appending(path: "sprite.png"), format: .RGBA8,
                                                colorSpace: XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)))
         func write(_ name: String, count: Int, links: [Object], speed: Int) throws {
+            var operators: [Object] = [["name": "movement"]]
+            if let fade { operators.append(fade) }
             let spec: Object = [
                 "emitter": [["name": "boxrandom", "rate": 0, "instantaneous": count] as Object],
                 "initializer": [["name": "velocityrandom", "min": "\(speed) 0 0"] as Object],
-                "material": "sprite.png", "operator": [["name": "movement"]], "children": links
+                "material": "sprite.png", "operator": operators, "children": links
             ]
             try JSONSerialization.data(withJSONObject: spec).write(to: folder.appending(path: name))
         }
         try write("root.json", count: burst, links: children, speed: 20)
         try write("child.json", count: 1, links: nested, speed: 0)
         let archive = try SceneArchive(manifestURL: folder.appending(path: "root.json"))
-        return try SpriteSystem("root.json", layer: [:], resources: SceneResources(archive), bindings: Bindings([:]))
+        return try SpriteSystem("root.json", layer: ["instanceoverride": instance], resources: SceneResources(archive),
+                                bindings: Bindings([:]))
     }
 
     private func centers(_ system: SpriteSystem, at time: Double) throws -> [Double] {
@@ -56,6 +60,42 @@ final class ParticleChildTests: XCTestCase {
         XCTAssertEqual(try centers(graph, at: 0.5).count, 8)
         let disabled = try system([["name": "child.json", "type": "eventspawn", "probability": 0]])
         XCTAssertEqual(try centers(disabled, at: 0.5).count, 1)
+    }
+
+    private func appearance(_ system: SpriteSystem, at time: Double) throws -> [Vector] {
+        var result = [Vector]()
+        var target = CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: 100, height: 100))
+        _ = try system.draw(system.material.texture.first, time: time, transform: .init(translationX: 10, y: 10),
+                            blend: .normal, canvas: &target, sink: { source, transform, color, alpha, _ in
+            result.append(Vector(source.extent.applying(transform).width, color.x, color.y, alpha))
+        })
+        return result
+    }
+
+    func testChildSystemsShareInstanceOpacitySizeAndTintOnce() throws {
+        let children: [Object] = [["name": "child.json"], ["name": "child.json", "type": "eventspawn"]]
+        let graph = try system(children, instance: ["size": 0.5, "alpha": 0.15, "colorn": "1 0.5 1"])
+        let child = Vector(4, 1, 0.25, 0.15)
+        XCTAssertEqual(try appearance(graph, at: 0.25), [Vector(4, 1, 0.5, 0.15), child, child])
+        for instance in [["size": 0], ["alpha": 0]] {
+            XCTAssertTrue(try appearance(system(children, instance: instance), at: 0.25).isEmpty)
+        }
+        let disabled = try system(children, instance: ["enabled": false, "alpha": 0])
+        XCTAssertEqual(try appearance(disabled, at: 0.25), Array(repeating: Vector(8, 1, 1, 1), count: 3))
+    }
+
+    func testDeathEventUsesSceneTimeForInheritedAlphaAndParticleAgeForFade() throws {
+        let keys: [Object] = [["frame": 0, "value": "0", "interpolation": "linear"],
+                              ["frame": 20, "value": "1", "interpolation": "linear"]]
+        let track: Object = ["value": "0", "animation": ["fps": 10, "frames": 20, "keyframes": keys]]
+        let graph = try system([["name": "child.json", "type": "eventdeath"]],
+                               instance: ["alpha": track], fade: ["name": "alphafade"])
+        // The child starts at one second. Its two default ramps meet halfway through its own lifetime.
+        for time in [1.25, 1.5, 1.75, 1.25] {
+            let fade = time == 1.5 ? 1.0 : 0.5
+            let alpha = try XCTUnwrap(appearance(graph, at: time).first?.w)
+            XCTAssertEqual(alpha, time / 2 * fade, accuracy: 1e-6)
+        }
     }
 
     func testCycleAndUnboundedChildListsAreRefused() throws {

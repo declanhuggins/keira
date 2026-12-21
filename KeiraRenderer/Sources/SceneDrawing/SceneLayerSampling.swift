@@ -11,6 +11,16 @@ final class SceneLayerSampling {
     // graph's pass allowance, which may already be needed by later effects.
     private(set) var available = 12_582_912
 
+    /// A surface warp may read the original art instead of creating a mip
+    /// pyramid. Charge the whole upload to the same per-frame allowance.
+    func reserveSource(_ rect: CGRect) -> Bool {
+        guard rect.origin == .zero, rect == rect.integral,
+              (1...16_384).contains(rect.width), (1...16_384).contains(rect.height),
+              rect.width * rect.height <= CGFloat(available) else { return false }
+        available -= Int(rect.width * rect.height)
+        return true
+    }
+
     /// Metal generates a full pyramid for any mesh that can minify. Use the
     /// same bounded allowance as flat layers, across all batches in a frame.
     func reservePyramid(for size: CGSize) -> Bool {
