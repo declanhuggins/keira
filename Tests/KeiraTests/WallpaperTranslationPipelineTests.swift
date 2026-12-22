@@ -4,6 +4,20 @@ import XCTest
 
 @MainActor
 final class WallpaperTranslationPipelineTests: XCTestCase {
+    func testPropertyLabelsPreferAuthoredEnglishAndResolveShortOptions() {
+        let label = WallpaperTranslationRequest.englishPropertyLabel
+        XCTAssertEqual(label("图片设置 / photos setting", "en-US"), "Photos setting")
+        XCTAssertEqual(label("透视设置 / x-ray setting", "en"), "X-ray setting")
+        XCTAssertEqual(label("On / 打开", "en"), "On")
+        XCTAssertEqual(label("无", "en"), "None")
+        XCTAssertEqual(label("打开", "en"), "On")
+        XCTAssertEqual(label("关闭", "en"), "Off")
+        XCTAssertNil(label("无", "zh-Hans"))
+        XCTAssertNil(label("打开 / On", "fr"))
+        XCTAssertNil(label("Day / Night", "en"))
+        XCTAssertNil(label("图片 / 2", "en"))
+    }
+
     func testLibraryTitleCacheSurvivesRestartAndRespectsRevisionAndDisable() async throws {
         let directory = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
             .appendingPathComponent(UUID().uuidString)
