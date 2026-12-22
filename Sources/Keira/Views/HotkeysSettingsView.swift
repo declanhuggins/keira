@@ -12,8 +12,6 @@ struct HotkeysSettingsView: View {
           }
         } header: {
           Text("Global Shortcuts")
-        } footer: {
-          Text("Click a shortcut to edit it. Global shortcuts work in other apps.")
         }
 
         Section("Library Navigation") {

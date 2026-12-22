@@ -6,7 +6,8 @@
 
 - **File → Wallpaper Editor…** opens an independent [visual editor](WALLPAPER_EDITOR.md). Save editable drafts or export a local Web wallpaper. Right-click a downloaded 2D Scene and choose **Edit a Copy…** to preview changes live, add layers, edit effects and keyframes, and save a local version independent of Steam.
 - **Wallpaper → Preview in New Window** and **Start Interactive Saver** play a selection without replacing the desktop. Control-click a Scene to export a Live Photo pair or Android MP4. See [Mac controls, automation and exports](MAC_WORKFLOWS.md).
-- **Settings → Automation** lets you choose a wallpaper for light mode, dark mode, sunrise, sunset or the current Space. Set a location for sunrise and sunset. Space assignments last until Keira quits. The Mac bundle includes Shortcuts and a Focus Filter.
+- **Settings → Automation** lets you choose a wallpaper for light mode, dark mode, sunrise, sunset or the current Space. Choose a city or use your current location once for sunrise and sunset. Space assignments last until Keira quits. The Mac bundle includes Shortcuts and a Focus Filter.
+- **Settings → Playback** sets default scaling and audio. Choose **Default** in a wallpaper’s inspector to follow these preferences, or set its scaling and audio independently.
 - **Settings → Performance** lets you cap Scene and Web wallpapers at 15, 30 (default), 60, or 120 FPS. Actual playback depends on display refresh rate, rendering load, and power and thermal limits. This page also shows individual Scene process readings and thermal controls. See the [matched benchmark jobs](BENCHMARK_WEEKEND.md).
 - [Steam downloads](STEAM_DOWNLOADS.md) covers one-click access to shared asset setup, supported single-base Workshop presets and optional update checks. [Importing local movies](LOCAL_VIDEO.md) explains the WebM and MKV fallback.
 - [Release preparation](MAC_RELEASES.md) covers signing, notarization, draft releases and optional signed updates. See [licensing](../LICENSING.md) for the scope of the MIT distribution.
@@ -409,8 +410,8 @@ Under **Media players**, choose which players to include. Apple Music and
 Spotify are selected initially. A playing app takes priority over paused apps.
 Choose **Browsers and other Now Playing apps** for system media, including
 browser sessions. Private windows can publish titles and covers. No browser
-installation is needed. Under **Online Services**, choose a wallpaper and enable
-**Synced lyrics** and **Album artwork** independently. Enable
+installation is needed. Use the switch beside each wallpaper under
+**Synced Lyrics** and **Album Artwork** independently. Enable
 **Include browsers and other players** to send music metadata from this
 source to LRCLIB. In Kinetic Lyrics choose **Auto** or **LRCLIB**.
 See [system playback and privacy](WEB_WALLPAPER_NETWORK.md#system-now-playing).

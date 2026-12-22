@@ -2,6 +2,7 @@ import SwiftUI
 
 struct PerformanceSettingsView: View {
     @Bindable var store: WallpaperStore
+    @State private var showsEffects = false
 
     var body: some View {
         @Bindable var settings = store.settings
@@ -52,12 +53,11 @@ struct PerformanceSettingsView: View {
 
                 Section("Temperature") {
                     Toggle("Lower quality when this Mac gets hot", isOn: $settings.reducesRenderingWhenHot)
+                        .help("Reduces frame rate and resolution for scene and web wallpapers.")
                     if settings.reducesRenderingWhenHot {
                         switch store.thermalRenderingLevel {
                         case .normal:
-                            Text("Lowers the frame rate and resolution of scene and web wallpapers.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                            EmptyView()
                         case .serious:
                             LabeledContent("Thermal limit", value: "30 FPS · ⅔ resolution")
                         case .critical:
@@ -67,7 +67,11 @@ struct PerformanceSettingsView: View {
                 }
 
                 Section {
-                    DisclosureGroup("Advanced Scene Effects") {
+                    DisclosureRowButton(isExpanded: $showsEffects, trailingChevron: true) {
+                        Text("Advanced Scene Effects")
+                        Spacer(minLength: 0)
+                    }
+                    if showsEffects {
                         Picker("Anti-aliasing", selection: $settings.sceneQualityOptions.antiAliasing) {
                             ForEach(SceneAntiAliasing.allCases, id: \.self) { mode in
                                 Text(mode.title).tag(mode)

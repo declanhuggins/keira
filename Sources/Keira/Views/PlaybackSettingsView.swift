@@ -10,12 +10,12 @@ struct PlaybackSettingsView: View {
         SettingsPage(title: "Playback") {
             Form {
                 Section("Wallpaper") {
-                    Picker("Scaling", selection: $settings.scaling) {
+                    Picker("Default scaling", selection: $settings.scaling) {
                         ForEach(WallpaperScaling.allCases) { scaling in
                             Text(scaling.title).tag(scaling)
                         }
                     }
-                    Toggle("Mute wallpaper audio", isOn: store.wallpaperMuteBinding)
+                    Toggle("Mute audio by default", isOn: store.defaultMuteBinding)
                     Toggle("Allow mouse interaction", isOn: $settings.allowsInteraction)
                 }
 
@@ -95,7 +95,6 @@ struct PlaybackSettingsView: View {
         .onChange(of: settings.lowBatteryRule) { playbackPolicyChanged() }
         .onChange(of: settings.lowPowerModeBehavior) { playbackPolicyChanged() }
         .onChange(of: settings.displaySleepBehavior) { playbackPolicyChanged() }
-        .onChange(of: settings.scaling) { store.rendererSettingsDidChange() }
         .onChange(of: settings.allowsInteraction) { store.interactionSettingDidChange() }
         .onChange(of: settings.allowsWebAudioResponse) { store.rendererSettingsDidChange() }
         .task(id: adjustingCoverage) {

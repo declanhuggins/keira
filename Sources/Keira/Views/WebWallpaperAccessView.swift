@@ -3,7 +3,23 @@ import SwiftUI
 struct WebWallpaperAccessView: View {
     let store: WallpaperStore
     @State private var options: [Option]?
-    @State private var selection = ""
+    enum Permission: String, CaseIterable {
+        case lyrics = "Synced Lyrics"
+        case artwork = "Album Artwork"
+        case weather = "Current Weather"
+        case fonts = "Download Fonts"
+        case images = "Unsplash Images"
+
+        func supports(_ record: WebServiceManifest) -> Bool {
+            switch self {
+            case .lyrics: record.lyrics
+            case .artwork: record.artwork
+            case .weather: record.weather
+            case .fonts: !record.fonts.isEmpty
+            case .images: !record.images.isEmpty
+            }
+        }
+    }
 
     struct Option: Identifiable, Sendable {
         let id: String
@@ -28,6 +44,7 @@ struct WebWallpaperAccessView: View {
         Form {
             Section("Web Wallpapers") {
                 Toggle("Share media metadata", isOn: $settings.allowsWebMediaIntegration)
+                    .help("This can include filenames and media from private windows.")
                 if settings.allowsWebMediaIntegration {
                     LabeledContent("Media players") {
                         Menu("\(settings.webMediaPlayers.count) selected") {
@@ -43,28 +60,29 @@ struct WebWallpaperAccessView: View {
                         }
                         .fixedSize()
                     }
-                    Text("This can include filenames and media from private windows.")
-                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
 
-            Section("Online Services") {
-                if let options {
-                    if let selected = options.first(where: { $0.id == selection }) {
-                        Picker("Wallpaper", selection: $selection) {
-                            ForEach(options) { option in
-                                Text(verbatim: option.title).lineLimit(1).tag(option.id)
+            if let options {
+                if options.isEmpty {
+                    Text("No installed web wallpapers use online services.").foregroundStyle(.secondary)
+                }
+                ForEach(Permission.allCases, id: \.self) { permission in
+                    let rows = options.filter { permission.supports($0.manifest) }
+                    if !rows.isEmpty {
+                        Section(permission.rawValue) {
+                            ForEach(rows) { option in
+                                if let project = store.project(withID: option.id), store.isContentVisible(project) {
+                                    WebServiceControls(store: store, project: project, permission: permission,
+                                                       record: option.manifest)
+                                        .id(option.manifest.key)
+                                }
                             }
                         }
-                        WebServiceControls(settings: settings, record: selected.manifest)
-                            .id(selected.manifest.key)
-                    } else {
-                        Text("No installed web wallpapers use these services.")
-                            .foregroundStyle(.secondary)
                     }
-                } else {
-                    ProgressView("Checking web wallpapers…").controlSize(.small)
                 }
+            } else {
+                ProgressView("Checking web wallpapers…").controlSize(.small)
             }
         }
         .keiraSettingsFormStyle()
@@ -79,8 +97,6 @@ struct WebWallpaperAccessView: View {
                 scan.cancel()
             }
             guard !Task.isCancelled else { return }
-            let preferred = [selection, store.selectedProjectID, store.appliedProjectID].compactMap { $0 }
-            selection = preferred.first { id in results.contains { $0.id == id } } ?? results.first?.id ?? ""
             options = results
         }
     }
@@ -93,7 +109,10 @@ struct WebWallpaperAccessView: View {
 }
 
 private struct WebServiceControls: View {
-    let settings: UserSettings
+    let store: WallpaperStore
+    let project: WallpaperProject
+    let permission: WebWallpaperAccessView.Permission
+    private var settings: UserSettings { store.settings }
     let record: WebServiceManifest
     private let access = WebWallpaperAccess.shared
     @State private var latitude = ""
@@ -106,15 +125,9 @@ private struct WebServiceControls: View {
         let system = settings.allowsWebMediaIntegration && players.contains(.nowPlaying)
         let media = system || (settings.allowsWebMediaIntegration && players.contains(where: \.isMusic))
         let covers = settings.allowsWebMediaIntegration && players.contains { $0 != .otherAudio }
-        if (record.lyrics && !media) || (record.artwork && !covers) {
-            Text(settings.allowsWebMediaIntegration
-                 ? "Choose a compatible media player above."
-                 : "Turn on media sharing above to use music features.")
-                .font(.caption).foregroundStyle(.secondary)
-        }
-        if record.lyrics {
+        switch permission {
+        case .lyrics:
             Toggle(
-                "Synced lyrics",
                 isOn: Binding(
                     get: { access[key].lyrics },
                     set: { enable in
@@ -127,7 +140,8 @@ private struct WebServiceControls: View {
                         }
                     }
                 )
-            )
+            ) { wallpaperLabel }
+            .help(media ? "Allow synced lyrics from LRCLIB" : "Enable media sharing and choose a music player.")
             .disabled(!media && !access[key].lyrics)
             .alert("Enable synced lyrics?", isPresented: $confirmingLyrics) {
                 Button("Keep Offline", role: .cancel) {}
@@ -147,27 +161,27 @@ private struct WebServiceControls: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
-            HStack {
-                Text(access[key].lyrics && media ? access.lyricStatus[key] ?? "LRCLIB" : "Offline")
-                Spacer()
-                Link("LRCLIB privacy", destination: URL(string: "https://lrclib.net/privacy")!)
+            if access[key].lyrics {
+                HStack {
+                    Text(media ? access.lyricStatus[key] ?? "LRCLIB" : "Offline")
+                    Spacer()
+                    Link("LRCLIB privacy", destination: URL(string: "https://lrclib.net/privacy")!)
+                }
+                .font(.caption).foregroundStyle(.secondary)
             }
-            .font(.caption).foregroundStyle(.secondary)
-        }
-        if record.artwork {
-            Toggle("Album artwork", isOn: binding(key, \.artwork))
+        case .artwork:
+            Toggle(isOn: binding(key, \.artwork)) { wallpaperLabel }
                 .disabled(!covers && !access[key].artwork)
-                .help("Use Now Playing, Music or Spotify covers.")
-        }
-        if record.weather {
+                .help(covers ? "Use Now Playing, Music or Spotify covers." : "Enable media sharing and choose a compatible player.")
+        case .weather:
             let location = WebWeatherLocation(latitude: Double(latitude) ?? .nan, longitude: Double(longitude) ?? .nan)
             Toggle(
-                "Current weather",
                 isOn: Binding(
                     get: { access[key].weather != nil },
                     set: { access[key].weather = $0 && location.isValid ? location : nil }
                 )
-            ).disabled(access[key].weather == nil && !location.isValid)
+            ) { wallpaperLabel }
+            .disabled(access[key].weather == nil && !location.isValid)
             HStack {
                 TextField("Latitude", text: $latitude)
                 TextField("Longitude", text: $longitude)
@@ -183,17 +197,23 @@ private struct WebServiceControls: View {
                 "Coordinates go to [Open-Meteo](https://open-meteo.com/) and this wallpaper. Noncommercial use only."
             )
             .font(.caption).foregroundStyle(.secondary)
+        case .fonts:
+            Toggle(isOn: binding(key, \.fonts)) { wallpaperLabel }
+                .help("Fontsource via jsDelivr · " + record.fonts.joined(separator: ", "))
+        case .images:
+            Toggle(isOn: binding(key, \.images)) { wallpaperLabel }
+                .help("Only photos listed by this wallpaper.")
         }
-        if !record.fonts.isEmpty {
-            Toggle("Download fonts", isOn: binding(key, \.fonts))
-            Text("Fontsource via jsDelivr · " + record.fonts.joined(separator: ", "))
-                .font(.caption).foregroundStyle(.secondary)
+    }
+
+    private var wallpaperLabel: some View {
+        HStack(spacing: 10) {
+            SettingsWallpaperIcon(store: store, project: project)
+            Text(verbatim: project.title).lineLimit(1).truncationMode(.middle)
         }
-        if !record.images.isEmpty {
-            Toggle("Download Unsplash images", isOn: binding(key, \.images))
-            Text("Only photos listed by this wallpaper.")
-                .font(.caption).foregroundStyle(.secondary)
-        }
+        .padding(.vertical, 3)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(Text(verbatim: project.title))
     }
 
     private func binding(_ key: String, _ path: WritableKeyPath<WebServiceGrant, Bool>) -> Binding<Bool> {

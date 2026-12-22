@@ -15,8 +15,6 @@ struct LibraryLocationsSettingsView: View {
                         remove: { store.removeLibraryFolder(root) }
                     )
                 }
-            } footer: {
-                Text("Steam folders are detected automatically. Removing a folder keeps its files.")
             }
 
             Section("Wallpapers") {

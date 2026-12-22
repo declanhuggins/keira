@@ -199,7 +199,9 @@ final class SceneRuntimeCoordinator {
             manager.reconcileLockPresentation(locked: isScreenLocked)
         }
     }
-    func setUserMuted(_ muted: Bool) { forEach { $0.setUserMuted(muted) } }
+    func setUserMuted(_ resolve: (String?) -> Bool) {
+        forEach { $0.setUserMuted(resolve($0.configuredProjectID)) }
+    }
     func applyUserProperties(_ properties: [String: JSONValue], for project: WallpaperProject) -> Bool {
         var accepted = true
         forEach { manager in

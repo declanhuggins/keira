@@ -9,8 +9,8 @@ permissions.
 
 1. Enable **Settings → Wallpaper Access → Share media metadata**. Allow
    macOS Automation access to the player if prompted.
-2. Under **Online Services**, choose the wallpaper, then turn on
-   **Synced lyrics** and confirm. Enable **Album artwork** separately.
+2. Under **Synced Lyrics**, switch on the wallpaper and confirm. Enable
+   **Album Artwork** separately.
 3. Leave the wallpaper’s provider at **Auto** or select **LRCLIB**. Keira
    reloads the active page on all its displays after permission changes.
    Choose **Keep Offline** to decline, or turn off either switch to revoke.
@@ -46,7 +46,7 @@ mode, screen recording, Accessibility access or audio capture is required.
    browser is using. **Private windows can publish metadata too.** Turn off
    this source to exclude it.
 3. To enable artwork on a compatible wallpaper, turn on **Album artwork**
-   under **Wallpaper Access → Online Services**. To enable lyrics from this source, turn on
+   under **Wallpaper Access**. To enable lyrics from this source, turn on
    **Synced lyrics** and **Include browsers and other players**. Eligible
    titles and artists go to LRCLIB, including music reported by private
    windows. Explicit video, advertisements and titles without artists are

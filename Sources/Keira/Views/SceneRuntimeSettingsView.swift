@@ -13,13 +13,9 @@ struct SceneRuntimeSettingsView: View {
                     .disabled(!availability.isReady)
                 Toggle("Allow SceneScript", isOn: $settings.allowsSceneScripts)
                     .disabled(!settings.enablesExperimentalSceneRuntime)
-                Toggle(isOn: $settings.allowsSceneMediaIntegration) {
-                    Text("Share Now Playing details")
-                    Text("Scripts can read the title, artist, album, playback time and cover colors, even in private browsing.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                .disabled(!settings.enablesExperimentalSceneRuntime || !settings.allowsSceneScripts)
+                Toggle("Share Now Playing details", isOn: $settings.allowsSceneMediaIntegration)
+                    .help("Scripts can read track details and cover colors, including media from private windows.")
+                    .disabled(!settings.enablesExperimentalSceneRuntime || !settings.allowsSceneScripts)
                 Toggle("Allow audio-responsive visuals", isOn: $settings.allowsSceneAudioResponse)
                     .disabled(!settings.enablesExperimentalSceneRuntime)
             }

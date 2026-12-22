@@ -272,13 +272,13 @@ struct MenuBarView: View {
                 Label {
                     Text("Mute Wallpaper Audio")
                 } icon: {
-                    PanelSpeakerIcon(muted: store.settings.muteAudio)
+                    PanelSpeakerIcon(muted: store.wallpaperMuteBinding.wrappedValue)
                 }
             }
             .toggleStyle(.button)
             .panelControl(.transport)
             .disabled(store.appliedProjectID == nil)
-            .help(store.settings.muteAudio ? "Unmute wallpaper audio" : "Mute wallpaper audio")
+            .help(store.wallpaperMuteBinding.wrappedValue ? "Unmute wallpaper audio" : "Mute wallpaper audio")
             Button("Stop Live Wallpaper", systemImage: "stop.fill") { store.clearWallpaper() }
                 .panelControl(.transport)
                 .disabled(!store.canStopPlayback)
@@ -620,6 +620,17 @@ struct PlaybackMenuActions: View {
 
 extension WallpaperStore {
     var wallpaperMuteBinding: Binding<Bool> {
+        guard let id = appliedProjectID, let project = project(withID: id),
+              presentationValues[id]?.muteOverride != nil else { return defaultMuteBinding }
+        return Binding(get: { self.presentation(for: project).muteOverride ?? self.settings.muteAudio },
+                       set: { muted in
+            var value = self.presentation(for: project)
+            value.muteOverride = muted
+            self.setPresentation(value, for: project)
+        })
+    }
+
+    var defaultMuteBinding: Binding<Bool> {
         Binding(get: { self.settings.muteAudio }, set: { muted in
             guard self.settings.muteAudio != muted else { return }
             self.settings.muteAudio = muted

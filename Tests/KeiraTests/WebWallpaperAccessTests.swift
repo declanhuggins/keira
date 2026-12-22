@@ -72,6 +72,13 @@ final class WebWallpaperAccessTests: XCTestCase {
             XCTAssertTrue(covers.artwork && !covers.lyrics)
             XCTAssertTrue(music.lyrics && !music.artwork)
             XCTAssertNotEqual(covers.key, music.key)
+            let permissions = WebWallpaperAccessView.Permission.allCases
+            XCTAssertEqual(permissions.filter { $0.supports(covers) }, [.artwork])
+            XCTAssertEqual(permissions.filter { $0.supports(music) }, [.lyrics])
+            var multiple = music
+            multiple.weather = true
+            multiple.fonts = ["Example"]
+            XCTAssertEqual(permissions.filter { $0.supports(multiple) }, [.lyrics, .weather, .fonts])
         }
     }
 

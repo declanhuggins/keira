@@ -31,10 +31,6 @@ struct ApplicationRulesSettingsView: View {
                         .font(.caption)
                         .foregroundStyle(.orange)
                 }
-            } footer: {
-                if store.applicationRules.rules.isEmpty {
-                    Text("Choose an app, then decide when to pause, mute or switch wallpapers.")
-                }
             }
 
             if !store.applicationRules.rules.isEmpty {
