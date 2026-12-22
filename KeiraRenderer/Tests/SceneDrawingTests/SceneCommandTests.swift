@@ -145,6 +145,56 @@ final class SceneCommandTests: XCTestCase {
         XCTAssertNil(cache.planeUV(at: 3))
     }
 
+    func testWideShakeAndFlowSampleTheSameColumnsAtBothEdgesAndCenter() throws {
+        let renderer = try renderer()
+        let bounds = CGRect(x: 0, y: 0, width: 256, height: 8)
+        let white = CIImage(color: .white).cropped(to: bounds)
+        var input = CIImage(color: .black).cropped(to: bounds)
+        for x in stride(from: 0, to: 250, by: 11) {
+            let stripe = CGRect(x: x, y: 0, width: 5, height: 8)
+            input = white.cropped(to: stripe).composited(over: input)
+        }
+        var shake = [SIMD4<Float>](repeating: .zero, count: 12)
+        shake[0] = SIMD4(Float(SurfaceEffect.Kind.shake.rawValue), 1, 1, 1)
+        shake[1].x = 1
+        shake[2].x = 0.1
+        shake[3] = SIMD4(1, 1, 0, 0)
+        shake[4].y = 1
+        var flow = [SIMD4<Float>](repeating: .zero, count: 12)
+        flow[0] = SIMD4(Float(SurfaceEffect.Kind.waterflow.rawValue), 1, 1, 1)
+        flow[2].x = 1
+        flow[5] = SIMD4(-0.48, 0.48, 0.3, 0)
+        func draw(_ region: CGRect?) throws -> CIImage {
+            try renderer.renderFrame {
+                let shifted = try renderer.apply([input, white, nil, nil], uniforms: shake,
+                                                 visiblePlane: region?.insetBy(dx: -0.051, dy: -0.051))
+                let output = try renderer.apply([shifted, white, nil, nil], uniforms: flow, visiblePlane: region)
+                XCTAssertEqual(output.extent, bounds)
+                if let region {
+                    let uv = try XCTUnwrap(renderer.stripUV(for: output))
+                    XCTAssertEqual(renderer.texture(for: output)?.width, 73)
+                    let center = Float(region.midX) * uv.x + uv.z
+                    XCTAssertTrue((0...1).contains(center))
+                } else {
+                    XCTAssertNil(renderer.stripUV(for: output))
+                }
+                return output
+            }
+        }
+        func samples(_ image: CIImage, x: Int) -> [UInt8] {
+            var bytes = [UInt8](repeating: 0, count: 256)
+            context.render(image, toBitmap: &bytes, rowBytes: 256, bounds: CGRect(x: x, y: 4, width: 64, height: 1),
+                           format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+            return bytes
+        }
+        let reference = try draw(nil)
+        for x in [0, 89, 192] {
+            let strip = try draw(CGRect(x: CGFloat(x) / 256, y: 0, width: 0.25, height: 1))
+            let pairs = zip(samples(reference, x: x), samples(strip, x: x))
+            XCTAssertLessThanOrEqual(pairs.map { abs(Int($0) - Int($1)) }.max() ?? 256, 1)
+        }
+    }
+
     func testSubpixelGaussianMatchesPairedTapsAndCompositesOnce() throws {
         let renderer = try renderer()
         let black = CIImage(color: .black).cropped(to: box)

@@ -217,7 +217,7 @@ final class SceneResources {
     /// gray + alpha through premultiplied color destroys X where Y approaches zero.
     func vectorMap(_ path: String) throws -> Texture {
         let source = try image(path)
-        if let field = source.vectorField { return Texture(field) }
+        if let field = source.vectorField { return Texture(vector: field) }
         guard source.texFormat == 8, !source.isAnimated,
               let base = (source.decodedStill ?? source.first).cgImage,
               base.bitsPerComponent == 8, base.bitsPerPixel == 16,
@@ -230,7 +230,7 @@ final class SceneResources {
                             format: .RG8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
         decodedBytes += CFDataGetLength(bytes)
         textures[path]?.vectorField = field
-        return Texture(field)
+        return Texture(vector: field)
     }
 
     func image(_ path: String) throws -> Texture {
@@ -581,6 +581,11 @@ struct Texture {
     var isVideo: Bool { video != nil }
 
     init(_ image: CIImage) { first = image }
+    // Only the two-channel RG8 bitmap from vectorMap has this guarantee.
+    fileprivate init(vector: CIImage) {
+        first = vector
+        normalizedArtwork = true
+    }
     init(video: SceneVideo) {
         first = video.first
         self.video = video

@@ -639,11 +639,6 @@ final class SurfaceEffect {
             }
         }
         if pointScroll && operation == .scroll { values[3].z = 1 }
-        if operation == .waterflow || operation == .shake, let visiblePlane, following.isEmpty {
-            let size = target ?? input.extent
-            let box = visiblePlane.insetBy(dx: -4 / size.width, dy: -4 / size.height)
-            values[11] = SIMD4(Float(box.minX), Float(box.minY), Float(box.maxX), Float(box.maxY))
-        }
         if operation == .blend || operation == .gradientBlend {
             // Offsets and rotation use authored pixels even when the effect
             // runs on a reduced-resolution intermediate.
@@ -652,7 +647,8 @@ final class SurfaceEffect {
             values[10].w = Float(size.height)
         }
         return try renderer.apply(images, uniforms: values, grid: grid, target: target, immutableMaps: immutableMaps,
-                                  normalizedMaps: normalizedMaps, artwork: artwork, filtered: filtered, sourceTint: sourceTint, normalized: normalized)
+                                  normalizedMaps: normalizedMaps, artwork: artwork, filtered: filtered,
+                                  sourceTint: sourceTint, normalized: normalized, visiblePlane: visiblePlane)
     }
 
     private func encode(time: Double, spectrum: [Float], pointer: CGPoint, previousLayers: [Int: CIImage],
@@ -852,10 +848,14 @@ final class SurfaceRenderer {
     // unrelated image. No canvas, video, atlas or layer outputs enter here.
     private var uploads: [MapKey: (CIImage, MTLTexture)] = [:]
     private(set) var cachedMapBytes = 0
-    private var lastOutput: (image: CIImage, texture: MTLTexture)?
+    private var lastOutput: (image: CIImage, texture: MTLTexture, uv: SIMD4<Float>?)?
+
+    func stripUV(for image: CIImage) -> SIMD4<Float>? {
+        lastOutput?.image === image ? lastOutput?.uv : nil
+    }
 
     func reuse(_ image: CIImage, _ texture: MTLTexture) {
-        if stream.active { lastOutput = (image, texture) }
+        if stream.active { lastOutput = (image, texture, nil) }
     }
 
     private func checkUploads() {
@@ -948,7 +948,7 @@ final class SurfaceRenderer {
         }
         context.render(image, to: texture, commandBuffer: commands, bounds: rect, colorSpace: space)
         try stream.submit(commands, pixels: texture.width * texture.height)
-        lastOutput = (result, texture)
+        lastOutput = (result, texture, nil)
         if asCanvas && bounds == rect { stream.registerCanvas(result, texture: texture) }
         return bounds == rect ? result : result.cropped(to: bounds)
     }
@@ -987,7 +987,7 @@ final class SurfaceRenderer {
 
     func apply(_ images: [CIImage?], uniforms: [SIMD4<Float>], grid: WarpGrid? = nil, target: CGRect? = nil,
                immutableMaps: UInt32 = 0, normalizedMaps: UInt32 = 0, artwork: CIImage? = nil, filtered: Bool = false,
-               sourceTint: Vector = .white, normalized: Bool = false) throws -> CIImage {
+               sourceTint: Vector = .white, normalized: Bool = false, visiblePlane: CGRect? = nil) throws -> CIImage {
         checkUploads()
         guard let image = images.first ?? nil, let commands = stream.commandBuffer() else {
             throw SceneDrawingError.invalid("surface input")
@@ -1031,7 +1031,22 @@ final class SurfaceRenderer {
         // A pure UV warp cannot extend the range of its input. Restrict
         // byte storage to verified normalized art and non-amplifying tints.
         let bounded = normalized && artwork != nil && max(sourceTint.x, sourceTint.y, sourceTint.z) <= 1
-        let output = try buffer(destination, format: motionOnly && !paintFirst && bounded ? .rgba8Unorm : .rgba16Float,
+        // Wide orthographic planes only need a horizontal strip. Include
+        // four texels on either side for filtering and round outward. Keep
+        // its width fixed as the pointer moves so the scratch texture fits.
+        var storage = destination
+        let flow = uniforms[0].x == Float(SurfaceEffect.Kind.waterflow.rawValue)
+        let shake = motionOnly && uniforms[0].x == Float(SurfaceEffect.Kind.shake.rawValue)
+        let windowed = length == 1 && grid == nil && (flow || shake)
+        if windowed, let visiblePlane, destination.origin == .zero, destination == destination.integral,
+           destination.width <= 16_384, destination.width * destination.height <= 16_777_216,
+           visiblePlane.width > 0, visiblePlane.width < 0.8, visiblePlane.maxX > 0, visiblePlane.minX < 1 {
+            let width = min(destination.width, ceil(visiblePlane.width * destination.width) + 9)
+            let left = floor(visiblePlane.minX * destination.width) - 4
+            storage.origin.x = min(destination.width - width, max(0, left))
+            storage.size.width = width
+        }
+        let output = try buffer(storage, format: motionOnly && !paintFirst && bounded ? .rgba8Unorm : .rgba16Float,
                                 transient: true)
         var staged: [MapKey: (CIImage, MTLTexture)] = [:]
         var stagedBytes = 0
@@ -1087,6 +1102,7 @@ final class SurfaceRenderer {
             return source
         }
         let source: MTLTexture
+        var sourceUV: SIMD4<Float>?
         let direct = target != nil && image.extent.width * image.extent.height <= CGFloat(50_331_648 - pixels)
         let key = artwork.flatMap { owner -> SourceKey? in
             guard target == nil || direct, image.extent.origin == .zero, image.extent == image.extent.integral,
@@ -1098,10 +1114,12 @@ final class SurfaceRenderer {
             source = current
             pixels += current.width * current.height
             guard pixels <= 50_331_648 else { throw SceneDrawingError.budget("effect textures") }
-        } else if target == nil, let previous = lastOutput, previous.image === image {
+        } else if target == nil, let previous = lastOutput, previous.image === image,
+                  previous.uv == nil || (windowed && flow) {
             // Adjacent kernels on our own queue can sample the exact half-float
             // output. A crop, tint or other CI operation breaks object identity.
             source = previous.texture
+            sourceUV = previous.uv
             pixels += source.width * source.height
             guard pixels <= 50_331_648 else { throw SceneDrawingError.budget("effect textures") }
         } else if let key, let cached = sourcesByImage[key] {
@@ -1189,7 +1207,13 @@ final class SurfaceRenderer {
             var coordinates = grid?.coordinates ?? SIMD4<Float>(1, 1, 0, 0)
             encoder.setBytes(&coordinates, length: MemoryLayout<SIMD4<Float>>.stride, index: 2)
         }
-        uniforms.withUnsafeBytes { encoder.setBytes($0.baseAddress!, length: $0.count, index: 0) }
+        var parameters = uniforms
+        if storage != destination || sourceUV != nil {
+            // Evaluate the effect in the full plane's coordinate system.
+            // Remap only the reads from a preceding cropped shake pass.
+            parameters[11] = SIMD4(Float(storage.minX), Float(destination.width), sourceUV?.x ?? 1, sourceUV?.z ?? 0)
+        }
+        parameters.withUnsafeBytes { encoder.setBytes($0.baseAddress!, length: $0.count, index: 0) }
         for (i, source) in sources.enumerated() { encoder.setTexture(source, index: i) }
         if length > 1 {
             encoder.setBytes(&length, length: MemoryLayout<UInt32>.stride, index: 1)
@@ -1212,8 +1236,19 @@ final class SurfaceRenderer {
             sourcesByImage[key] = (artwork, source)
             cachedSourceBytes += source.allocatedSize
         }
+        if storage != destination {
+            // Keep the full logical extent for CI consumers, including a
+            // compact mesh upload that cannot use the direct UV transform.
+            let placed = result.transformed(by: CGAffineTransform(translationX: storage.minX, y: 0))
+                .composited(over: CIImage.clear.cropped(to: destination))
+            if stream.active {
+                let uv = SIMD4(Float(destination.width / storage.width), 1, Float(-storage.minX / storage.width), 0)
+                lastOutput = (placed, output, uv)
+            }
+            return placed
+        }
         if blur, uniforms[11].z > 0 { stream.registerCanvas(result, texture: output) }
-        if stream.active { lastOutput = (result, output) }
+        if stream.active { lastOutput = (result, output, nil) }
         return result
     }
 
@@ -1568,10 +1603,9 @@ final class SurfaceRenderer {
         // must sample both sides, otherwise a painted area loses texture
         // even when the wave is at rest. Foliage keeps its motion filter.
         int mode = int(values[0].x);
-        if (mode == 1 && values[11].z > values[11].x &&
-            (any(uv < values[11].xy) || any(uv > values[11].zw))) {
-            dest.write(float4(0), xy);
-            return;
+        if (mode == 1 && values[11].y > 0) {
+            extent.x = values[11].y;
+            uv.x = (float(xy.x) + values[11].x + 0.5f) / extent.x;
         }
         bool painted = (int(values[0].w) & 1) != 0;
         float coverage = 1;
@@ -1628,6 +1662,10 @@ final class SurfaceRenderer {
             float3 first = u[5].xyz;
             if (u[5].w > 0) {
                 first.z = smoothstep(max(0.0f, phase - 0.5f), min(1.0f, phase + 0.5f), first.z);
+            }
+            if (u[11].y > 0) {
+                uv.x = uv.x * u[11].z + u[11].w;
+                travel.x *= u[11].z;
             }
             result = flowPair(source,uv,travel,first);
             if ((flags & 2) && u[5].w == 0) {
@@ -1845,11 +1883,13 @@ final class SurfaceRenderer {
         float2 extent = float2(dest.get_width(), dest.get_height());
         float2 uv = (float2(xy) + 0.5) / extent;
         int mode = is_function_constant_defined(filterMode) ? filterMode : int(u[0].x);
-        if (mode == 5 && u[11].z > u[11].x && (any(uv < u[11].xy) || any(uv > u[11].zw))) {
-            dest.write(float4(0), xy);
-            return;
+        float2 sourceUV = uv;
+        if (mode == 5 && u[11].y > 0) {
+            extent.x = u[11].y;
+            uv.x = (float(xy.x) + u[11].x + 0.5f) / extent.x;
+            sourceUV.x = uv.x * u[11].z + u[11].w;
         }
-        float4 base = source.sample(edge, uv);
+        float4 base = source.sample(edge, sourceUV);
         int flags = int(u[0].w);
         float t = u[0].y * u[1].x, strength = u[2].x * u[0].z;
         float4 matte = (flags & 1) ? mask.sample(edge, uv) : float4(1);

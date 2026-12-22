@@ -55,7 +55,10 @@ Transparent borders can be omitted from immutable planes. The sampling
 coordinates retain the original pivot and wrap period. Mildly minified
 lit stills keep their linear mip chain, including the two-pixel alignment
 of the first reduction. Cached material masks without reflections need
-only the alpha channel. Particle quads retain their logical dimensions
+only the alpha channel. On wide orthographic planes, water flow and
+shake can use a horizontal strip, with a sampling margin for the next
+warp. The shader keeps the full plane coordinates for masks and motion.
+Particle quads retain their logical dimensions
 when the sampler can use the decoded mip directly.
 
 On Apple GPUs, eligible SDR image batches blend in linear light in tile

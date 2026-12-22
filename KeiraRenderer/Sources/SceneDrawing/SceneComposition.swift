@@ -1432,6 +1432,7 @@ private struct Graph {
                     continue
                 }
                 filteredTexture = surfaceRenderer?.texture(for: filtered)
+                if filteredTexture != nil { scrollUV = surfaceRenderer?.stripUV(for: filtered) }
                 source = paintsOpacity(layer, material) ? filtered : filtered.tint(.white, alpha: alpha)
             }
             if let mesh = layer.mesh {
