@@ -6,6 +6,7 @@ import SwiftUI
 struct MobilePairingSettingsView: View {
     @Bindable var store: WallpaperStore
     @Bindable var companionHost: CompanionHostController
+    @State private var showsManualPairing = false
     @State private var showsPairingToken = false
     @State private var showsRotateConfirmation = false
     @State private var presentedAddressQR: PairingAddressQR?
@@ -68,10 +69,8 @@ struct MobilePairingSettingsView: View {
                     }
 
                     Section {
-                        DisclosureGroup("Manual Pairing & Tailscale") {
-                            Text("If discovery fails, use a trusted private address and your token.")
-                                .foregroundStyle(.secondary)
-
+                        SettingsDisclosureRow(title: "Manual Pairing & Tailscale", isExpanded: $showsManualPairing)
+                        if showsManualPairing {
                             ForEach(manualAddresses, id: \.absoluteString) { address in
                                 LabeledContent(address.host ?? "Address") {
                                     HStack {
@@ -111,9 +110,6 @@ struct MobilePairingSettingsView: View {
                                         .settingsButton()
                                         .disabled(customPairingAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                                 }
-                                Text("Enter your Tailscale Serve or private HTTPS address.")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
                             }
 
                             HStack {

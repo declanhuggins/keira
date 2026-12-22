@@ -2,7 +2,27 @@ import AppKit
 import XCTest
 @testable import Keira
 
+private final class CountingSettingsWindow: NSWindow {
+    var writes = 0
+    override var styleMask: NSWindow.StyleMask { didSet { writes += 1 } }
+    override var contentMinSize: NSSize { didSet { writes += 1 } }
+    override var contentMaxSize: NSSize { didSet { writes += 1 } }
+}
+
 final class SettingsWindowResizabilityInstallerTests: XCTestCase {
+    @MainActor
+    func testStableUpdatesDoNotRewriteWindowChrome() {
+        let window = CountingSettingsWindow(contentRect: NSRect(x: 0, y: 0, width: 860, height: 620),
+                                            styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.contentView = SettingsWindowResizabilityInstaller.InstallingView(
+            minimumContentSize: NSSize(width: 720, height: 480))
+        window.writes = 0
+        for _ in 0..<10 {
+            NotificationCenter.default.post(name: NSWindow.didUpdateNotification, object: window)
+        }
+        XCTAssertEqual(window.writes, 0)
+    }
+
     @MainActor
     func testInstallerRestoresSettingsWindowControlsAndSizeLimits() async {
         let lockedSize = NSSize(width: 860, height: 620)

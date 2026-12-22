@@ -82,7 +82,11 @@ struct WebWallpaperAccessView: View {
                     }
                 }
             } else {
-                ProgressView("Checking web wallpapers…").controlSize(.small)
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small).accessibilityHidden(true)
+                    Text("Checking web wallpapers…").foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, minHeight: 34, alignment: .center)
             }
         }
         .keiraSettingsFormStyle()

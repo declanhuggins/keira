@@ -53,7 +53,8 @@ struct SystemIntegrationSettingsView: View {
 
                 if settings.syncScreenSaver && (store.nativeLockScreenExtensionAvailable || status != .installStandalone) {
                     Section {
-                        DisclosureGroup("Troubleshooting", isExpanded: $showsMaintenance) {
+                        SettingsDisclosureRow(title: "Troubleshooting", isExpanded: $showsMaintenance)
+                        if showsMaintenance {
                             if store.nativeLockScreenExtensionAvailable {
                                 SettingsActionRow("Live wallpaper", "Repair…", "Repair Live Wallpaper…",
                                                   action: store.repairNativeWallpaperSetup)

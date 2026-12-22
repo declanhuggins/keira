@@ -19,14 +19,18 @@ struct SettingsWindowResizabilityInstaller: NSViewRepresentable {
 
     @MainActor
     static func configure(_ window: NSWindow, minimumContentSize: NSSize) {
-        window.styleMask.formUnion([.resizable, .miniaturizable])
-        window.contentMinSize = minimumContentSize
-        window.contentMaxSize = NSSize(
-            width: CGFloat.greatestFiniteMagnitude,
-            height: CGFloat.greatestFiniteMagnitude
-        )
-        window.standardWindowButton(.miniaturizeButton)?.isEnabled = true
-        window.standardWindowButton(.zoomButton)?.isEnabled = true
+        // Scrolling also posts didUpdate. Assigning even an unchanged style
+        // can make AppKit rebuild the titlebar and revalidate its buttons.
+        let required: NSWindow.StyleMask = [.resizable, .miniaturizable]
+        if !window.styleMask.contains(required) { window.styleMask.formUnion(required) }
+        if window.contentMinSize != minimumContentSize { window.contentMinSize = minimumContentSize }
+        let maximum = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        if window.contentMaxSize != maximum { window.contentMaxSize = maximum }
+        for kind in [NSWindow.ButtonType.miniaturizeButton, .zoomButton] {
+            if let button = window.standardWindowButton(kind), !button.isEnabled {
+                button.isEnabled = true
+            }
+        }
     }
 
     final class InstallingView: NSView {

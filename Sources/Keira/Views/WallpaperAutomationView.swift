@@ -22,6 +22,7 @@ struct WallpaperAutomationView: View {
     private let automation = WallpaperAutomation.shared
     @State private var choosing: AutomationTarget?
     @State private var editingLocation = false
+    @State private var showsShortcuts = false
 
     var body: some View {
         Form {
@@ -63,7 +64,8 @@ struct WallpaperAutomationView: View {
             }
 
             Section {
-                DisclosureGroup("Shortcuts & Focus") {
+                SettingsDisclosureRow(title: "Shortcuts & Focus", isExpanded: $showsShortcuts)
+                if showsShortcuts {
                     Text("Use Shortcuts or Siri to change wallpapers or pause playback.")
                     Text("For a temporary wallpaper, add Keira as a Focus Filter in System Settings → Focus.")
                 }
@@ -338,68 +340,36 @@ private struct SolarLocationEditor: View {
     @State private var latitude = ""
     @State private var longitude = ""
 
+    @State private var selection: String?
+
+    private var selectedPlace: SolarLocationLookup.Place? {
+        lookup.results.first { $0.id == selection }
+    }
+
     var body: some View {
         let coordinates = SolarCoordinates(latitude, longitude)
         VStack(alignment: .leading, spacing: 14) {
-            Text("Sunrise & Sunset").font(.headline)
-            HStack {
-                Button {
-                    lookup.locate()
-                } label: {
-                    Label("Use Current Location", systemImage: "location")
-                }
-                .settingsButton()
-                .disabled(lookup.locating)
-                if lookup.locating { ProgressView().controlSize(.small) }
-            }
-            HStack {
-                TextField("City, state or country", text: $query)
-                    .textFieldStyle(.roundedBorder)
-                    .onChange(of: query) { lookup.cancel() }
-                Button("Search") { lookup.findCity(query) }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || lookup.searching)
-            }
-            if lookup.searching { ProgressView("Searching…").controlSize(.small) }
-            if let message = lookup.message { Text(message).foregroundStyle(.secondary) }
-            if !lookup.results.isEmpty {
-                ScrollView {
-                    VStack(spacing: 0) {
-                        ForEach(lookup.results) { place in
-                            Button {
-                                automation.setCoordinates(latitude: place.coordinate.latitude,
-                                                          longitude: place.coordinate.longitude, name: place.name)
-                                dismiss()
-                            } label: {
-                                HStack {
-                                    Text(verbatim: place.name)
-                                    Spacer()
-                                    Text("Use").foregroundStyle(Color.accentColor)
-                                }
-                                .padding(9).contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            Divider()
+            Label("Sunrise & Sunset", systemImage: "sun.horizon")
+                .font(.headline)
+            Group {
+                if manual {
+                    VStack(alignment: .leading, spacing: 14) {
+                        Button { manual = false } label: {
+                            Label("Back to Search", systemImage: "chevron.backward")
                         }
+                        .buttonStyle(.link)
+                        Form {
+                            TextField("Latitude", text: $latitude, prompt: Text("−90 to 90"))
+                            TextField("Longitude", text: $longitude, prompt: Text("−180 to 180"))
+                        }
+                        .formStyle(.columns)
+                        .textFieldStyle(.roundedBorder)
                     }
+                } else {
+                    locationSearch
                 }
-                .frame(height: min(155, CGFloat(lookup.results.count) * 40))
             }
-            Text("Location is checked once. City searches use Apple Maps.")
-                .font(.callout).foregroundStyle(.secondary)
-            DisclosureGroup("Enter Coordinates", isExpanded: $manual) {
-                Form {
-                    TextField("Latitude", text: $latitude, prompt: Text("−90 to 90"))
-                    TextField("Longitude", text: $longitude, prompt: Text("−180 to 180"))
-                }
-                .formStyle(.columns)
-                Button("Use Coordinates") {
-                    guard let coordinates else { return }
-                    automation.setCoordinates(latitude: coordinates.latitude, longitude: coordinates.longitude)
-                    dismiss()
-                }
-                .disabled(coordinates == nil)
-            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             Divider()
             HStack {
                 if automation.rules.latitude != nil {
@@ -410,13 +380,87 @@ private struct SolarLocationEditor: View {
                 }
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Save") {
+                    if manual, let coordinates {
+                        automation.setCoordinates(latitude: coordinates.latitude, longitude: coordinates.longitude)
+                    } else if !manual, let place = selectedPlace {
+                        automation.setCoordinates(latitude: place.coordinate.latitude,
+                                                  longitude: place.coordinate.longitude, name: place.name)
+                    } else { return }
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(manual ? coordinates == nil : selectedPlace == nil)
             }
         }
-        .padding(20).frame(width: 420)
+        .padding(20).frame(width: 430, height: 290)
         .onAppear {
             latitude = automation.rules.latitude.map { String($0) } ?? ""
             longitude = automation.rules.longitude.map { String($0) } ?? ""
         }
         .onDisappear { lookup.cancel() }
+    }
+
+    private var locationSearch: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            KeiraNativeSearchField(text: $query, placeholder: "Search cities in Apple Maps", controlSize: .regular)
+                .fixedSize(horizontal: false, vertical: true)
+                .onChange(of: query) {
+                    selection = nil
+                    lookup.cancel()
+                }
+                .task(id: query) {
+                    let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !term.isEmpty else { return }
+                    do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+                    guard !Task.isCancelled, !lookup.locating else { return }
+                    lookup.findCity(term)
+                }
+            Group {
+                if !lookup.results.isEmpty {
+                    List(lookup.results, selection: $selection) { place in
+                        Label(place.name, systemImage: "mappin.and.ellipse")
+                            .padding(.vertical, 4)
+                            .tag(place.id)
+                    }
+                    .listStyle(.inset)
+                    .scrollContentBackground(.hidden)
+                    .onAppear { selection = lookup.results.first?.id }
+                } else if lookup.locating || lookup.searching {
+                    ProgressView().controlSize(.small)
+                } else {
+                    VStack(spacing: 0) {
+                        if let message = lookup.message {
+                            Text(message).foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center).padding(.horizontal, 12)
+                                .frame(maxHeight: .infinity)
+                        } else {
+                            locationAction("Use Current Location", symbol: "location") { lookup.locate() }
+                                .help("Check this Mac’s approximate location once.")
+                        }
+                        Divider().padding(.leading, 38)
+                        locationAction("Enter Coordinates", symbol: "globe") { manual = true }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 10))
+        }
+    }
+
+    private func locationAction(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: symbol).foregroundStyle(Color.accentColor).frame(width: 18)
+                Text(title)
+                Spacer()
+                Image(systemName: "chevron.forward").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .controlHoverHighlight(in: .rect(cornerRadius: 9))
     }
 }

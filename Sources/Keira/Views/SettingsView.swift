@@ -124,7 +124,6 @@ struct SettingsView: View {
       sidebar: AnyView(styledSettingsSidebar),
       content: AnyView(
         settingsDetail(for: selectedSettingsCategory)
-          .disclosureGroupStyle(FullRowDisclosureStyle(trailingChevron: true))
           .frame(minWidth: 520, maxWidth: .infinity, maxHeight: .infinity)
       ),
       inspector: nil,
@@ -466,6 +465,20 @@ struct SettingsSegments<Value: Hashable, Options: View>: View {
         .labelsHidden()
         .pickerStyle(.segmented)
         .fixedSize()
+    }
+  }
+}
+
+/// Keep the header and its expanded controls as siblings in the grouped form.
+/// Wrapping them in a stack would suppress native row insets and separators.
+struct SettingsDisclosureRow: View {
+  let title: LocalizedStringKey
+  @Binding var isExpanded: Bool
+
+  var body: some View {
+    DisclosureRowButton(isExpanded: $isExpanded, trailingChevron: true) {
+      Text(title)
+      Spacer(minLength: 0)
     }
   }
 }
