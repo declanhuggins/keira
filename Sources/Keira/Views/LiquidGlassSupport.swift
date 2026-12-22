@@ -52,12 +52,68 @@ extension View {
 /// SwiftUI's `Material` samples only the current window hierarchy here, so use
 /// AppKit's semantic sidebar material and behind-window compositor directly.
 struct KeiraSidebarMaterial: NSViewRepresentable {
-  func makeNSView(context: Context) -> NSVisualEffectView {
-    Self.makeEffectView()
-  }
+  func makeNSView(context: Context) -> SidebarSurface { SidebarSurface() }
+  func updateNSView(_ view: SidebarSurface, context: Context) {}
 
-  func updateNSView(_ effectView: NSVisualEffectView, context: Context) {
-    Self.configure(effectView)
+  // The full-screen toolbar and source list occupy different windows.
+  // Give their native blur the same neutral source instead of sampling
+  // the desktop twice through separate behind-window materials.
+  final class SidebarSurface: NSView {
+    private let effect = KeiraSidebarMaterial.makeEffectView()
+    private let toolbar: Bool
+    private(set) var neutral = false
+
+    init(toolbar: Bool = false) {
+      self.toolbar = toolbar
+      super.init(frame: .zero)
+      // AppKit may invalidate the entire titlebar when it reveals the
+      // traffic lights. Never paint over neighboring toolbar items.
+      clipsToBounds = true
+      effect.autoresizingMask = [.width, .height]
+      addSubview(effect)
+      setAccessibilityElement(false)
+      refreshMaterial()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidMoveToWindow() {
+      super.viewDidMoveToWindow()
+      let center = NotificationCenter.default
+      center.removeObserver(self)
+      if let window, !toolbar {
+        for name in [NSWindow.willEnterFullScreenNotification, NSWindow.didExitFullScreenNotification] {
+          center.addObserver(self, selector: #selector(changeMode(_:)), name: name, object: window)
+        }
+      }
+      refreshMaterial()
+    }
+
+    @objc private func changeMode(_ note: Notification) {
+      applyNeutral(note.name == NSWindow.willEnterFullScreenNotification)
+    }
+
+    private func refreshMaterial() {
+      applyNeutral(toolbar || window?.styleMask.contains(.fullScreen) == true)
+    }
+
+    private func applyNeutral(_ enabled: Bool) {
+      guard neutral != enabled else { return }
+      neutral = enabled
+      effect.blendingMode = enabled ? .withinWindow : .behindWindow
+      effect.material = enabled ? .headerView : .sidebar
+      needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: CGRect) {
+      guard neutral else { return }
+      let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+      NSColor(white: dark ? 0.21 : 0.94, alpha: 1).setFill()
+      bounds.intersection(dirtyRect).fill()
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
   }
 
   static func makeEffectView() -> NSVisualEffectView {

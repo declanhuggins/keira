@@ -12,8 +12,6 @@ struct HotkeysSettingsView: View {
           }
         } header: {
           Text("Global Shortcuts")
-        } footer: {
-          Text("These shortcuts work while Keira is in the background.")
         }
 
         Section("Library Navigation") {

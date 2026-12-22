@@ -64,9 +64,10 @@ struct ContentView: View {
     LibraryShellMetrics.defaultExpandedContentWidth
   )
   @AppStorage("library.compactBrowser.isPresented") private var isCompactBrowserPresented = false
-  @Environment(\.openSettings) private var openSettings
+  @Environment(\.openWindow) private var openWindow
   @State private var freezesExpandedContentWidth = false
   @State private var modernPresentationPhase: ModernLibraryPresentationPhase?
+  @State private var fullScreenState = LibraryWindowModeReporter.FullScreenState()
   @State private var isWindowResizing = false
   @State private var isDividerDragging = false
   @State private var commandDialogs = WallpaperActionDialogs()
@@ -251,6 +252,8 @@ struct ContentView: View {
       .background {
         ZStack {
           LibraryWindowModeReporter(
+            fullScreenState: fullScreenState,
+            onCompactAfterExit: { setCompactBrowserPresented(true) },
             isCompact: isCompactBrowserPresented,
             isSidebarPresented: isSidebarPresented,
             isInspectorPresented: isInspectorPresented,
@@ -638,7 +641,7 @@ struct ContentView: View {
       if toolbarLayout.titleClearance > 0 {
         ToolbarItem(placement: .navigation) {
           FadingToolbarTitle(
-            title: libraryTitle, subtitle: librarySubtitle, leading: showsWorkshopDiscovery ? 8 : 18,
+            title: libraryTitle, subtitle: librarySubtitle, leading: showsWorkshopDiscovery ? 8 : (fullScreenState.isFullScreen && !isSidebarPresented ? 10 : 18),
             layout: toolbarLayout, search: searchGeometry
           )
           // Keep the slot occupied so the buttons stay put while a notice uses it.
@@ -1175,7 +1178,7 @@ struct ContentView: View {
       !freezesExpandedContentWidth
     else { return }
 
-    guard !isCompactBrowserPresented else { return }
+    guard !isCompactBrowserPresented, !fullScreenState.isFullScreen else { return }
 
     storedExpandedContentWidth = Double(max(viewportWidth, expandedMinimumContentWidth))
   }
@@ -1187,6 +1190,7 @@ struct ContentView: View {
     else { return }
 
     if isPresented {
+      guard !fullScreenState.exitBeforeCompacting() else { return }
       if showsWorkshopDiscovery {
         guard canOpenCompactBrowser, let item = workshopDiscoveryStore.selectedItem ?? workshopDiscoveryStore.inspectableItems.first else { return }
         workshopDiscoveryStore.selectedItem = item
@@ -1403,7 +1407,7 @@ struct ContentView: View {
   private func presentSettings() {
     if !ApplicationPresentationController.shared.activateExistingWorkspace(.settings) {
       ApplicationPresentationController.shared.prepareToPresentWorkspace()
-      openSettings()
+      openWindow(id: "settings")
     }
   }
 

@@ -186,22 +186,15 @@ struct KeiraApp: App {
         }
     }
 
-    /// Settings follows the same native, unified window treatment as the
-    /// library. `Settings` defaults to content-sized behavior, so explicitly
-    /// use the content's minimum as the resize floor while allowing the user
-    /// to grow the window in either dimension.
+    /// The SwiftUI Settings scene repeatedly disables zoom during layout.
+    /// A single native Window keeps sizing and traffic lights under AppKit control.
     private var settingsWindow: some Scene {
-        Settings {
+        Window("Settings", id: "settings") {
             SettingsView(store: store, companionHost: companionHost, menuNavigation: menuNavigation)
                 .modifier(LibraryTranslationIntegration(store: store))
                 .background {
-                    ZStack {
-                        WorkspaceWindowReporter(workspace: .settings)
-                        SettingsWindowResizabilityInstaller(
-                            minimumContentSize: NSSize(width: 720, height: 480)
-                        )
-                    }
-                    .frame(width: 0, height: 0)
+                    WorkspaceWindowReporter(workspace: .settings)
+                        .frame(width: 0, height: 0)
                 }
         }
         .defaultSize(width: 860, height: 620)
@@ -215,7 +208,6 @@ private struct KeiraWorkspaceCommands: Commands {
     let store: WallpaperStore
     let navigation: MenuNavigation
     @Environment(\.openWindow) private var openWindow
-    @Environment(\.openSettings) private var openSettings
     @FocusedValue(\.libraryCommands) private var focusedLibrary
     private var editor: EditorSession? { EditorCommandFocus.shared.session }
     private var library: LibraryCommands? { editor == nil ? focusedLibrary : nil }
@@ -224,18 +216,22 @@ private struct KeiraWorkspaceCommands: Commands {
         browsingLibrary && store.selectedProjectIDs.count <= 1 ? store.selectedProject : nil
     }
 
-    private func showSettings(_ category: SettingsCategory) {
+    private func showSettings(_ category: SettingsCategory? = nil) {
         navigation.settings = category
         let presenter = ApplicationPresentationController.shared
         if !presenter.activateExistingWorkspace(.settings) {
             presenter.prepareToPresentWorkspace()
-            openSettings()
+            openWindow(id: "settings")
         }
     }
 
     @FocusedBinding(\.toolbarSearchIsPresented) private var toolbarSearchIsPresented
 
     var body: some Commands {
+        CommandGroup(replacing: .appSettings) {
+            Button("Settings…") { showSettings() }
+                .keyboardShortcut(",", modifiers: .command)
+        }
         CommandGroup(replacing: .appInfo) {
             Button("About Keira") { showSettings(.about) }
         }

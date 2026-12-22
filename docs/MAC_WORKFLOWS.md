@@ -26,7 +26,7 @@ Select a playable Scene and choose **File → Export Scene**. Choose an output f
 
 Select a wallpaper and choose **Wallpaper → Automate**. Review or remove assignments in **Settings → Automation**. Scheduled changes use the ordinary wallpaper application path. They can stop a playing collection. Hidden, filtered, unavailable and disabled Scene projects are skipped.
 
-- Sunrise and sunset use the [NOAA solar equations](https://gml.noaa.gov/grad/solcalc/solareqns.PDF) and manually entered decimal coordinates stored locally. A city center is enough. No location permission is needed. The app evaluates changes about once a minute and after wake.
+- Sunrise and sunset use the [NOAA solar equations](https://gml.noaa.gov/grad/solcalc/solareqns.PDF) with a location saved on this Mac. Choose **Use Current Location** for a one-time approximate location, search Apple Maps for a city, or enter coordinates offline. City searches do not require location permission. The app evaluates changes about once a minute and after wake.
 - Appearance rules follow macOS light and dark appearance while Keira runs. If both triggers change together, daylight has priority.
 - In **System Settings → Focus**, add Keira as a Focus Filter and choose a wallpaper. A Focus overrides Space changes. When Focus ends Keira restores the active Space or previous wallpaper unless another wallpaper was chosen manually.
 - **Assign to This Space Until Quit** uses AppKit's active Space notification and a transparent marker window for this session. It re-applies a wallpaper on desktop changes. It does not change persistent system Space records or render multiple independent desktops simultaneously. Assignments reset on app restart. Test individual monitor setups separately.

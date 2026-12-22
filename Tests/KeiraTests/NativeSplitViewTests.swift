@@ -61,6 +61,25 @@ final class NativeSplitViewTests: XCTestCase {
         XCTAssertEqual(controller.splitViewItems[1].behavior, .default)
     }
 
+    func testFullScreenResizeKeepsSidebarWidthAndHiddenInspector() {
+        let controller = KeiraNativeSplitView.Controller()
+        controller.loadViewIfNeeded()
+        controller.install(
+            sidebar: AnyView(Text("Sidebar")), content: AnyView(Text("Library")),
+            inspector: AnyView(Text("Inspector")), isSidebarPresented: true,
+            isInspectorPresented: false, sidebarWidth: 244, minimumSidebarWidth: 210,
+            maximumSidebarWidth: 360, minimumContentWidth: 216, inspectorWidth: 304,
+            minimumInspectorWidth: 304, maximumInspectorWidth: 440,
+            sidebarTopSafeAreaInset: 52, toolbarBackdrop: nil
+        )
+        for width: CGFloat in [926, 1800, 926] {
+            controller.view.frame = CGRect(x: 0, y: 0, width: width, height: 647)
+            controller.view.layoutSubtreeIfNeeded()
+            XCTAssertEqual(controller.splitView.subviews[0].frame.width, 244, accuracy: 0.5)
+            XCTAssertEqual(controller.splitView.subviews[2].frame.width, 0, accuracy: 0.5)
+        }
+    }
+
     func testWindowResizePreservesPresentedPaneMinimumWidths() {
         let controller = KeiraNativeSplitView.Controller()
         controller.loadViewIfNeeded()

@@ -180,7 +180,14 @@ struct KeiraTitlebarControlsInstaller<TrailingControls: View>: NSViewRepresentab
     private weak var installedWindow: NSWindow?
     private var leadingAccessoryController: NSTitlebarAccessoryViewController?
     private var trailingAccessoryController: NSTitlebarAccessoryViewController?
-    private var leadingAccessoryShell: LeadingAccessoryShell?
+    private var leadingAccessoryShell: LeadingAccessoryShell? {
+      willSet {
+        leadingAccessoryShell?.onOriginChange = nil
+        sidebarBackdrop?.removeFromSuperview()
+        sidebarBackdrop = nil
+      }
+    }
+    private var sidebarBackdrop: KeiraSidebarMaterial.SidebarSurface?
     private var trailingAccessoryShell: TrailingAccessoryShell?
     private var leadingHost: NSHostingView<AnyView>?
     private var trailingHost: NSHostingView<AnyView>?
@@ -384,6 +391,8 @@ struct KeiraTitlebarControlsInstaller<TrailingControls: View>: NSViewRepresentab
       let center = NotificationCenter.default
       for name in [
         NSWindow.didResizeNotification,
+        NSWindow.didEnterFullScreenNotification,
+        NSWindow.didExitFullScreenNotification,
         NSWindow.didChangeBackingPropertiesNotification,
       ] {
         windowObservers.append(
@@ -620,6 +629,10 @@ struct KeiraTitlebarControlsInstaller<TrailingControls: View>: NSViewRepresentab
           accessory.preferredScrollEdgeEffectStyle = .soft
         }
         accessory.view = shell
+        shell.onOriginChange = { [weak self] in
+          guard let self, self.installedWindow?.styleMask.contains(.fullScreen) == true else { return }
+          self.updateAccessoryFrames()
+        }
         leadingAccessoryShell = shell
         leadingHost = host
         leadingAccessoryController = accessory
@@ -706,10 +719,20 @@ struct KeiraTitlebarControlsInstaller<TrailingControls: View>: NSViewRepresentab
       // the installed accessory at a valid toolbar pitch until that removal;
       // collapsing its shell to zero first makes AppKit break a private
       // titlebar constraint during full-to-compact transitions.
+      // In full screen AppKit moves the accessory when it hides the lights.
+      let accessoryOrigin: CGFloat
+      if installedWindow?.styleMask.contains(.fullScreen) == true,
+        let shell = leadingAccessoryShell, shell.window != nil {
+        // The detached toolbar briefly reports intermediate positions
+        // while the standard window buttons slide into view.
+        accessoryOrigin = max(0, shell.convert(shell.bounds, to: nil).minX)
+      } else {
+        accessoryOrigin = LibraryShellMetrics.sidebarButtonLeadingEdge
+      }
       let installedLeadingWidth =
         leadingAccessoryController == nil
         ? 0
-        : Self.leadingAccessoryWidth(contentLeadingEdge: contentLeadingEdge)
+        : Self.leadingAccessoryWidth(contentLeadingEdge: contentLeadingEdge, accessoryOrigin: accessoryOrigin)
       // Reserve space for history without moving the sidebar toggle or backdrop.
       leadingAccessoryShell?.navigationClearance = navigationClearance
       leadingAccessoryShell?.frame = CGRect(
@@ -718,6 +741,7 @@ struct KeiraTitlebarControlsInstaller<TrailingControls: View>: NSViewRepresentab
         width: installedLeadingWidth + navigationClearance,
         height: LibraryShellMetrics.unifiedToolbarHeight
       )
+      updateSidebarBackdrop(windowWidth: windowWidth)
       trailingAccessoryShell?.frame = CGRect(
         x: 0,
         y: 0,
@@ -741,19 +765,37 @@ struct KeiraTitlebarControlsInstaller<TrailingControls: View>: NSViewRepresentab
       }
     }
 
-    static func leadingAccessoryWidth(contentLeadingEdge: CGFloat?) -> CGFloat {
-      guard let contentLeadingEdge else {
-        return LibraryShellMetrics.unifiedToolbarControlDiameter
+    static func leadingAccessoryWidth(
+      contentLeadingEdge: CGFloat?,
+      accessoryOrigin: CGFloat = LibraryShellMetrics.sidebarButtonLeadingEdge
+    ) -> CGFloat {
+      let inset = LibraryShellMetrics.unifiedToolbarTrailingInset
+      let minimumWidth = LibraryShellMetrics.unifiedToolbarControlDiameter
+        + max(0, 16 - accessoryOrigin)
+      return max(minimumWidth, (contentLeadingEdge ?? 0) - accessoryOrigin - inset)
+    }
+
+    // AppKit lifts the full-screen toolbar into another window, obscuring
+    // the sidebar beneath it. Match the split boundary in that window.
+    private func updateSidebarBackdrop(windowWidth: CGFloat) {
+      guard installedWindow?.styleMask.contains(.fullScreen) == true,
+        let shell = leadingAccessoryShell, let edge = contentLeadingEdge, edge > 0,
+        let attachment = titlebarBackdropAttachment(for: shell, windowWidth: windowWidth)
+      else {
+        sidebarBackdrop?.removeFromSuperview()
+        sidebarBackdrop = nil
+        return
       }
-      // A leading titlebar accessory starts after AppKit's traffic-light
-      // reservation. Extend its transparent shell to the live sidebar edge,
-      // then keep the fixed-size button one standard toolbar inset inside it.
-      return max(
-        LibraryShellMetrics.unifiedToolbarControlDiameter,
-        contentLeadingEdge
-          - LibraryShellMetrics.sidebarButtonLeadingEdge
-          - LibraryShellMetrics.unifiedToolbarTrailingInset
-      )
+      let container = attachment.container
+      let backdrop = sidebarBackdrop ?? KeiraSidebarMaterial.SidebarSurface(toolbar: true)
+      if backdrop.superview !== container {
+        backdrop.removeFromSuperview()
+        container.addSubview(backdrop, positioned: .below, relativeTo: attachment.accessoryBranch)
+        sidebarBackdrop = backdrop
+      }
+      let row = container.convert(shell.bounds, from: shell)
+      backdrop.frame = CGRect(x: container.convert(NSPoint.zero, from: nil).x,
+                              y: row.minY, width: edge, height: row.height)
     }
 
     private func updateTitlebarBackdrop(
@@ -899,6 +941,38 @@ struct KeiraTitlebarControlsInstaller<TrailingControls: View>: NSViewRepresentab
     /// shell grows with the sidebar, while its fixed-size host remains pinned
     /// to the trailing edge like the Photos sidebar button.
     final class LeadingAccessoryShell: NSView {
+      override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        // Track the accessory's container during the reveal, before didUpdate.
+        let center = NotificationCenter.default
+        center.removeObserver(self, name: NSView.frameDidChangeNotification, object: nil)
+        if let superview {
+          center.addObserver(self, selector: #selector(checkOrigin),
+            name: NSView.frameDidChangeNotification, object: superview)
+        }
+      }
+
+      var onOriginChange: (() -> Void)?
+      private var lastOrigin: CGFloat?
+
+      override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didUpdateNotification, object: nil)
+        lastOrigin = nil
+        if let window {
+          NotificationCenter.default.addObserver(self, selector: #selector(checkOrigin),
+            name: NSWindow.didUpdateNotification, object: window)
+        }
+      }
+
+      // The traffic lights can appear and disappear without resizing the window.
+      @objc private func checkOrigin() {
+        let origin = convert(bounds, to: nil).minX
+        guard lastOrigin != origin else { return }
+        lastOrigin = origin
+        onOriginChange?()
+      }
+
       var navigationClearance: CGFloat = 0 {
         didSet { if oldValue != navigationClearance { needsLayout = true } }
       }

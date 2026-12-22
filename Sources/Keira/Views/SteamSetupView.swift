@@ -99,7 +99,7 @@ struct SteamSetupView: View {
         } header: {
             Text("Wallpaper Updates")
         } footer: {
-            Text("Checks send the Workshop IDs of local downloads and their base wallpapers to Steam. Automatic checks run up to once a day while Keira is open. Your files stay unchanged.")
+            Text("Keira sends downloaded wallpaper and base IDs to Steam at most daily for automatic checks. Files stay unchanged.")
         }
     }
 

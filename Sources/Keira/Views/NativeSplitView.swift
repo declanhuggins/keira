@@ -293,6 +293,8 @@ struct KeiraNativeSplitView: NSViewControllerRepresentable {
 
       let contentItem = NSSplitViewItem(viewController: contentPane)
       contentItem.canCollapse = false
+      // Let the center absorb window size changes without resisting divider drags.
+      contentItem.holdingPriority = NSLayoutConstraint.Priority(249)
       contentItem.minimumThickness = minimumContentWidth
       addSplitViewItem(contentItem)
       self.contentItem = contentItem

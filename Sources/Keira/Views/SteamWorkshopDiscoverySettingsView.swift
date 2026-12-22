@@ -75,11 +75,11 @@ struct SteamWorkshopDiscoverySettingsView: View {
         } footer: {
             switch credentials.access {
             case .guest:
-                Text("Search public wallpapers and sets or paste a Workshop link. Sign in from any wallpaper to download or subscribe. Guest pauses saved connections.")
+                Text("Browse wallpapers and collections. Guest mode pauses saved connections.")
             case .steam:
-                Text("Subscribe and unsubscribe directly in the wallpaper inspector. Steam handles sign-in on this Mac.")
+                Text("Sign in through Steam to manage subscriptions from wallpaper details.")
             case .apiKey:
-                Text("Use native subscription controls, creator pages and featured creators. Your key stays in Keychain and is sent only to Steam.")
+                Text("Manage subscriptions and browse creators. Your key stays in Keychain and goes only to Steam.")
             }
         }
 
@@ -108,7 +108,7 @@ struct SteamWorkshopDiscoverySettingsView: View {
             if credentials.downloadSession != nil && credentials.access == .guest {
                 Text("Downloads are paused. Select Steam or API Key to use this account.")
             } else {
-                Text("Steam requires approval from an account that owns Wallpaper Engine. Presets can include a separate base wallpaper download. Steam Community sign-in is optional.")
+                Text("Use a Steam account that owns Wallpaper Engine. Presets may also download the original wallpaper.")
             }
         }
         .alert("Couldn’t remove the local download session.", isPresented: $disconnectFailed) {}

@@ -15,13 +15,11 @@ struct LibraryLocationsSettingsView: View {
                         remove: { store.removeLibraryFolder(root) }
                     )
                 }
-            } footer: {
-                Text("Keira finds Steam libraries automatically. Removing a folder keeps its files on disk.")
             }
 
             Section("Wallpapers") {
                 SettingsActionRow("Import wallpapers", "Choose…", "Import Wallpapers…", action: store.importWallpaperProjects)
-                SettingsActionRow("Library", store.isRefreshing ? "Scanning…" : "Rescan", "Rescan Library") {
+                SettingsActionRow("Scan for changes", store.isRefreshing ? "Scanning…" : "Rescan", "Rescan Library") {
                     store.refresh(showNotice: true)
                 }
                 .disabled(store.isRefreshing)

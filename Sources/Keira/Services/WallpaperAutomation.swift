@@ -41,6 +41,7 @@ struct WallpaperAutomationRules: Codable, Equatable {
     var selections: [WallpaperTrigger: String] = [:]
     var latitude: Double?
     var longitude: Double?
+    var locationName: String?
 
     func solarTrigger(at date: Date) -> WallpaperTrigger? {
         guard let latitude, let longitude,
@@ -61,7 +62,7 @@ final class WallpaperAutomation: NSObject {
     @ObservationIgnored private var previousSpaceProject: String?
     @ObservationIgnored private var previousFocusProject: String?
     @ObservationIgnored private var activeFocusID: String?
-    @ObservationIgnored private var activeSpaceID: String?
+    private(set) var activeSpaceID: String?
     @ObservationIgnored private var lastSolar: WallpaperTrigger?
     @ObservationIgnored private var lastStyle: WallpaperTrigger?
     @ObservationIgnored private var timer: Timer?
@@ -83,9 +84,10 @@ final class WallpaperAutomation: NSObject {
         save()
     }
 
-    func setCoordinates(latitude: Double?, longitude: Double?) {
+    func setCoordinates(latitude: Double?, longitude: Double?, name: String? = nil) {
         rules.latitude = latitude
         rules.longitude = longitude
+        rules.locationName = name
         save()
     }
 

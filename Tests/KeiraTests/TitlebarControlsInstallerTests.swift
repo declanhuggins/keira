@@ -22,6 +22,20 @@ final class TitlebarControlsInstallerTests: XCTestCase {
             let width = KeiraTitlebarControlsInstaller<EmptyView>.InstallingView
                 .leadingAccessoryWidth(contentLeadingEdge: edge)
             XCTAssertEqual(edge - (90 + width), 8)
+            for origin: CGFloat in [0, 2, 8] {
+                let fullScreenWidth = KeiraTitlebarControlsInstaller<EmptyView>.InstallingView
+                    .leadingAccessoryWidth(contentLeadingEdge: edge, accessoryOrigin: origin)
+                XCTAssertEqual(edge - (origin + fullScreenWidth), 8)
+            }
+        }
+    }
+
+    @MainActor
+    func testCollapsedSidebarKeepsFullScreenControlInset() {
+        for origin: CGFloat in [0, 2, 8, 90] {
+            let width = KeiraTitlebarControlsInstaller<EmptyView>.InstallingView
+                .leadingAccessoryWidth(contentLeadingEdge: 0, accessoryOrigin: origin)
+            XCTAssertEqual(origin + width - 36, max(origin, 16))
         }
     }
 
