@@ -111,7 +111,10 @@ and must not depend on version-specific bundle resources after reporting ready.
 ## Workspace window chrome
 
 Library and Settings retain AppKit-owned close, minimize, and zoom/full-screen
-buttons. The bundle build explicitly records the active macOS SDK in the
+buttons. Settings is a single SwiftUI `Window` opened by the Settings command
+or workspace shortcuts. Its content sets the minimum size. AppKit manages the
+window controls without a resize installer on every update.
+The bundle build explicitly records the active macOS SDK in the
 executable's `LC_BUILD_VERSION`, separately from the macOS 14 deployment target.
 This lets AppKit select modern system styling on macOS 27; stamping the SDK as
 14 instead makes the system choose compatibility chrome.

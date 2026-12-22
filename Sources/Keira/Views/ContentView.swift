@@ -64,7 +64,7 @@ struct ContentView: View {
     LibraryShellMetrics.defaultExpandedContentWidth
   )
   @AppStorage("library.compactBrowser.isPresented") private var isCompactBrowserPresented = false
-  @Environment(\.openSettings) private var openSettings
+  @Environment(\.openWindow) private var openWindow
   @State private var freezesExpandedContentWidth = false
   @State private var modernPresentationPhase: ModernLibraryPresentationPhase?
   @State private var isWindowResizing = false
@@ -1372,7 +1372,7 @@ struct ContentView: View {
   private func presentSettings() {
     if !ApplicationPresentationController.shared.activateExistingWorkspace(.settings) {
       ApplicationPresentationController.shared.prepareToPresentWorkspace()
-      openSettings()
+      openWindow(id: "settings")
     }
   }
 

@@ -203,7 +203,6 @@ struct MenuBarView: View {
     @State private var browsingID: UUID?
     @State private var hoveredID: String?
     @Environment(\.openWindow) private var openWindow
-    @Environment(\.openSettings) private var openSettings
     private var panel: MenuPanelReference { navigation.panel }
 
     private var current: WallpaperProject? {
@@ -503,7 +502,7 @@ struct MenuBarView: View {
         let presenter = ApplicationPresentationController.shared
         if !presenter.activateExistingWorkspace(.settings) {
             presenter.prepareToPresentWorkspace()
-            openSettings()
+            openWindow(id: "settings")
         }
     }
 }

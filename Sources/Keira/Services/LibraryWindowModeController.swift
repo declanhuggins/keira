@@ -48,6 +48,13 @@ struct LibraryWindowChromeReporter: NSViewRepresentable {
     }
 
     @objc private func windowChromeMayHaveChanged() {
+      // Scrolling sends didUpdate every frame. Reassigning a style mask, even
+      // unchanged, causes AppKit to revalidate the Settings zoom button.
+      if let window, let nativeBaseline,
+         window.titlebarAppearsTransparent, window.styleMask.contains(.fullSizeContentView),
+         window.toolbarStyle == .unified, window.titleVisibility == nativeBaseline.titleVisibility {
+        return
+      }
       scheduleUpdate()
     }
 
@@ -67,13 +74,17 @@ struct LibraryWindowChromeReporter: NSViewRepresentable {
           titleVisibility: window.titleVisibility
         )
       }
-      window.titlebarAppearsTransparent = true
-      window.styleMask.insert(.fullSizeContentView)
+      if !window.titlebarAppearsTransparent { window.titlebarAppearsTransparent = true }
+      if !window.styleMask.contains(.fullSizeContentView) {
+        window.styleMask.insert(.fullSizeContentView)
+      }
 
       if window.toolbarStyle != .unified {
         window.toolbarStyle = .unified
       }
-      window.titleVisibility = nativeBaseline?.titleVisibility ?? .visible
+      if let nativeBaseline, window.titleVisibility != nativeBaseline.titleVisibility {
+        window.titleVisibility = nativeBaseline.titleVisibility
+      }
     }
   }
 }
