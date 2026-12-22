@@ -294,12 +294,17 @@ struct KeiraTitlebarControlsInstaller<TrailingControls: View>: NSViewRepresentab
           trailingBackdropHost?.rootView = trailingBackdrop
         }
       }
-      if sidebarButtonVisibilityChanged || installedWindow == nil {
-        // Add/remove the fixed leading accessory before applying the new
-        // full/compact frame contract. Updating both accessory widths while
-        // AppKit still owns the outgoing leading item briefly creates an
-        // unsatisfiable private titlebar constraint.
+      if installedWindow == nil {
         scheduleInstallation()
+      } else if sidebarButtonVisibilityChanged, let window = installedWindow {
+        // Change both slots in the same layout pass as the SwiftUI toolbar.
+        // Deferring a mode switch leaves the wide compact accessory in the
+        // expanded toolbar for a frame, forcing AppKit to display overflow.
+        // First release the outgoing allocation, then add the leading item.
+        if showsSidebarButton { updateAccessoryFrames() }
+        installOrUpdateLeadingAccessory(on: window)
+        installOrUpdateTrailingAccessory(on: window)
+        updateAccessoryFrames()
       } else if contentLeadingEdgeChanged || trailingWidthChanged || controlsChanged {
         updateAccessoryFrames()
         if controlsChanged {
@@ -689,8 +694,13 @@ struct KeiraTitlebarControlsInstaller<TrailingControls: View>: NSViewRepresentab
       let rawSurfaceLeadingEdge: CGFloat?
       if let searchWidth {
         let available = windowWidth - max(minimumLeadingEdge, contentLeadingEdge ?? 0)
-        resolvedTrailingWidth = min(ToolbarSearchMotion.accessoryWidth(for: searchWidth),
-          max(ToolbarSearchMotion.accessoryWidth(for: LibraryShellMetrics.unifiedToolbarControlDiameter), available))
+        let minimum = ToolbarSearchMotion.accessoryWidth(
+          for: LibraryShellMetrics.unifiedToolbarControlDiameter
+        )
+        resolvedTrailingWidth = min(
+          ToolbarSearchMotion.accessoryWidth(for: searchWidth),
+          max(minimum, available)
+        )
         rawSurfaceLeadingEdge = nil
       } else if let contentLeadingEdge {
         let maximumLeadingEdge = max(
@@ -748,8 +758,18 @@ struct KeiraTitlebarControlsInstaller<TrailingControls: View>: NSViewRepresentab
         width: resolvedTrailingWidth,
         height: LibraryShellMetrics.unifiedToolbarHeight
       )
-      trailingAccessoryShell?.leadingOverflow = searchWidth == nil ? 0 : ToolbarSearchMotion.pressInset
+      trailingAccessoryShell?.leadingOverflow = searchWidth.map {
+        ToolbarSearchMotion.leadingOverflow(
+          for: $0, fullScreen: installedWindow?.styleMask.contains(.fullScreen) == true
+        )
+      } ?? 0
       trailingAccessoryShell?.contentWidth = resolvedTrailingWidth
+      // Settings centers its heading over the detail pane. Once the toggle
+      // reaches the traffic lights, the native accessory stops growing, but
+      // the detail pane continues all the way to the window edge.
+      trailingAccessoryShell?.centerOffset = rawSurfaceLeadingEdge.map {
+        ($0 - (windowWidth - resolvedTrailingWidth)) / 2
+      } ?? 0
       if let rawSurfaceLeadingEdge {
         updateTitlebarBackdrop(
           leadingEdgeInWindow: rawSurfaceLeadingEdge,
@@ -1011,7 +1031,10 @@ struct KeiraTitlebarControlsInstaller<TrailingControls: View>: NSViewRepresentab
     final class TrailingAccessoryShell: NSView {
       let host: NSHostingView<AnyView>
       var contentWidth: CGFloat = 0 {
-        didSet { needsLayout = true }
+        didSet { if oldValue != contentWidth { needsLayout = true } }
+      }
+      var centerOffset: CGFloat = 0 {
+        didSet { if oldValue != centerOffset { needsLayout = true } }
       }
 
       // AppKit already inserts the inter-group gap. Borrow it for the
@@ -1042,7 +1065,7 @@ struct KeiraTitlebarControlsInstaller<TrailingControls: View>: NSViewRepresentab
         super.layout()
         let viewportWidth = min(max(0, contentWidth), bounds.width) + leadingOverflow
         host.frame = CGRect(
-          x: bounds.maxX - viewportWidth,
+          x: bounds.maxX - viewportWidth + centerOffset,
           y: bounds.minY,
           width: viewportWidth,
           height: bounds.height

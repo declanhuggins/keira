@@ -1,5 +1,4 @@
 import AppKit
-import QuartzCore
 import SwiftUI
 
 /// Keeps the sidebar material continuous through the native unified toolbar.
@@ -199,6 +198,7 @@ struct LibraryWindowModeReporter: NSViewRepresentable {
     private var expandedMinimumHeightConstraint: NSLayoutConstraint?
     private var enforcesCompactMaximum = false
     private var isEnforcingWindowConstraints = false
+    private var frameAnimation: KeiraNativeSplitView.SidebarDisplayLinkAnimation?
     private var isAnimatingModeTransition = false
     private var isAnimatingPaneGrowth = false
     private var pendingPaneGrowthEdge: LibraryShellMetrics.PanelEdge?
@@ -245,6 +245,10 @@ struct LibraryWindowModeReporter: NSViewRepresentable {
     override func viewDidMoveToWindow() {
       super.viewDidMoveToWindow()
       if window == nil {
+        frameAnimation?.invalidate()
+        frameAnimation = nil
+        isAnimatingModeTransition = false
+        isAnimatingPaneGrowth = false
         removeExpandedMinimumConstraints()
       }
       fullScreenState?.window = window
@@ -810,21 +814,43 @@ struct LibraryWindowModeReporter: NSViewRepresentable {
         growthEdge: growthEdge
       )
 
-      guard animated else {
+      frameAnimation?.invalidate()
+      frameAnimation = nil
+      guard animated, window.isVisible, !window.isMiniaturized,
+        !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
         window.setFrame(targetFrame, display: true)
         completion?()
         return
       }
 
-      NSAnimationContext.runAnimationGroup { context in
-        context.duration = duration
-        context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-        window.animator().setFrame(targetFrame, display: true)
-      } completionHandler: {
-        Task { @MainActor in
-          completion?()
-        }
+      // Start on the first display tick after the titlebar and minimum
+      // constraints have settled. Interpolating the edges independently
+      // keeps the stationary edge pixel-aligned, even at fractional progress.
+      let initial = window.frame
+      guard initial != targetFrame else {
+        completion?()
+        return
       }
+      let animation = KeiraNativeSplitView.SidebarDisplayLinkAnimation(
+        view: self, duration: duration, startPosition: 0, endPosition: 1
+      ) { [weak window] progress in
+        let frame = Self.interpolatedFrame(from: initial, to: targetFrame, progress: progress)
+        window?.setFrame(frame, display: true)
+      } completion: { [weak self, weak window] in
+        self?.frameAnimation = nil
+        window?.setFrame(targetFrame, display: true)
+        completion?()
+      }
+      frameAnimation = animation
+      animation.start()
+    }
+
+    static func interpolatedFrame(from start: CGRect, to end: CGRect, progress: CGFloat) -> CGRect {
+      func edge(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + ((b - a) * progress).rounded() }
+      let x = edge(start.minX, end.minX)
+      let y = edge(start.minY, end.minY)
+      return CGRect(x: x, y: y, width: edge(start.maxX, end.maxX) - x,
+                    height: edge(start.maxY, end.maxY) - y)
     }
 
     private func frame(

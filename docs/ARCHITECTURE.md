@@ -125,6 +125,18 @@ never replace, reparent, restyle, or retarget the standard window buttons. Closi
 runtime running. Window resizing, compact/full restoration, and Settings resize
 constraints remain owned by their existing window controllers.
 
+Sidebar and inspector toggles drive the divider and titlebar from the same
+display link. The Library lays out the grid at the wider endpoint and scales
+the visible cards together as the divider moves. A manual divider drag still
+reflows the grid directly. Compact mode clips the same split view to its
+inspector, preserving its preview, scroll position and controls. Offscreen
+panes leave keyboard navigation while compact. The fullscreen search accessory
+reserves space for its focus ring inside the detached toolbar. Search
+refreshes the window's key view loop before requesting focus after a toolbar
+change. The grid scrolls under the toolbar so the existing diffuse material
+can sample the artwork. In fullscreen the source list softens rows just below
+the detached toolbar, which otherwise obscures the top of the list.
+
 ## Discover recommendations
 
 The macOS Discover loader reads the fixed HTTPS endpoint

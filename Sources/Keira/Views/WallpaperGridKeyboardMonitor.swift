@@ -139,7 +139,8 @@ struct WallpaperGridKeyboardMonitor: NSViewRepresentable {
         }
 
         private func handle(_ event: NSEvent) -> Bool {
-            guard let window = monitoredView?.window, event.window === window else { return false }
+            guard let monitoredView, !monitoredView.isHiddenOrHasHiddenAncestor,
+                  let window = monitoredView.window, event.window === window else { return false }
 
             // A sidebar filter can take focus without changing the selection target.
             // Field editors and sheets keep their own Command shortcuts.

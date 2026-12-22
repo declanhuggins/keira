@@ -487,23 +487,33 @@ struct SettingsActionRow: View {
   let title: LocalizedStringKey
   let button: LocalizedStringKey
   let accessibilityLabel: LocalizedStringKey
+  let progress: LocalizedStringKey?
   let action: () -> Void
 
   init(_ title: LocalizedStringKey, _ button: LocalizedStringKey,
-       _ accessibilityLabel: LocalizedStringKey, action: @escaping () -> Void) {
+       _ accessibilityLabel: LocalizedStringKey, progress: LocalizedStringKey? = nil,
+       action: @escaping () -> Void) {
     self.title = title
     self.button = button
     self.accessibilityLabel = accessibilityLabel
+    self.progress = progress
     self.action = action
   }
 
   var body: some View {
     LabeledContent(title) {
-      Button(action: action) {
-        Text(button).frame(minWidth: 52)
+      HStack(spacing: 8) {
+        if let progress {
+          ProgressView().controlSize(.small)
+            .accessibilityLabel(Text(progress))
+        }
+        Button(action: action) {
+          Text(button).frame(minWidth: 52)
+        }
+        .settingsButton()
+        .disabled(progress != nil)
+        .accessibilityLabel(Text(accessibilityLabel))
       }
-      .settingsButton()
-      .accessibilityLabel(Text(accessibilityLabel))
     }
   }
 }

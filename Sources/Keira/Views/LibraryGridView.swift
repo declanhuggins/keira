@@ -56,7 +56,32 @@ enum LibraryGridMetrics {
     return min(countNearIdeal, countSupportedAtMinimum)
   }
 
-  // Expanding from compact mounts a new grid while measurements are frozen.
+  /// Keep a single grid at the wider endpoint. Match the pitch of its
+  /// rows and columns to the narrower layout while the divider travels.
+  /// This also works when a change in column count reverses the zoom.
+  struct Reflow: Equatable {
+    let narrow: CGFloat
+    let wide: CGFloat
+    let narrowScale: CGFloat
+    let destination: CGFloat
+
+    init?(from: CGFloat, to: CGFloat, preferredWidth: CGFloat) {
+      guard from.isFinite, to.isFinite, min(from, to) > 0, abs(from - to) > 1 else { return nil }
+      destination = to
+      narrow = min(from, to)
+      wide = max(from, to)
+      let gap = LibraryGridMetrics.spacing
+      narrowScale = (LibraryGridMetrics.cellWidth(for: narrow, preferredWidth: preferredWidth) + gap)
+        / (LibraryGridMetrics.cellWidth(for: wide, preferredWidth: preferredWidth) + gap)
+    }
+
+    func scale(at width: CGFloat) -> CGFloat {
+      let progress = min(1, max(0, (width - narrow) / (wide - narrow)))
+      return narrowScale + (1 - narrowScale) * progress
+    }
+  }
+
+  // A grid can first appear while layout measurements are frozen.
   // Use the first layout proposal immediately. Once measured, avoid reading
   // geometry on each drag tick so only column boundaries rebuild the grid.
   static func layoutWidth(settled: CGFloat, proposed: @autoclosure () -> CGFloat) -> CGFloat {
@@ -359,11 +384,100 @@ struct LibraryEmptyStateButtons: View {
   }
 }
 
+/// The grid has its own hosting root so moving a divider, titlebar item or
+/// footer doesn't make SwiftUI revisit every visible card's focus hierarchy.
+/// AppKit clips a single laid-out grid to the live viewport during a slide.
+struct LibraryGridViewport: NSViewRepresentable {
+  let store: WallpaperStore
+  let isLiveResizing: Bool
+  let isLayoutTransitioning: Bool
+  let paneTransitionWidth: CGFloat?
+  @AppStorage(LibraryGridMetrics.zoomKey) private var zoom = Double(LibraryGridMetrics.idealCellWidth)
+
+  func makeNSView(context: Context) -> Viewport {
+    Viewport(frame: .zero)
+  }
+
+  func updateNSView(_ view: Viewport, context: Context) {
+    view.update(self)
+  }
+
+  final class Viewport: NSView {
+    private var host: NSHostingView<AnyView>?
+    private var requestedWidth: CGFloat?
+    private var reflow: LibraryGridMetrics.Reflow?
+    override var isFlipped: Bool { true }
+    private weak var store: WallpaperStore?
+    private var live = false
+    private var transitioning = false
+
+    override init(frame: NSRect) {
+      super.init(frame: frame)
+      wantsLayer = true
+      clipsToBounds = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func update(_ grid: LibraryGridViewport) {
+      let width = grid.store.visibleProjects.isEmpty ? nil : grid.paneTransitionWidth
+      guard grid.store !== store || grid.isLiveResizing != live
+        || grid.isLayoutTransitioning != transitioning || width != requestedWidth else { return }
+      if width != requestedWidth {
+        requestedWidth = width
+        reflow = width.flatMap {
+          LibraryGridMetrics.Reflow(from: bounds.width, to: $0, preferredWidth: grid.zoom)
+        }
+      }
+      needsLayout = true
+      store = grid.store
+      live = grid.isLiveResizing
+      transitioning = grid.isLayoutTransitioning
+      let root = AnyView(LibraryGridView(
+        store: grid.store, isLiveResizing: live, isLayoutTransitioning: transitioning,
+        reflow: reflow
+      ).environment(grid.store.titleIndex))
+      if let host {
+        host.rootView = root
+      } else {
+        let host = NSHostingView(rootView: root)
+        host.sizingOptions = []
+        self.host = host
+        addSubview(host)
+        needsLayout = true
+      }
+    }
+
+    override func layout() {
+      super.layout()
+      var frame = bounds
+      frame.size.width = reflow?.wide ?? bounds.width
+      if host?.frame != frame { host?.frame = frame }
+      guard let layer else { return }
+      // Move the complete card surface (including labels and favorites)
+      // with the live divider. There is no second animation clock.
+      let scale = reflow?.scale(at: bounds.width) ?? 1
+      let offset = LibraryGridMetrics.horizontalInset * (1 - scale)
+      let top = host?.safeAreaInsets.top ?? 0
+      let transform = CATransform3DMakeAffineTransform(
+        CGAffineTransform(a: scale, b: 0, c: 0, d: scale, tx: offset, ty: offset + top * (1 - scale))
+      )
+      guard !CATransform3DEqualToTransform(layer.sublayerTransform, transform) else { return }
+      CATransaction.begin()
+      CATransaction.setDisableActions(true)
+      layer.sublayerTransform = transform
+      CATransaction.commit()
+    }
+  }
+}
+
 struct LibraryGridView: View {
   @AppStorage(LibraryGridMetrics.zoomKey) private var preferredWidth = Double(LibraryGridMetrics.idealCellWidth)
   @Bindable var store: WallpaperStore
   let isLayoutTransitioning: Bool
   let isLiveResizing: Bool
+  let reflow: LibraryGridMetrics.Reflow?
   @State private var liveColumnCount: Int?
   @State private var dialogs = WallpaperActionDialogs()
   @State private var scrollActivity = LibraryGridScrollActivity.idle
@@ -375,8 +489,10 @@ struct LibraryGridView: View {
   init(
     store: WallpaperStore,
     isLiveResizing: Bool = false,
-    isLayoutTransitioning: Bool = false
+    isLayoutTransitioning: Bool = false,
+    reflow: LibraryGridMetrics.Reflow? = nil
   ) {
+    self.reflow = reflow
     self.store = store
     self.isLiveResizing = isLiveResizing
     self.isLayoutTransitioning = isLayoutTransitioning || isLiveResizing
@@ -391,10 +507,9 @@ struct LibraryGridView: View {
       Color.clear
 
       if store.projects.isEmpty && store.isRefreshing {
-        initialLoadingState
+        LibraryProgressNotice(label: "Scanning…")
       } else if store.visibleProjects.isEmpty && !store.searchText.isEmpty && store.titleIndex.isIndexing {
-        ProgressView("Checking translated titles…")
-          .controlSize(.small)
+        LibraryProgressNotice(label: "Checking translated titles…")
       } else if store.visibleProjects.isEmpty {
         LibraryEmptyState(
           title: emptyTitle,
@@ -409,7 +524,7 @@ struct LibraryGridView: View {
         let transitioning = isLayoutTransitioning
         GeometryReader { viewport in
           let width = LibraryGridMetrics.layoutWidth(
-            settled: gridViewportSize.width, proposed: viewport.size.width
+            settled: reflow?.wide ?? gridViewportSize.width, proposed: viewport.size.width
           )
           wallpaperGrid(layoutWidth: width)
         }
@@ -423,6 +538,11 @@ struct LibraryGridView: View {
             recordGridViewportSize(size)
           case .frozen: break
           }
+        }
+        // Supply the destination immediately when the pin is released,
+        // before the next settled geometry callback can reach the grid.
+        .onChange(of: reflow?.destination) { _, width in
+          if let width { gridViewportSize.width = width }
         }
       }
     }
@@ -465,7 +585,7 @@ struct LibraryGridView: View {
             SquareWallpaperGridCell(
               contentInset: WallpaperCardLayout.modernCellInset
             ) {
-              WallpaperCard(
+              let card = WallpaperCard(
                 project: project,
                 previewRevision: store.libraryContentGeneration,
                 normalPreviewMotion: store.settings.libraryPreviewMotion,
@@ -490,9 +610,8 @@ struct LibraryGridView: View {
                   )
                 )
               }
-              .equatable()
+              LibraryTileHost(titleIndex: store.titleIndex, card: card)
             }
-            .id(project.id)
             .onDrag {
               store.beginWallpaperDrag(project)
             } preview: {
@@ -600,17 +719,6 @@ struct LibraryGridView: View {
       isLayoutTransitioning: isLayoutTransitioning || isViewportLayoutTransitioning,
       layoutPreviewUpgradesAreSettled: layoutPreviewUpgradesAreSettled
     )
-  }
-
-  private var initialLoadingState: some View {
-    let cornerRadius: CGFloat = 14
-
-    return ProgressView("Scanning…")
-      .controlSize(.regular)
-      .padding(.horizontal, 16)
-      .padding(.vertical, 12)
-      .keiraGlassSurface(cornerRadius: cornerRadius)
-      .allowsHitTesting(false)
   }
 
   private func moveSelection(
@@ -1133,6 +1241,35 @@ struct WallpaperCardTextOverlay: View {
       .multilineTextAlignment(.leading)
       .frame(maxWidth: .infinity, alignment: .leading)
       .frame(width: contentWidth, alignment: .leading)
+  }
+}
+
+/// Isolate the focus tree for each visible tile. Otherwise updating the
+/// accessibility node of each button can walk all the other cards in the
+/// scroll view for every display frame during a split-view animation.
+private struct LibraryTileHost: NSViewRepresentable {
+  let titleIndex: WallpaperTitleIndex
+  let card: WallpaperCard
+
+  struct Tile: View {
+    let titleIndex: WallpaperTitleIndex
+    let card: WallpaperCard
+
+    var body: some View {
+      card.environment(titleIndex)
+    }
+  }
+
+  func makeNSView(context: Context) -> NSHostingView<Tile> {
+    let host = NSHostingView(rootView: Tile(titleIndex: titleIndex, card: card))
+    host.safeAreaRegions = []
+    host.sizingOptions = []
+    return host
+  }
+
+  func updateNSView(_ host: NSHostingView<Tile>, context: Context) {
+    guard host.rootView.card != card || host.rootView.titleIndex !== titleIndex else { return }
+    host.rootView = Tile(titleIndex: titleIndex, card: card)
   }
 }
 

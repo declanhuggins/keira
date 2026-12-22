@@ -59,6 +59,38 @@ private struct NoticePlacement: Layout {
   }
 }
 
+/// Scanning and transient notices use the same glass, label and icon slot.
+struct LibraryProgressNotice: View {
+  let label: LocalizedStringKey
+
+  var body: some View {
+    HStack(spacing: 9) {
+      ProgressView()
+        .controlSize(.small)
+        .frame(width: 20, height: 20)
+        .accessibilityHidden(true)
+      Text(label).font(.body.weight(.medium))
+    }
+    .modifier(NoticeSurface(persistent: false))
+    .accessibilityElement(children: .combine)
+    .allowsHitTesting(false)
+  }
+}
+
+private struct NoticeSurface: ViewModifier {
+  let persistent: Bool
+
+  func body(content: Content) -> some View {
+    content
+      .padding(.leading, 13)
+      .padding(.trailing, persistent ? 10 : 16)
+      .padding(.vertical, persistent ? 12 : 5)
+      .frame(minHeight: 38)
+      .keiraGlassSurface(cornerRadius: persistent ? 16 : 19)
+      .shadow(color: .black.opacity(0.14), radius: 9, y: 3)
+  }
+}
+
 struct NoticeToast: View {
   let notice: UserNotice
   let dismiss: () -> Void
@@ -105,12 +137,7 @@ struct NoticeToast: View {
           .fixedSize(horizontal: false, vertical: true)
       }
     }
-    .padding(.leading, 13)
-    .padding(.trailing, persistent ? 10 : 16)
-    .padding(.vertical, persistent ? 12 : 5)
-    .frame(minHeight: 38)
-    .keiraGlassSurface(cornerRadius: persistent ? 16 : 19)
-    .shadow(color: .black.opacity(0.14), radius: 9, y: 3)
+    .modifier(NoticeSurface(persistent: persistent))
     .frame(maxWidth: persistent ? 390 : nil)
     .allowsHitTesting(persistent)
   }

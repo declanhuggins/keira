@@ -19,10 +19,10 @@ struct LibraryLocationsSettingsView: View {
 
             Section("Wallpapers") {
                 SettingsActionRow("Import wallpapers", "Choose…", "Import Wallpapers…", action: store.importWallpaperProjects)
-                SettingsActionRow("Scan for changes", store.isRefreshing ? "Scanning…" : "Rescan", "Rescan Library") {
+                SettingsActionRow("Scan for changes", "Rescan", "Rescan Library",
+                                  progress: store.isRefreshing ? "Scanning…" : nil) {
                     store.refresh(showNotice: true)
                 }
-                .disabled(store.isRefreshing)
             }
         }
         .keiraSettingsFormStyle()
