@@ -2,6 +2,27 @@
 
 import CoreImage
 
+extension SurfaceRenderer {
+    static let refractionMode: Float = 43
+
+    /// Keep both the ripple output and its backdrop on the rendering queue.
+    /// The general tiled and animated map cases still use Core Image.
+    func refract(_ input: CIImage, over canvas: CIImage, frame: WorkshopFrame,
+                 map: Texture, mask: Texture?) throws -> CIImage? {
+        let scale = frame.values["scale"] ?? .white
+        guard scale.x == 1, scale.y == 1 else { return nil }
+        let amount = frame.scalar("strength", 0.1).clamped(to: -1...1)
+        let width = Double(frame.rect.width)
+        let distance = (2 * amount * abs(amount) * width).clamped(to: -256...256)
+        var u = [SIMD4<Float>](repeating: .zero, count: 12)
+        u[0] = [Self.refractionMode, 0, 1, mask == nil ? 0 : 1]
+        u[2].x = Float(distance)
+        let formats: UInt32 = (map.normalizedArtwork ? 2 : 0) | (mask?.normalizedArtwork == true ? 1 : 0)
+        return try apply([input, mask?.decodedStill ?? mask?.first, map.decodedStill ?? map.first, canvas],
+                         uniforms: u, immutableMaps: 3, normalizedMaps: formats)
+    }
+}
+
 extension WorkshopFilter {
     func warp(_ input: CIImage, frame f: WorkshopFrame, canvas: CIImage, map: CIImage?) throws -> CIImage {
         let b = f.rect, v = f.values
@@ -78,7 +99,7 @@ extension WorkshopFilter {
             ])
             let background = input.composited(over: f.fit(canvas)).clampedToExtent()
             // The stock control is signed quadratic in layer UV units.
-            // Core Image centers displacement at 0.5, so double the scale.
+            // Keep the signed scale identical to the resident height-map pass.
             let strength = f.scalar("strength", 0.1).clamped(to: -1...1)
             return background.applyingFilter("CIDisplacementDistortion", parameters: [
                 "inputDisplacementImage": texture, kCIInputScaleKey: (2 * strength * abs(strength) * w).clamped(to: -256...256)

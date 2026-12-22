@@ -985,6 +985,11 @@ final class SurfaceRenderer {
         var stagedBytes = 0
         let maps: [MTLTexture?] = try images.dropFirst().enumerated().map { slot, original in
             guard let original else { return nil }
+            if slot == 2, uniforms[0].x == Self.refractionMode, let backdrop = stream.texture(for: original) {
+                pixels += backdrop.width * backdrop.height
+                guard pixels <= 50_331_648 else { throw SceneDrawingError.budget("effect textures") }
+                return backdrop
+            }
             var item = original
             // UV samplers do not need a full 8K allocation for a small
             // viewport. Keep up to twice the target's linear resolution.
@@ -996,7 +1001,8 @@ final class SurfaceRenderer {
             // Ordinary masks only supply red-channel coverage. Shake and
             // water flow carry an extra vector component (sometimes alpha).
             let operation = uniforms[(slot / 3) * 12].x
-            let scalar = slot % 3 == 0 && operation != Self.nitroMode && operation != Float(SurfaceEffect.Kind.shake.rawValue)
+            let scalar = slot % 3 == 0 && operation != Self.nitroMode && operation != Self.refractionMode
+                && operation != Float(SurfaceEffect.Kind.shake.rawValue)
                 && operation != Float(SurfaceEffect.Kind.waterflow.rawValue)
             let lod = slot % 3 == 1 && operation == Float(SurfaceEffect.Kind.clouds.rawValue)
                 && uniforms[(slot / 3) * 12 + 7].x > 0 && max(size.width, size.height) > 1
@@ -1787,7 +1793,19 @@ final class SurfaceRenderer {
         float2 aspect = float2(extent.y / extent.x,1);
         float2 shift = 0;
         float4 result = base;
-        if (mode == 42) {
+        if (mode == 43) {
+            // CIDisplacementDistortion takes forward differences of a
+            // height field in red. Positive texture Y points up.
+            float height = map.sample(edge, uv).r;
+            float2 step = 1.0f / extent;
+            float2 displacement = float2(map.sample(edge, fract(uv + float2(step.x, 0))).r - height,
+                                         map.sample(edge, fract(uv - float2(0, step.y))).r - height);
+            float2 q = uv + displacement * strength / extent;
+            float4 layer = source.sample(edge, q);
+            result = layer + (1 - layer.a) * direction.sample(edge, q);
+            // Match CIBlendWithMask, including non-grayscale maps.
+            weight = matte.g;
+        } else if (mode == 42) {
             result = source.sample(edge, swingPosition(uv, extent, weight, u));
             weight = 1;
         } else if (mode == 41) {

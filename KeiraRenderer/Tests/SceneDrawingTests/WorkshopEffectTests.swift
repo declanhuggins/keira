@@ -1216,6 +1216,46 @@ extension WorkshopEffectTests {
         XCTAssertFalse(try frame(0.02, 0.34, 0.25) == original)
     }
 
+    func testResidentRefractionMatchesCanvasDisplacementAndMask() throws {
+        guard MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("Requires Metal") }
+        let normal = CIImage(color: .red).cropped(to: CGRect(x: 32, y: 0, width: 32, height: 64))
+            .composited(over: CIImage(color: .red).cropped(to: CGRect(x: 0, y: 32, width: 20, height: 32)))
+            .composited(over: CIImage(color: .black).cropped(to: filterBox))
+        let mask = CIImage(color: .green).cropped(to: CGRect(x: 0, y: 0, width: 50, height: 64))
+            .composited(over: CIImage(color: .black).cropped(to: filterBox))
+        let resources = try fixture([:], images: ["normal.png": normal, "mask.png": mask])
+        let renderer = try resources.surfaceRenderer()
+        let stream = renderer.stream
+        let solid = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 32, width: 32, height: 32))
+        let background = solid.composited(over: CIImage(color: .black).cropped(to: filterBox))
+        let input = CIImage(color: .clear).cropped(to: filterBox)
+        for amount in [-0.25, 0.25] {
+            let pass: Object = ["textures": [NSNull(), "normal.png", "mask.png"],
+                                "constantshadervalues": ["strength": amount]]
+            let effect = try XCTUnwrap(LayerEffect(["file": "effects/refraction/effect.json", "passes": [Object(), pass]],
+                                                   bindings: Bindings([:]), resources: resources))
+            let reference = try effect.apply(to: input, time: 1, canvas: background)
+            let result = try renderer.renderFrame {
+                var u = [SIMD4<Float>](repeating: .zero, count: 12)
+                u[0] = SIMD4(Float(SurfaceEffect.Kind.paint.rawValue), 0, 1, 0)
+                u[2] = SIMD4(1, 1, 1, 1)
+                u[4].y = 1
+                let canvas = try renderer.apply([background, nil, nil, nil], uniforms: u)
+                stream.registerCanvas(canvas, texture: try XCTUnwrap(renderer.texture(for: canvas)))
+                let water = try renderer.apply([input, nil, nil, nil], uniforms: u)
+                let result = try effect.apply(to: water, time: 1, canvas: canvas, renderer: renderer)
+                XCTAssertNotNil(renderer.texture(for: result))
+                return result
+            }
+            let expected = pixels(reference)
+            XCTAssertTrue(expected.contains(255))
+            XCTAssertTrue(expected.contains(0))
+            let actual = pixels(result)
+            let difference = zip(expected, actual).map { abs(Int($0) - Int($1)) }
+            XCTAssertLessThanOrEqual(difference.max() ?? 255, 3)
+        }
+    }
+
     func testRefractionUsesCanvasAndNormalTexture() throws {
         let map = CIImage(color: CIColor(red: 0.95, green: 0.95, blue: 0.95)).cropped(to: filterBox)
         let resources = try fixture([:], images: ["map.png": map])

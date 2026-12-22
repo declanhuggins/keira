@@ -49,6 +49,12 @@ the shared per-frame sampling budget. Shake maps encode signed motion in
 red and green. Subsequent maps can control time offset and opacity.
 Ordinary image layers keep mip filtering when scaled down.
 
+For moving image planes, Keira caches a reduction of the decoded still at
+its projected size and applies scroll and perspective as texture coordinates.
+Particle quads retain their logical dimensions when the sampler can use the
+decoded mip directly. On Apple GPUs, upscales of 3× or more in both axes
+share a five-by-five input footprint across sixteen Lanczos2 output pixels.
+
 Root layers react to their distance from the center of the canvas even at
 zero mouse influence. Children inherit their parent's displacement once.
 Camera shake scales with the shorter canvas dimension and follows the

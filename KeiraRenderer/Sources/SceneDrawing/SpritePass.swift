@@ -60,6 +60,7 @@ final class SpriteBatch {
     /// Only decoded, unmodified artwork can survive across frames. A
     /// CIImage may also refer to live video or an intermediate render pass.
     var immutableSource: CIImage?
+    var decodedSource: CIImage?
 
     init(_ bounds: CGRect, budget: ParticleFrameBudget = ParticleFrameBudget()) {
         self.bounds = bounds
@@ -133,7 +134,11 @@ final class SpriteBatch {
     func append(_ source: Source, _ matrix: CGAffineTransform, _ tint: Vector,
                 _ opacity: Double, tile: SIMD4<Float> = SIMD4(0, 0, 1, 1), edges: SIMD2<Float> = .zero,
                 endDelta: SIMD2<Double>? = nil, transition: SIMD4<Float> = .zero) throws -> Bool {
-        let page = source.page
+        // Vertex placement uses logical dimensions, while the texture
+        // sampler reads normalized UVs. Avoid expanding a decoded mip into
+        // a full sheet just to shrink it again for a small particle.
+        let immutable = source.page === immutableSource
+        let page = immutable ? (decodedSource ?? source.page) : source.page
         let add = source.additive
         let width = source.size.x, height = source.size.y
         let x0 = matrix.tx + matrix.a * source.origin.x + matrix.c * source.origin.y
@@ -183,7 +188,7 @@ final class SpriteBatch {
         try budget.draw(area: fill, startsRun: startsRun)
         if startsRun {
             sourcePixels += area
-            runs.append(Run(source: page, additive: add, immutable: page === immutableSource, start: instances.count))
+            runs.append(Run(source: page, additive: add, immutable: immutable, start: instances.count))
         }
         let axes = SIMD4(Float(ax), Float(ay), Float(bx), Float(by))
         let params = endDelta.map { SIMD2<Float>($0) } ?? edges

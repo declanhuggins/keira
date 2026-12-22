@@ -453,7 +453,8 @@ final class MeshPass {
         let outputColor = encoded ?? linear
         let seeded = draws.contains(where: \.additive)
         let needsReflection = draws.contains(where: { $0.reflection > 0 })
-        let transfer = displayBlending && encoded == nil && needsReflection && !seeded &&
+        let transfer = displayBlending && encoded == nil && !seeded &&
+            (needsReflection || draws.allSatisfy { $0.imageLighting != .off }) &&
             camera == nil && stream.hasOrderedConsumer && draws.allSatisfy { !$0.perspective && $0.program == nil }
             ? imageTransfer : nil
         // A projected shadow can extend beyond every source vertex.
@@ -543,7 +544,10 @@ final class MeshPass {
                 bounds = CGRect(origin: .zero, size: size)
                 image = sampling.place(centered, by: scale, croppedTo: bounds)
             }
-            let result = try texture(size, channels ? .rgba8Unorm : .rgba16Float, [.shaderRead, .shaderWrite, .renderTarget],
+            // Normal and mask maps use encoded sRGB components. A decoded
+            // premultiplied byte map can keep that representation verbatim.
+            let byteMap = channels || (normal && retain && SpritePass.uploadFormat(input) == .rgba8Unorm)
+            let result = try texture(size, byteMap ? .rgba8Unorm : .rgba16Float, [.shaderRead, .shaderWrite, .renderTarget],
                                      mipmapped: mipmapped && sampling.reservePyramid(for: size),
                                      transient: !retain && source != nil && transfer != nil)
             if channels {
@@ -564,7 +568,7 @@ final class MeshPass {
                 blit.endEncoding()
             }
             // Charge half-float stills twice against the existing 64 MiB limit.
-            let units = key.width * key.height * (channels ? 1 : 2)
+            let units = key.width * key.height * (byteMap ? 1 : 2)
             if retain, maps.count + pending.count < 128, mapPixels + pendingPixels + units <= 16_777_216 {
                 pending[key] = (input, result)
                 pendingPixels += units

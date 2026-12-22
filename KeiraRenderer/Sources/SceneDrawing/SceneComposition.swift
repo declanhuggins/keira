@@ -727,6 +727,7 @@ private struct Graph {
             }
             remainingPixels -= Int(area) * passes
         }
+        artworkCache.preparePlanes(for: size)
         let scale = max(size.width / projection.width, size.height / projection.height)
         // Zoom moves scene layers around the camera center. Project filters
         // still use the canvas resolution, independent of the camera.
@@ -1354,19 +1355,23 @@ private struct Graph {
             // texture and wrap period stay fixed while the phase advances.
             let directScroll = (canvasPlane || (displayPlane && alpha == 1)) &&
                 tint.x == 1 && tint.y == 1 && tint.z == 1 && material.texture.normalizedArtwork
+            let projectedPlane = CGSize(width: layer.size.width * hypot(matrix.a, matrix.b),
+                                        height: layer.size.height * hypot(matrix.c, matrix.d))
             var scrolling: (CIImage, MTLTexture, MeshDraw.Scroll)?
             if directScroll, let pixels = material.texture.decodedStill, let renderer = surfaceRenderer,
                let motion = LayerEffect.planeScroll(layer.effects, at: time),
-               pixels.extent.width <= 1.5 * layer.size.width * hypot(matrix.a, matrix.b),
-               pixels.extent.height <= 1.5 * layer.size.height * hypot(matrix.c, matrix.d),
-               let texture = try renderer.originalTexture(for: pixels) {
+               let texture = try artworkCache.plane(pixels, index: index, projected: projectedPlane, renderer: renderer) {
+                // Count the scrolling surface once, including on cache hits.
+                // Its UV transform replaces the separate effect passes.
+                try reserve(CGRect(x: 0, y: 0, width: texture.width, height: texture.height))
                 scrolling = (pixels, texture, motion)
             }
-            if canvasPlane, let batch, let (pixels, texture, motion) = scrolling {
+            if canvasPlane, let batch, let (_, texture, motion) = scrolling {
+                let textureBounds = CGRect(x: 0, y: 0, width: texture.width, height: texture.height)
                 let pivot = anchor(layer, at: index)
                 let placement = matrix.translatedBy(x: -pivot.x * layer.size.width, y: -pivot.y * layer.size.height)
-                    .scaledBy(x: layer.size.width / pixels.extent.width, y: layer.size.height / pixels.extent.height)
-                let bounds = pixels.extent.applying(placement)
+                    .scaledBy(x: layer.size.width / textureBounds.width, y: layer.size.height / textureBounds.height)
+                let bounds = textureBounds.applying(placement)
                 if bounds.width < 16_777_216, bounds.height < 16_777_216,
                    batch.append(texture, transform: placement, alpha: alpha, blend: layer.blend, scroll: motion.phase) {
                     drawn = true
@@ -1416,14 +1421,12 @@ private struct Graph {
                     if filteredTexture != nil, !paintsOpacity(layer, material) { planeOpacity = Float(alpha) }
                     if planeTexture == nil, alpha == 1, layer.effects.isEmpty, color === material.texture.decodedStill,
                        material.texture.normalizedArtwork, let renderer = surfaceRenderer {
-                        let mip = color.extent.width > 1.25 * layer.size.width * hypot(matrix.a, matrix.b) ||
-                            color.extent.height > 1.25 * layer.size.height * hypot(matrix.c, matrix.d)
-                        planeTexture = try artworkCache.moving(color, source: color, index: index,
-                            renderer: renderer, modulation: .white, byteSource: true, mipmapped: mip)
+                        planeTexture = try artworkCache.plane(color, index: index, projected: projectedPlane, renderer: renderer)
                     }
                 }
                 func planeMap(_ texture: Texture?) -> CIImage? {
-                    if litPlane, let pixels = texture?.decodedStill { return pixels }
+                    if imageLayer, material.imageLighting, material.meshProgram == nil,
+                       let pixels = texture?.decodedStill { return pixels }
                     return texture?.frame(at: time)
                 }
                 var imageLighting = MeshDraw.ImageLighting.off
@@ -1467,6 +1470,7 @@ private struct Graph {
                 let batch = pendingSprites ?? spritePass?.batch(output, over: canvas,
                     normalMap: material.normals?.frame(at: time), refraction: material.distortion, budget: particleBudget)
                 batch?.immutableSource = particles.sequence?.page ?? (material.texture.isAnimated ? nil : material.texture.first)
+                batch?.decodedSource = particles.sequence == nil ? material.texture.decodedStill : nil
                 let units = view == nil ? scale : 1
                 if try particles.draw(source, time: particleTime, transform: placement,
                                       blend: layer.blend, canvas: &canvas, pointer: cursor, spectrum: spectrum,

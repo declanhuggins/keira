@@ -186,6 +186,12 @@ struct WorkshopFilter {
         if let lens {
             return try lens.workshopLens(input, frame: frame, flags: flags, mask: mask)
         }
+        if kind == .refraction, let renderer, let map, referenceID == nil,
+           renderer.texture(for: input) != nil, renderer.stream.texture(for: canvas) != nil,
+           box.origin == .zero, box == box.integral, !map.isAnimated, mask?.isAnimated != true,
+           let water = try renderer.refract(input, over: canvas, frame: frame, map: map, mask: mask) {
+            return water
+        }
         if kind == .nitro, let renderer, renderer.texture(for: input) != nil, let noise, map == nil,
            referenceID == nil, box.origin == .zero, box == box.integral {
             return try renderer.nitro(input, noise: noise, mask: mask, frame: frame, writeAlpha: (flags["WRITEALPHA"] ?? 0) > 0)

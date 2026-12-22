@@ -95,6 +95,31 @@ final class SceneCommandTests: XCTestCase {
         XCTAssertEqual(pixel(try copy(white, on: renderer, owner: white)), [255, 255, 255, 255])
     }
 
+    func testMovingPlaneReusesFittedArtworkAndRefitsOnViewportRetry() throws {
+        let renderer = try renderer()
+        let cache = PlacedArtwork()
+        let white = CIImage(color: .white).cropped(to: box)
+        cache.preparePlanes(for: box.size)
+        let projected = CGSize(width: 14.5, height: 8)
+        func texture(_ size: CGSize) throws -> MTLTexture? {
+            try cache.plane(white, index: 3, projected: size, renderer: renderer)
+        }
+        let first = try XCTUnwrap(texture(projected))
+        XCTAssertEqual(first.width, 15)
+        XCTAssertEqual(first.height, 8)
+        XCTAssertTrue(try texture(projected) === first)
+        XCTAssertNil(try texture(box.size))
+        XCTAssertNil(try texture(.zero))
+        cache.preparePlanes(for: projected)
+        XCTAssertEqual(cache.bytes, 0)
+        let second = try XCTUnwrap(texture(CGSize(width: 80, height: 40)))
+        XCTAssertEqual(second.width, 32)
+        XCTAssertEqual(second.height, 16)
+        XCTAssertFalse(second === first)
+        let image = try XCTUnwrap(CIImage(mtlTexture: second, options: [.colorSpace: renderer.space]))
+        XCTAssertEqual(pixel(image), [255, 255, 255, 255])
+    }
+
     func testPlacedArtworkRetainsOriginAndRejectsChangedPlacement() throws {
         let renderer = try renderer()
         let cache = PlacedArtwork()

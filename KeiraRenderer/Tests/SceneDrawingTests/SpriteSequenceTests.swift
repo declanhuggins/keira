@@ -203,6 +203,23 @@ final class SpriteSequenceTests: XCTestCase {
         }
     }
 
+    func testDecodedSpriteMipKeepsLogicalGeometryAndRejectsModifiedArt() throws {
+        let box = CGRect(x: 0, y: 0, width: 64, height: 32)
+        let batch = SpriteBatch(box)
+        let logical = CIImage(color: .white).cropped(to: box)
+        let mip = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 16, height: 8))
+        batch.immutableSource = logical
+        batch.decodedSource = mip
+        try batch.append(logical, .identity, .white, 1, .normal)
+        let modified = logical.tint(.white, alpha: 0.5)
+        try batch.append(modified, .identity, .white, 1, .normal)
+        XCTAssertEqual(batch.instances.first?.axes, SIMD4<Float>(64, 0, 0, 32))
+        XCTAssertTrue(batch.runs.first?.source === mip)
+        XCTAssertTrue(batch.runs.first?.immutable == true)
+        XCTAssertTrue(batch.runs.last?.source === modified)
+        XCTAssertTrue(batch.runs.last?.immutable == false)
+    }
+
     func testCompactSpriteUploadsRequirePremultipliedSDRArtwork() throws {
         let sRGB = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
         let p3 = try XCTUnwrap(CGColorSpace(name: CGColorSpace.displayP3))

@@ -24,6 +24,44 @@ final class PlacedArtwork {
         return entry.texture
     }
 
+    // Keep a stable identity for the fitted CI graph, including when the
+    // normalized source cache supplies its Metal texture. No extra GPU pool.
+    private var planes: [Int: (source: CIImage, fitted: CIImage)] = [:]
+    private var planeViewport = CGSize.zero
+
+    func preparePlanes(for viewport: CGSize) {
+        guard planeViewport != viewport else { return }
+        planeViewport = viewport
+        for index in planes.keys {
+            if let saved = entries.removeValue(forKey: ~index) { bytes -= saved.texture.allocatedSize }
+        }
+        planes.removeAll(keepingCapacity: true)
+    }
+
+    /// Fit immutable art once, before applying the moving UVs. A plane's
+    /// placement and scroll period still use its full logical dimensions.
+    func plane(_ pixels: CIImage, index: Int, projected: CGSize, renderer: SurfaceRenderer) throws -> MTLTexture? {
+        let bounds = pixels.extent
+        guard bounds.origin == .zero, bounds == bounds.integral,
+              projected.width.isFinite, projected.height.isFinite else { return nil }
+        let width = min(bounds.width, ceil(projected.width))
+        let height = min(bounds.height, ceil(projected.height))
+        guard width > 0, height > 0 else { return nil }
+        let target = CGRect(x: 0, y: 0, width: width, height: height)
+        let image: CIImage
+        if let saved = planes[index], saved.source === pixels, saved.fitted.extent == target {
+            image = saved.fitted
+        } else {
+            guard planes.count < 32, planes[index] == nil else { return nil }
+            let fit = CGAffineTransform(scaleX: width / bounds.width, y: height / bounds.height)
+            image = fit.isIdentity ? pixels : pixels.clampedToExtent()
+                .transformed(by: fit, highQualityDownsample: true).cropped(to: target)
+            planes[index] = (pixels, image)
+        }
+        return try moving(image, source: image, index: index, renderer: renderer,
+                          modulation: .white, byteSource: true, mipmapped: false)
+    }
+
     func moving(_ image: CIImage, source: CIImage, index: Int, renderer: SurfaceRenderer, modulation: Vector,
                 byteSource: Bool, mipmapped: Bool) throws -> MTLTexture? {
         guard image.extent.origin == .zero else { return nil }
