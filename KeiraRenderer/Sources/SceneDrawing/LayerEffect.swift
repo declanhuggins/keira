@@ -385,6 +385,11 @@ struct LayerEffect {
         }
     }
 
+    func flowInputRegion(_ visible: CGRect, time: Double) -> CGRect? {
+        guard following.isEmpty, self.visible.isConstant, self.visible.at(time).x != 0 else { return nil }
+        return surface?.flowInputRegion(visible, time: time)
+    }
+
     var translatesComposition: Bool { following.isEmpty && surface?.translatesComposition == true }
 
     /// A single unmasked scroll, optionally followed by a four-corner
@@ -414,7 +419,7 @@ struct LayerEffect {
     }
 
     func apply(to input: CIImage, time: Double, canvas: CIImage, spectrum: [Float] = [],
-               implicitBarBackdrop: Bool = false,
+               implicitBarBackdrop: Bool = false, compositeBlur: Bool = false, visiblePlane: CGRect? = nil,
                pointer: CGPoint = CGPoint(x: 0.5, y: 0.5), pointerActive: Bool = true, pointerDown: Bool = false,
                parallaxPointer: CGPoint? = nil, waterProjection: CGSize? = nil,
                previousLayers: [Int: CIImage] = [:], grid: WarpGrid? = nil, target: CGRect? = nil, pointScroll: Bool = false,
@@ -444,7 +449,7 @@ struct LayerEffect {
                                      parallaxPointer: parallaxPointer, waterProjection: waterProjection,
                                      previousLayers: previousLayers, following: following,
                                      grid: grid, target: target, pointScroll: pointScroll, artwork: artwork, filtered: filtered,
-                                     sourceTint: sourceTint, normalized: normalized, artworkSize: artworkSize)
+                                     sourceTint: sourceTint, normalized: normalized, artworkSize: artworkSize, visiblePlane: visiblePlane)
         }
         let bounds = input.extent
         let value = amount.at(time).x
@@ -538,7 +543,7 @@ struct LayerEffect {
                 let dy = (abs(vertical.at(time).y) * step.height).clamped(to: 0...64)
                 if dx == 0 && dy == 0 { return input }
                 return try renderer.blur(input, sigma: 2, mask: mask, time: time,
-                                         spacing: CGSize(width: dx, height: dy))
+                                         spacing: CGSize(width: dx, height: dy), composite: compositeBlur)
             }
             let sigma = (value * width * max(step.width, step.height) * (verticalBlurScale == nil ? 1 : 2)).clamped(to: 0...64)
             // Below this threshold a Gaussian's nearest off-center

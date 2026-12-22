@@ -132,6 +132,10 @@ final class SceneCommands {
     // After a failed frame has synchronized, leave room in the pool for
     // attachments at the smaller resolution chosen for the retry.
     func discardOversizedScratch() {
+        // A completed upload at the rejected size can fill the source
+        // cache even when the last encoder happened to commit. Release
+        // fitted sources as well as transient targets before the retry.
+        generation &+= 1
         scratch.removeAll()
         scratchBytes = 0
     }

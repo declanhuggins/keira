@@ -51,9 +51,19 @@ Ordinary image layers keep mip filtering when scaled down.
 
 For moving image planes, Keira caches a reduction of the decoded still at
 its projected size and applies scroll and perspective as texture coordinates.
-Particle quads retain their logical dimensions when the sampler can use the
-decoded mip directly. On Apple GPUs, upscales of 3× or more in both axes
-share a five-by-five input footprint across sixteen Lanczos2 output pixels.
+Transparent borders can be omitted from immutable planes. The sampling
+coordinates retain the original pivot and wrap period. Mildly minified
+lit stills keep their linear mip chain, including the two-pixel alignment
+of the first reduction. Cached material masks without reflections need
+only the alpha channel. Particle quads retain their logical dimensions
+when the sampler can use the decoded mip directly.
+
+On Apple GPUs, eligible SDR image batches blend in linear light in tile
+memory and resolve over the existing display canvas. A precise blur with
+subpixel offsets can combine taps in the same bilinear interval before
+sampling. Lanczos2 presentation shares a five-by-five input footprint
+across nine output pixels from 2× and sixteen from 3× in both axes.
+Exact doubling retains its dedicated four-pixel kernel.
 
 Root layers react to their distance from the center of the canvas even at
 zero mouse influence. Children inherit their parent's displacement once.

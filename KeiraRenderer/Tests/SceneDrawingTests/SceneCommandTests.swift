@@ -95,6 +95,78 @@ final class SceneCommandTests: XCTestCase {
         XCTAssertEqual(pixel(try copy(white, on: renderer, owner: white)), [255, 255, 255, 255])
     }
 
+    func testRetryDiscardsAlreadyCommittedFittedUploads() throws {
+        let renderer = try renderer()
+        let art = CIImage(color: .red).cropped(to: box)
+        let original = try XCTUnwrap(renderer.originalTexture(for: art))
+        XCTAssertTrue(try renderer.originalTexture(for: art) === original)
+        renderer.stream.discardOversizedScratch()
+        XCTAssertFalse(try renderer.originalTexture(for: art) === original)
+    }
+
+    func testLinearPlaneKeepsMipAlignmentAndBottomOrigin() throws {
+        let cache = PlacedArtwork()
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let canvas = try XCTUnwrap(CGContext(data: nil, width: 64, height: 48, bitsPerComponent: 8,
+                                             bytesPerRow: 256, space: space,
+                                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        canvas.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
+        canvas.fill(CGRect(x: 21, y: 9, width: 4, height: 6))
+        let art = CIImage(cgImage: try XCTUnwrap(canvas.makeImage()))
+        let projected = CGSize(width: 48, height: 36)
+        let result = try XCTUnwrap(cache.linearPlane(art, index: 2, projected: projected))
+        XCTAssertEqual(result.image.extent, CGRect(x: 0, y: 0, width: 14, height: 16))
+        let uv = try XCTUnwrap(result.uv)
+        XCTAssertEqual(uv.x * 21 / 64 + uv.z, 5.0 / 14, accuracy: 0.0001)
+        XCTAssertEqual(uv.y * 9 / 48 + uv.w, 5.0 / 16, accuracy: 0.0001)
+        XCTAssertTrue(cache.linearPlane(art, index: 2, projected: projected)?.image === result.image)
+        XCTAssertNil(cache.linearPlane(art, index: 2, projected: CGSize(width: 31, height: 24)))
+    }
+
+    func testScrollingPlaneRetainsTheOppositeEdgeAndLogicalPeriod() throws {
+        let renderer = try renderer()
+        let cache = PlacedArtwork()
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let canvas = try XCTUnwrap(CGContext(data: nil, width: 64, height: 48, bitsPerComponent: 8,
+                                             bytesPerRow: 256, space: space,
+                                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        canvas.setFillColor(CGColor(red: 0, green: 1, blue: 0, alpha: 1))
+        canvas.fill(CGRect(x: 0, y: 12, width: 4, height: 6))
+        let art = CIImage(cgImage: try XCTUnwrap(canvas.makeImage()))
+        let texture = try XCTUnwrap(cache.plane(art, index: 3, projected: art.extent.size,
+                                                renderer: renderer, scroll: true))
+        XCTAssertEqual(texture.width, 64)
+        XCTAssertEqual(texture.height, 14)
+        XCTAssertEqual(cache.planeBounds(at: 3), art.extent)
+        let uv = try XCTUnwrap(cache.planeUV(at: 3))
+        XCTAssertEqual(uv.x, 1)
+        XCTAssertEqual(uv.y * 12 / 48 + uv.w, 4.0 / 14, accuracy: 0.0001)
+        cache.preparePlanes(for: art.extent.size)
+        XCTAssertNil(cache.planeUV(at: 3))
+    }
+
+    func testSubpixelGaussianMatchesPairedTapsAndCompositesOnce() throws {
+        let renderer = try renderer()
+        let black = CIImage(color: .black).cropped(to: box)
+        let white = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 16, height: 16))
+        let input = white.composited(over: black)
+        func edge(_ image: CIImage) -> Double {
+            Double(pixel(image.cropped(to: CGRect(x: 16, y: 8, width: 1, height: 1)))[0])
+        }
+        let sigma = 2.0, step = 0.125
+        let weights = (1...6).map { exp(-Double($0 * $0) / (2 * sigma * sigma)) }
+        let expected = zip(1...6, weights).reduce(0.0) { $0 + Double($1.0) * step * $1.1 } / (1 + 2 * weights.reduce(0, +))
+        let output = try renderer.renderFrame(consumingQueue: renderer.stream.queue) {
+            let canvas = try renderer.flatten(input, bounds: box, asCanvas: true)
+            let result = try renderer.blur(canvas, sigma: sigma, mask: nil, time: 0,
+                                           spacing: CGSize(width: step, height: step), composite: true)
+            XCTAssertNotNil(renderer.stream.texture(for: result))
+            return result
+        }
+        try renderer.stream.synchronize()
+        XCTAssertEqual(edge(output), 255 * expected, accuracy: 2)
+    }
+
     func testMovingPlaneReusesFittedArtworkAndRefitsOnViewportRetry() throws {
         let renderer = try renderer()
         let cache = PlacedArtwork()

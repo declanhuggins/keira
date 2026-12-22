@@ -39,7 +39,7 @@ final class MetalPresentationTests: XCTestCase {
         // Cross the exact 2x boundary on each axis, then reuse the same
         // presenter at 2x to catch stale coefficient tables and grid sizes.
         for (width, height) in [(65, 39), (130, 78), (130, 77), (129, 78), (101, 61), (260, 156),
-                                (195, 117), (213, 125), (260, 155), (194, 156), (130, 78)] {
+                                (195, 117), (213, 125), (260, 155), (194, 156), (163, 98), (130, 79), (130, 78)] {
             let expected = try texture(width, height, .bgra8Unorm)
             let actual = try texture(width, height, .bgra8Unorm)
             let bounds = CGRect(x: 0, y: 0, width: width, height: height)

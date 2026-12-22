@@ -540,7 +540,7 @@ private struct Graph {
         stream = try resources.surface?.stream ??
             (batch || vertexCount > 0 || flatVolumes ? SceneCommands(queue: resources.commandQueue) : nil)
         lightVolume = try flatVolumes ? stream.map { try SceneLightVolume(stream: $0) } : nil
-        stream?.reservePuppetStorage = layers.contains { $0.puppet != nil }
+        stream?.reservePuppetStorage = layers.lazy.filter { $0.puppet != nil }.prefix(2).count > 1
         spritePass = try batch ? SpritePass(stream: stream) : nil
         let fixedPrograms = surfaces.contains { $0.material.meshProgram != nil }
         meshPass = try vertexCount > 0 ? MeshPass(meshes: layers.map(\.mesh), programs: fixedPrograms,
@@ -970,7 +970,8 @@ private struct Graph {
                 layer.effects.contains { $0.castsShine(at: time) }
         }
         func shade(_ index: Int, _ layer: Layer, _ material: Material, _ matrix: CGAffineTransform, _ tint: Vector,
-                   alignToPixels: Bool = false, composition: CIImage? = nil) throws -> CIImage {
+                   alignToPixels: Bool = false, composition: CIImage? = nil, compositeBlur: Bool = false,
+                   visiblePlane: CGRect? = nil) throws -> CIImage {
             var input: CIImage
             if let composition {
                 input = composition
@@ -1132,8 +1133,18 @@ private struct Graph {
                 let waterProjection = material.readsCanvas && layer.usesLayerResolution && !layer.adjustable && view == nil
                     ? CGSize(width: projection.width * dx, height: projection.height * dy) : nil
                 let backdrop = stage.element.acceptsLocalBackdrop ? composition ?? canvas : canvas
+                var visibleRegion: CGRect?
+                if let visiblePlane {
+                    if stage.offset == layer.effects.count - 1 {
+                        visibleRegion = visiblePlane
+                    } else if stage.offset == layer.effects.count - 2, !staticPrefix {
+                        visibleRegion = layer.effects[stage.offset + 1].flowInputRegion(visiblePlane, time: time)
+                    }
+                }
                 return try stage.element.apply(to: source, time: time, canvas: backdrop, spectrum: spectrum,
                                         implicitBarBackdrop: stage.offset == 0 && layer.implicitBarBackdrop,
+                                        compositeBlur: compositeBlur && source === canvas,
+                                        visiblePlane: visibleRegion,
                                         pointer: hit ?? .zero, pointerActive: hit != nil, pointerDown: pointerDown,
                                         parallaxPointer: CGPoint(x: 0.5 - offset.x, y: 0.5 - offset.y),
                                         waterProjection: waterProjection,
@@ -1341,6 +1352,8 @@ private struct Graph {
             let source: CIImage
             var filteredTexture: MTLTexture?
             var planeTexture: MTLTexture?
+            var scrollUV: SIMD4<Float>?
+            var linearPlane: PlacedArtwork.LinearPlane?
             var planeOpacity: Float = 1
             var scroll: MeshDraw.Scroll?
             let displayPlane = layer.lit && material.imageLighting && material.imageLightModel != .off &&
@@ -1360,10 +1373,10 @@ private struct Graph {
             var scrolling: (CIImage, MTLTexture, MeshDraw.Scroll)?
             if directScroll, let pixels = material.texture.decodedStill, let renderer = surfaceRenderer,
                let motion = LayerEffect.planeScroll(layer.effects, at: time),
-               let texture = try artworkCache.plane(pixels, index: index, projected: projectedPlane, renderer: renderer) {
+               let texture = try artworkCache.plane(pixels, index: index, projected: projectedPlane, renderer: renderer, scroll: displayPlane) {
                 // Count the scrolling surface once, including on cache hits.
                 // Its UV transform replaces the separate effect passes.
-                try reserve(CGRect(x: 0, y: 0, width: texture.width, height: texture.height))
+                try reserve(artworkCache.planeBounds(at: index))
                 scrolling = (pixels, texture, motion)
             }
             if canvasPlane, let batch, let (_, texture, motion) = scrolling {
@@ -1381,6 +1394,7 @@ private struct Graph {
             if displayPlane, let (pixels, texture, motion) = scrolling {
                 source = pixels
                 planeTexture = texture
+                scrollUV = artworkCache.planeUV(at: index)
                 scroll = motion
             } else if spritePass != nil, layer.particles?.sequence != nil {
                 // A sequence takes only the logical sprite size here.
@@ -1391,8 +1405,32 @@ private struct Graph {
                 // be applied to the finished surface, not its input maps.
                 source = material.texture.first
             } else {
+                // A single normal composition blur already has the backdrop
+                // in its last pass. No intervening consumer needs its layer.
+                var compositeBlur = false
+                if material.readsCanvas, layer.effects.count == 1, layer.mesh == nil, layer.particles == nil,
+                   layer.colorBlend == nil, case .normal = layer.blend, alpha == 1, batch != nil,
+                   sharedLayers[index] == nil, stream?.texture(for: canvas) != nil {
+                    compositeBlur = true
+                }
+                // Limit final orthographic warps to visible texels. An earlier
+                // pass can use this region only if the next read is bounded.
+                var visible: CGRect?
+                if displayPlane, !layer.fitMesh, matrix.b == 0, matrix.c == 0, matrix.a > 0, matrix.d > 0,
+                   projectedPlane.width > output.width * 1.5, layer.rotationDegrees(at: time).x == 0,
+                   layer.rotationDegrees(at: time).y == 0, projectedPlane.height > 0 {
+                    visible = CGRect(x: layer.anchor.x - matrix.tx / projectedPlane.width,
+                                     y: layer.anchor.y - matrix.ty / projectedPlane.height,
+                                     width: output.width / projectedPlane.width, height: output.height / projectedPlane.height)
+                }
                 let filtered = try sharedLayers[index].flatMap { inputs[$0] }
-                    ?? shade(index, layer, material, matrix, tint, alignToPixels: scrollTiles == nil && sharedLayers[index] == nil)
+                    ?? shade(index, layer, material, matrix, tint, alignToPixels: scrollTiles == nil && sharedLayers[index] == nil,
+                             compositeBlur: compositeBlur, visiblePlane: visible)
+                if compositeBlur, stream?.texture(for: filtered) != nil {
+                    canvas = filtered
+                    drawn = true
+                    continue
+                }
                 filteredTexture = surfaceRenderer?.texture(for: filtered)
                 source = paintsOpacity(layer, material) ? filtered : filtered.tint(.white, alpha: alpha)
             }
@@ -1421,7 +1459,12 @@ private struct Graph {
                     if filteredTexture != nil, !paintsOpacity(layer, material) { planeOpacity = Float(alpha) }
                     if planeTexture == nil, alpha == 1, layer.effects.isEmpty, color === material.texture.decodedStill,
                        material.texture.normalizedArtwork, let renderer = surfaceRenderer {
-                        planeTexture = try artworkCache.plane(color, index: index, projected: projectedPlane, renderer: renderer)
+                        if projectedPlane.width < color.extent.width || projectedPlane.height < color.extent.height {
+                            linearPlane = artworkCache.linearPlane(color, index: index, projected: projectedPlane)
+                        }
+                        if linearPlane == nil {
+                            planeTexture = try artworkCache.plane(color, index: index, projected: projectedPlane, renderer: renderer)
+                        }
                     }
                 }
                 func planeMap(_ texture: Texture?) -> CIImage? {
@@ -1454,7 +1497,8 @@ private struct Graph {
                                        tileColor: mesh.imagePlaneSize == nil && material.texture.repeatsAtEdges,
                                        tileNormals: mesh.imagePlaneSize == nil && material.normals?.repeatsAtEdges == true,
                                        surfaceTexture: planeTexture ?? surfaceRenderer?.texture(for: color),
-                                       displayOpacity: planeTexture != nil ? planeOpacity : nil, scroll: scroll,
+                                       displayOpacity: planeTexture != nil ? planeOpacity : nil, scroll: scroll, scrollUV: scrollUV,
+                                       linearPlane: linearPlane,
                                        normalFormat: mesh.imagePlaneSize == nil || normalFormat == 8 ? normalFormat : nil,
                                        program: material.meshProgram, reflected: quality.reflections && layer.reflected,
                                        modulation: SIMD4(Float(tint.x), Float(tint.y), Float(tint.z), Float(alpha))))

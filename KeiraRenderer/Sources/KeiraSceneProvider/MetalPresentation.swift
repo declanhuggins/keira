@@ -7,6 +7,7 @@ import Metal
 final class MetalPresentation {
     private let copy: MTLComputePipelineState
     private let scale: MTLComputePipelineState
+    private let tripleScale: MTLComputePipelineState
     private let tileScale: MTLComputePipelineState
     private let doubleScale: MTLComputePipelineState
     private var tables: Tables?
@@ -16,14 +17,17 @@ final class MetalPresentation {
               let library = try? device.makeLibrary(source: Self.source, options: nil),
               let native = library.makeFunction(name: "copyCanvas"),
               let scaled = library.makeFunction(name: "scaleCanvas"),
-              let tiled = library.makeFunction(name: "scaleTile"),
+              let triple = library.makeFunction(name: "scaleTile3"),
+              let tiled = library.makeFunction(name: "scaleTile4"),
               let doubled = library.makeFunction(name: "doubleCanvas"),
               let copy = try? device.makeComputePipelineState(function: native),
               let scale = try? device.makeComputePipelineState(function: scaled),
+              let tripleScale = try? device.makeComputePipelineState(function: triple),
               let tileScale = try? device.makeComputePipelineState(function: tiled),
               let doubleScale = try? device.makeComputePipelineState(function: doubled) else { return nil }
         self.copy = copy
         self.scale = scale
+        self.tripleScale = tripleScale
         self.tileScale = tileScale
         self.doubleScale = doubleScale
     }
@@ -36,14 +40,15 @@ final class MetalPresentation {
               input.width <= output.width, input.height <= output.height else { return false }
         let native = input.width == output.width && input.height == output.height
         let doubled = input.width * 2 == output.width && input.height * 2 == output.height
-        let tiled = input.width * 3 <= output.width && input.height * 3 <= output.height
+        let tile = min(4, 1 + min(output.width / input.width, output.height / input.height))
+        let tiled = tile >= 3 && !doubled
         let needsTables = !native && !doubled
         if needsTables, tables?.matches(input: input, output: output) != true {
             guard let next = Tables(input: input, output: output, tiled: tiled) else { return false }
             tables = next
         }
         guard let encoder = buffer.makeComputeCommandEncoder() else { return false }
-        let pipeline = native ? copy : (doubled ? doubleScale : tiled ? tileScale : scale)
+        let pipeline = native ? copy : (doubled ? doubleScale : tile == 4 ? tileScale : tiled ? tripleScale : scale)
         encoder.setComputePipelineState(pipeline)
         encoder.setTexture(input, index: 0)
         encoder.setTexture(output, index: 1)
@@ -52,8 +57,8 @@ final class MetalPresentation {
             encoder.setBuffer(tables.y, offset: 0, index: 1)
         }
         let grid = doubled ? input : output
-        let width = tiled ? (output.width + 3) / 4 : grid.width
-        let height = tiled ? (output.height + 3) / 4 : grid.height
+        let width = tiled ? (output.width + tile - 1) / tile : grid.width
+        let height = tiled ? (output.height + tile - 1) / tile : grid.height
         let rows = min(16, pipeline.maxTotalThreadsPerThreadgroup / 16)
         encoder.dispatchThreads(MTLSize(width: width, height: height, depth: 1),
                                 threadsPerThreadgroup: MTLSize(width: 16, height: rows, depth: 1))
@@ -155,22 +160,19 @@ final class MetalPresentation {
         target.write(half4(half3(br), 1.0h), p * 2 + 1);
     }
 
-    // At >= 3x, four consecutive destinations span at most one input
-    // interval. All sixteen Lanczos footprints fit inside five rows of
-    // five texels, even when the two axes have different scale factors.
-    kernel void scaleTile(texture2d<half, access::read> source [[texture(0)]],
-                          texture2d<half, access::write> target [[texture(1)]],
-                          device const Sample *horizontal [[buffer(0)]],
-                          device const Sample *vertical [[buffer(1)]],
-                          uint2 tile [[thread_position_in_grid]]) {
-        uint2 p = tile * 4;
+    // N adjacent output centers span at most one input interval when
+    // magnifying by at least N-1. Both variants share the same 5x5 texels.
+    template <uint N>
+    inline void scaleTile(texture2d<half, access::read> source, texture2d<half, access::write> target,
+                          device const Sample *horizontal, device const Sample *vertical, uint2 tile) {
+        uint2 p = tile * N;
         uint2 last(target.get_width() - 1, target.get_height() - 1);
         int2 high(source.get_width() - 1, source.get_height() - 1);
         int2 first(horizontal[p.x].positions.z, vertical[p.y].positions.z);
-        half4 wx[4], wy[4];
-        half2 ends[4];
+        half4 wx[N], wy[N];
+        half2 ends[N];
         #pragma clang loop unroll(full)
-        for (uint i = 0; i < 4; ++i) {
+        for (uint i = 0; i < N; ++i) {
             Sample x = horizontal[min(p.x + i, last.x)];
             Sample y = vertical[min(p.y + i, last.y)];
             bool right = x.positions.z > first.x, up = y.positions.z > first.y;
@@ -178,7 +180,7 @@ final class MetalPresentation {
             wy[i] = half4(up ? float4(0, y.weights.xyz) : y.weights);
             ends[i] = half2(right ? x.weights.w : 0, up ? y.weights.w : 0);
         }
-        half3 rows[5][4];
+        half3 rows[5][N];
         #pragma clang loop unroll(full)
         for (int j = 0; j < 5; ++j) {
             half3 v[5];
@@ -188,21 +190,37 @@ final class MetalPresentation {
                 v[k] = saturate(source.read(uint2(q)).rgb);
             }
             #pragma clang loop unroll(full)
-            for (int i = 0; i < 4; ++i) {
+            for (int i = 0; i < N; ++i) {
                 half4 w = wx[i];
                 rows[j][i] = v[0]*w.x + v[1]*w.y + v[2]*w.z + v[3]*w.w + v[4]*ends[i].x;
             }
         }
         #pragma clang loop unroll(full)
-        for (uint j = 0; j < 4; ++j) {
+        for (uint j = 0; j < N; ++j) {
             half4 w = wy[j];
             #pragma clang loop unroll(full)
-            for (uint i = 0; i < 4; ++i) {
+            for (uint i = 0; i < N; ++i) {
                 half3 rgb = rows[0][i]*w.x + rows[1][i]*w.y + rows[2][i]*w.z + rows[3][i]*w.w + rows[4][i]*ends[j].y;
                 uint2 q = p + uint2(i, j);
                 if (all(q <= last)) target.write(half4(rgb, 1.0h), uint2(q.x, last.y - q.y));
             }
         }
+    }
+
+    kernel void scaleTile3(texture2d<half, access::read> source [[texture(0)]],
+                          texture2d<half, access::write> target [[texture(1)]],
+                          device const Sample *horizontal [[buffer(0)]],
+                          device const Sample *vertical [[buffer(1)]],
+                          uint2 tile [[thread_position_in_grid]]) {
+        scaleTile<3>(source, target, horizontal, vertical, tile);
+    }
+
+    kernel void scaleTile4(texture2d<half, access::read> source [[texture(0)]],
+                          texture2d<half, access::write> target [[texture(1)]],
+                          device const Sample *horizontal [[buffer(0)]],
+                          device const Sample *vertical [[buffer(1)]],
+                          uint2 tile [[thread_position_in_grid]]) {
+        scaleTile<4>(source, target, horizontal, vertical, tile);
     }
 
     kernel void scaleCanvas(texture2d<half, access::sample> source [[texture(0)]],

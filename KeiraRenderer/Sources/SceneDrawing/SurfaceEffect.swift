@@ -532,6 +532,16 @@ final class SurfaceEffect {
         return copies.x == 1 && copies.y == 1
     }
 
+    /// Every water-flow phase lies in [-0.5, 0.5]. The encoded vector
+    /// ranges from -0.996 to 1.004, multiplied by 0.1 times the strength.
+    /// A preceding shake only needs to supply that neighborhood.
+    func flowInputRegion(_ visible: CGRect, time: Double) -> CGRect? {
+        guard operation == .waterflow, audio == nil, mask?.normalizedArtwork == true, mask?.texFormat != 8 else { return nil }
+        let margin = abs(inputs[1].at(time).x) * 0.051
+        guard margin.isFinite, margin < 0.5 else { return nil }
+        return visible.insetBy(dx: -margin, dy: -margin)
+    }
+
     func planeProjection(at time: Double) -> [SIMD4<Float>]? {
         guard operation == .perspective, mask == nil, referenceID == nil else { return nil }
         var controls = [SIMD4<Float>](repeating: .zero, count: 6)
@@ -562,9 +572,25 @@ final class SurfaceEffect {
                waterProjection: CGSize? = nil, previousLayers: [Int: CIImage], following: [SurfaceEffect] = [],
                grid: WarpGrid? = nil, target: CGRect? = nil,
                pointScroll: Bool = false, artwork: CIImage? = nil, filtered: Bool = false,
-               sourceTint: Vector = .white, normalized: Bool = false, artworkSize: CGSize? = nil) throws -> CIImage {
+               sourceTint: Vector = .white, normalized: Bool = false, artworkSize: CGSize? = nil,
+               visiblePlane: CGRect? = nil) throws -> CIImage {
         guard following.count < 8, following.isEmpty || (startsChain && following.allSatisfy(\.canFuse)) else {
             throw SceneDrawingError.invalid("surface chain")
+        }
+        // A unit quadrilateral before a displacement leaves the sampling
+        // position unchanged. Use the single warp kernel instead of the
+        // general multi-stage fragment evaluator for this common export.
+        if following.count == 1, following[0].operation == .waterripple,
+           let rows = planeProjection(at: time),
+           rows[0].y == 1, rows[0].z == 0, rows[0].w == 0,
+           rows[1].y == 0, rows[1].z == 1, rows[1].w == 0,
+           rows[2].y == 0, rows[2].z == 0, rows[2].w == 1,
+           input.extent == (target ?? input.extent), grid == nil {
+            return try following[0].apply(to: input, time: time, spectrum: spectrum, pointer: pointer,
+                                          parallaxPointer: parallaxPointer, waterProjection: waterProjection,
+                                          previousLayers: previousLayers, target: target, artwork: artwork,
+                                          filtered: filtered, sourceTint: sourceTint, normalized: normalized,
+                                          artworkSize: artworkSize)
         }
         if operation == .sampledGrain, inputs[4].at(time).x <= 0 { return input }
         var images: [CIImage?] = [input]
@@ -613,6 +639,11 @@ final class SurfaceEffect {
             }
         }
         if pointScroll && operation == .scroll { values[3].z = 1 }
+        if operation == .waterflow || operation == .shake, let visiblePlane, following.isEmpty {
+            let size = target ?? input.extent
+            let box = visiblePlane.insetBy(dx: -4 / size.width, dy: -4 / size.height)
+            values[11] = SIMD4(Float(box.minX), Float(box.minY), Float(box.maxX), Float(box.maxY))
+        }
         if operation == .blend || operation == .gradientBlend {
             // Offsets and rotation use authored pixels even when the effect
             // runs on a reduced-resolution intermediate.
@@ -765,6 +796,26 @@ final class SurfaceRenderer {
     let context: CIContext
     let canvas: SceneCanvas?
     private let pipeline: MTLComputePipelineState
+    private let library: MTLLibrary
+    private var specialized: [Float: MTLComputePipelineState] = [:]
+
+    // Hot single-pass filters share the general implementation. A fixed
+    // mode lets Metal eliminate the other filters and their register use.
+    private func singlePass(_ mode: Float) -> MTLComputePipelineState {
+        if let cached = specialized[mode] { return cached }
+        switch mode {
+        case Self.blurMode, Float(SurfaceEffect.Kind.waterflow.rawValue), Float(SurfaceEffect.Kind.scroll.rawValue),
+             Float(SurfaceEffect.Kind.perspective.rawValue), Self.refractionMode: break
+        default: return pipeline
+        }
+        let constants = MTLFunctionConstantValues()
+        var code = Int32(mode)
+        constants.setConstantValue(&code, type: .int, index: 0)
+        let function = try? library.makeFunction(name: "surface", constantValues: constants)
+        let state = function.flatMap { try? device.makeComputePipelineState(function: $0) } ?? pipeline
+        specialized[mode] = state
+        return state
+    }
     private let chain: MTLComputePipelineState
     private let motion: MTLComputePipelineState
     private let singleMotion: MTLComputePipelineState
@@ -859,8 +910,9 @@ final class SurfaceRenderer {
         context = CIContext(mtlCommandQueue: commands, options: [.workingColorSpace: space, .cacheIntermediates: false])
         let supportsFetch = card.supportsFamily(.apple1)
         let library = try card.makeLibrary(source: Self.source + (supportsFetch ? SceneCanvas.source : ""), options: nil)
+        self.library = library
         canvas = supportsFetch ? try SceneCanvas(device: card, library: library) : nil
-        guard let function = library.makeFunction(name: "surface") else { throw SceneDrawingError.invalid("surface program") }
+        let function = try library.makeFunction(name: "surface", constantValues: MTLFunctionConstantValues())
         pipeline = try card.makeComputePipelineState(function: function)
         guard let fused = library.makeFunction(name: "surfaceChain") else {
             throw SceneDrawingError.invalid("surface chain program")
@@ -1118,7 +1170,7 @@ final class SurfaceRenderer {
             sources[2] = a
         }
         let blur = uniforms[0].x == Self.blurMode && length == 1
-        if blur {
+        if blur, uniforms[11].w == 0 {
             let scratch = try buffer(destination, transient: true)
             guard let horizontal = commands.makeComputeCommandEncoder() else { throw SceneDrawingError.invalid("blur encoder") }
             horizontal.setComputePipelineState(gaussian)
@@ -1131,7 +1183,7 @@ final class SurfaceRenderer {
             sources[2] = scratch
         }
         guard let encoder = commands.makeComputeCommandEncoder() else { throw SceneDrawingError.invalid("surface encoder") }
-        let state = length > 1 ? (motionOnly ? motion : chain) : (motionOnly ? singleMotion : pipeline)
+        let state = length > 1 ? (motionOnly ? motion : chain) : (motionOnly ? singleMotion : singlePass(uniforms[0].x))
         encoder.setComputePipelineState(state)
         if motionOnly {
             var coordinates = grid?.coordinates ?? SIMD4<Float>(1, 1, 0, 0)
@@ -1160,6 +1212,7 @@ final class SurfaceRenderer {
             sourcesByImage[key] = (artwork, source)
             cachedSourceBytes += source.allocatedSize
         }
+        if blur, uniforms[11].z > 0 { stream.registerCanvas(result, texture: output) }
         if stream.active { lastOutput = (result, output) }
         return result
     }
@@ -1312,6 +1365,7 @@ final class SurfaceRenderer {
             shift = paintedMotion(uv, extent, u, mask, map, v, strength);
             if (mode == 1) weight = 1;
         } else if (mode == 4) {
+            if (weight == 0 || strength == 0) return screen;
             if ((flags & 2) != 0) {
                 float2 normal = waterNormal(uv,extent,u,map).xy;
                 shift = float2(normal.x,-normal.y) * (strength * strength);
@@ -1514,6 +1568,11 @@ final class SurfaceRenderer {
         // must sample both sides, otherwise a painted area loses texture
         // even when the wave is at rest. Foliage keeps its motion filter.
         int mode = int(values[0].x);
+        if (mode == 1 && values[11].z > values[11].x &&
+            (any(uv < values[11].xy) || any(uv > values[11].zw))) {
+            dest.write(float4(0), xy);
+            return;
+        }
         bool painted = (int(values[0].w) & 1) != 0;
         float coverage = 1;
         if (painted && mode == 2) coverage = 0;
@@ -1776,6 +1835,7 @@ final class SurfaceRenderer {
         return value;
     }
 
+    constant int filterMode [[function_constant(0)]];
     kernel void surface(texture2d<float> source [[texture(0)]], texture2d<float> mask [[texture(1)]],
                         texture2d<float> map [[texture(2)]], texture2d<float> direction [[texture(3)]],
                         texture2d<float, access::write> dest [[texture(4)]],
@@ -1784,8 +1844,13 @@ final class SurfaceRenderer {
         constexpr sampler tile(coord::normalized, address::repeat, filter::linear);
         float2 extent = float2(dest.get_width(), dest.get_height());
         float2 uv = (float2(xy) + 0.5) / extent;
+        int mode = is_function_constant_defined(filterMode) ? filterMode : int(u[0].x);
+        if (mode == 5 && u[11].z > u[11].x && (any(uv < u[11].xy) || any(uv > u[11].zw))) {
+            dest.write(float4(0), xy);
+            return;
+        }
         float4 base = source.sample(edge, uv);
-        int mode = int(u[0].x), flags = int(u[0].w);
+        int flags = int(u[0].w);
         float t = u[0].y * u[1].x, strength = u[2].x * u[0].z;
         float4 matte = (flags & 1) ? mask.sample(edge, uv) : float4(1);
         float weight = saturate(matte.r);
@@ -1794,6 +1859,10 @@ final class SurfaceRenderer {
         float2 shift = 0;
         float4 result = base;
         if (mode == 43) {
+            if (matte.g == 0) {
+                dest.write(clamp(base, 0.0f, 64.0f), xy);
+                return;
+            }
             // CIDisplacementDistortion takes forward differences of a
             // height field in red. Positive texture Y points up.
             float height = map.sample(edge, uv).r;
@@ -1875,7 +1944,8 @@ final class SurfaceRenderer {
         } else if (mode == 31) {
             result = combineBlur(base, map, uv, extent, u);
         } else if (mode == 30) {
-            result = blurred(map, uv, float2(0, 1/extent.y), u);
+            result = u[11].w > 0 ? narrowBlur(source, uv, 1 / extent, u[11].xy)
+                                 : blurred(map, uv, float2(0, 1/extent.y), u);
         } else if (mode == 5 || mode == 14 || mode == 19) {
             result = spatial(uv,source,mask,map,u,base);
             weight = 1;
@@ -2168,7 +2238,14 @@ final class SurfaceRenderer {
             weight = 1;
         }
         float4 pixel = mix(base,result,saturate(weight));
-        dest.write(all(isfinite(pixel)) ? clamp(pixel,0.0,64.0) : base, xy);
+        pixel = all(isfinite(pixel)) ? clamp(pixel,0.0,64.0) : base;
+        if (mode == 30 && u[11].z > 0) {
+            // Resolve exactly as a normal SceneCanvas overlay. Preserve
+            // the half-float boundary between the two operations.
+            pixel = float4(half4(pixel));
+            pixel += base * (1 - pixel.a);
+        }
+        dest.write(pixel, xy);
     }
     """
 }
