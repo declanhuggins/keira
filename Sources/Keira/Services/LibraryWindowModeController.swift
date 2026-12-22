@@ -99,6 +99,30 @@ struct LibraryWindowChromeReporter: NSViewRepresentable {
 /// shrinking the library window to the compact inspector and restoring its
 /// previous frame when the full library returns.
 struct LibraryWindowModeReporter: NSViewRepresentable {
+  @MainActor @Observable
+  final class FullScreenState {
+    weak var window: NSWindow?
+    var isFullScreen = false
+    private var pendingCompact = false
+
+    func exitBeforeCompacting() -> Bool {
+      guard let window, window.styleMask.contains(.fullScreen) else { return false }
+      if !pendingCompact {
+        pendingCompact = true
+        window.toggleFullScreen(nil)
+      }
+      return true
+    }
+
+    func didExit() -> Bool {
+      isFullScreen = false
+      defer { pendingCompact = false }
+      return pendingCompact
+    }
+  }
+
+  var fullScreenState: FullScreenState?
+  var onCompactAfterExit: () -> Void = {}
   let isCompact: Bool
   let isSidebarPresented: Bool
   let isInspectorPresented: Bool
@@ -124,11 +148,14 @@ struct LibraryWindowModeReporter: NSViewRepresentable {
       onCompactContentWidthChange: onCompactContentWidthChange,
       onModeTransitionCompleted: onModeTransitionCompleted
     )
+    view.fullScreenState = fullScreenState
+    view.onCompactAfterExit = onCompactAfterExit
     view.onLiveResizeChange = onLiveResizeChange
     return view
   }
 
   func updateNSView(_ nsView: ReportingView, context: Context) {
+    nsView.onCompactAfterExit = onCompactAfterExit
     nsView.onLiveResizeChange = onLiveResizeChange
     nsView.onCompactContentWidthChange = onCompactContentWidthChange
     nsView.onModeTransitionCompleted = onModeTransitionCompleted
@@ -146,6 +173,8 @@ struct LibraryWindowModeReporter: NSViewRepresentable {
 
   final class ReportingView: NSView {
     var onLiveResizeChange: (Bool) -> Void = { _ in }
+    weak var fullScreenState: FullScreenState?
+    var onCompactAfterExit: () -> Void = {}
     private static let expandedDefaultContentSize = NSSize(width: 1_240, height: 760)
     private static let unconstrainedMaximumContentSize = NSSize(
       width: CGFloat.greatestFiniteMagnitude,
@@ -218,6 +247,7 @@ struct LibraryWindowModeReporter: NSViewRepresentable {
       if window == nil {
         removeExpandedMinimumConstraints()
       }
+      fullScreenState?.window = window
       installWindowObservers()
       scheduleModeUpdate()
     }
@@ -227,6 +257,19 @@ struct LibraryWindowModeReporter: NSViewRepresentable {
       guard let window else { return }
 
       let center = NotificationCenter.default
+      for name in [NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification] {
+        windowObservers.append(center.addObserver(forName: name, object: window, queue: .main) {
+          [weak self] _ in
+          MainActor.assumeIsolated {
+            guard let self, let state = self.fullScreenState else { return }
+            if name == NSWindow.didEnterFullScreenNotification {
+              state.isFullScreen = true
+            } else if state.didExit() {
+              DispatchQueue.main.async { [weak self] in self?.onCompactAfterExit() }
+            }
+          }
+        })
+      }
       for name in [
         NSWindow.willStartLiveResizeNotification,
         NSWindow.didResizeNotification,

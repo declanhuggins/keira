@@ -35,7 +35,7 @@ final class TitlebarControlsInstallerTests: XCTestCase {
         for origin: CGFloat in [0, 2, 8, 90] {
             let width = KeiraTitlebarControlsInstaller<EmptyView>.InstallingView
                 .leadingAccessoryWidth(contentLeadingEdge: 0, accessoryOrigin: origin)
-            XCTAssertEqual(origin + width - 36, max(origin, 8))
+            XCTAssertEqual(origin + width - 36, max(origin, 16))
         }
     }
 

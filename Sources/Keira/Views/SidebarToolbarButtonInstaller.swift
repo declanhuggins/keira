@@ -187,7 +187,7 @@ struct KeiraTitlebarControlsInstaller<TrailingControls: View>: NSViewRepresentab
         sidebarBackdrop = nil
       }
     }
-    private var sidebarBackdrop: NSVisualEffectView?
+    private var sidebarBackdrop: KeiraSidebarMaterial.SidebarSurface?
     private var trailingAccessoryShell: TrailingAccessoryShell?
     private var leadingHost: NSHostingView<AnyView>?
     private var trailingHost: NSHostingView<AnyView>?
@@ -723,7 +723,9 @@ struct KeiraTitlebarControlsInstaller<TrailingControls: View>: NSViewRepresentab
       let accessoryOrigin: CGFloat
       if installedWindow?.styleMask.contains(.fullScreen) == true,
         let shell = leadingAccessoryShell, shell.window != nil {
-        accessoryOrigin = shell.convert(shell.bounds, to: nil).minX
+        // The detached toolbar briefly reports intermediate positions
+        // while the standard window buttons slide into view.
+        accessoryOrigin = max(0, shell.convert(shell.bounds, to: nil).minX)
       } else {
         accessoryOrigin = LibraryShellMetrics.sidebarButtonLeadingEdge
       }
@@ -769,7 +771,7 @@ struct KeiraTitlebarControlsInstaller<TrailingControls: View>: NSViewRepresentab
     ) -> CGFloat {
       let inset = LibraryShellMetrics.unifiedToolbarTrailingInset
       let minimumWidth = LibraryShellMetrics.unifiedToolbarControlDiameter
-        + max(0, inset - accessoryOrigin)
+        + max(0, 16 - accessoryOrigin)
       return max(minimumWidth, (contentLeadingEdge ?? 0) - accessoryOrigin - inset)
     }
 
@@ -785,7 +787,7 @@ struct KeiraTitlebarControlsInstaller<TrailingControls: View>: NSViewRepresentab
         return
       }
       let container = attachment.container
-      let backdrop = sidebarBackdrop ?? KeiraSidebarMaterial.makeEffectView()
+      let backdrop = sidebarBackdrop ?? KeiraSidebarMaterial.SidebarSurface(toolbar: true)
       if backdrop.superview !== container {
         backdrop.removeFromSuperview()
         container.addSubview(backdrop, positioned: .below, relativeTo: attachment.accessoryBranch)
@@ -939,6 +941,17 @@ struct KeiraTitlebarControlsInstaller<TrailingControls: View>: NSViewRepresentab
     /// shell grows with the sidebar, while its fixed-size host remains pinned
     /// to the trailing edge like the Photos sidebar button.
     final class LeadingAccessoryShell: NSView {
+      override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        // Track the accessory's container during the reveal, before didUpdate.
+        let center = NotificationCenter.default
+        center.removeObserver(self, name: NSView.frameDidChangeNotification, object: nil)
+        if let superview {
+          center.addObserver(self, selector: #selector(checkOrigin),
+            name: NSView.frameDidChangeNotification, object: superview)
+        }
+      }
+
       var onOriginChange: (() -> Void)?
       private var lastOrigin: CGFloat?
 
