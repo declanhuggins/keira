@@ -169,33 +169,8 @@ struct WallpaperSelectionInspector: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {
-      let preview = SelectionPreviewLayout(count: projects.count)
-      HStack(spacing: 2) {
-        ForEach(projects.prefix(preview.tileCount)) { project in
-          Color.clear
-            .aspectRatio(4 / CGFloat(preview.tileCount), contentMode: .fit)
-            .overlay {
-              ProjectPreview(project: project, contentRevision: store.libraryContentGeneration,
-                             playsAnimatedPreview: false)
-            }
-            .clipped()
-            .overlay {
-              if preview.extraCount > 0, project.id == projects[preview.tileCount - 1].id {
-                Color.black.opacity(0.60)
-                Text("+\(preview.extraCount)")
-                  .font(.title2.bold().monospacedDigit())
-                  .foregroundStyle(.white)
-                  .lineLimit(1)
-                  .minimumScaleFactor(0.55)
-                  .padding(4)
-              }
-            }
-        }
-      }
-      .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-      .accessibilityHidden(true)
       HStack {
-        Text("\(projects.count) Wallpapers Selected").font(.headline)
+        Text("\(projects.count) Wallpapers Selected").font(.headline).monospacedDigit()
         Spacer(minLength: 4)
         Button("Deselect All", systemImage: "xmark.circle.fill") {
           store.changeLibrarySelection(.deselectAll)
@@ -205,6 +180,7 @@ struct WallpaperSelectionInspector: View {
         .foregroundStyle(.secondary)
         .help("Deselect All")
       }
+      SelectionPreviewStrip(projects: projects, contentRevision: store.libraryContentGeneration)
       VStack(alignment: .leading, spacing: 3) {
         WallpaperSelectionActions(store: store, projectIDs: projects.map(\.id), dialogs: dialogs)
       }
@@ -229,11 +205,34 @@ private struct SelectionActionLabelStyle: LabelStyle {
   }
 }
 
-struct SelectionPreviewLayout {
-  let count: Int
-  var tileCount: Int { min(count, 4) }
-  // The last image is a backdrop for the count, not a separate visible tile.
-  var extraCount: Int { count > tileCount ? count - (tileCount - 1) : 0 }
+/// Keep the action list stationary as the selection grows. A large selection
+/// only needs to load the thumbnails near the visible part of the strip.
+struct SelectionPreviewStrip: View {
+  static let side: CGFloat = 76
+
+  let projects: [WallpaperProject]
+  let contentRevision: UInt64
+
+  var body: some View {
+    let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+    ScrollView(.horizontal) {
+      LazyHStack(spacing: 8) {
+        ForEach(projects) { project in
+          ProjectPreview(project: project, contentRevision: contentRevision, playsAnimatedPreview: false)
+            .frame(width: Self.side, height: Self.side)
+            .clipShape(shape)
+            .overlay { shape.strokeBorder(.white.opacity(0.14), lineWidth: 1) }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(project.title)
+            .help(project.title)
+        }
+      }
+      .scrollTargetLayout()
+    }
+    .scrollTargetBehavior(.viewAligned)
+    .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+    .frame(height: Self.side)
+  }
 }
 
 private struct SelectionActionMenuStyle: MenuStyle {

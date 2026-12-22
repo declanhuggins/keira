@@ -70,18 +70,21 @@ final class LibraryTransitionTests: XCTestCase {
         for (start, end) in [(378.0, 622.0), (682, 378), (1252, 1496), (1556, 1252)] {
             for zoom: CGFloat in [144, 248, 352] {
                 let motion = try XCTUnwrap(LibraryGridMetrics.Reflow(from: start, to: end, preferredWidth: zoom))
-                let pitch = LibraryGridMetrics.cellWidth(for: motion.wide, preferredWidth: zoom)
-                    + LibraryGridMetrics.spacing
-                let narrowPitch = LibraryGridMetrics.cellWidth(for: motion.narrow, preferredWidth: zoom)
-                    + LibraryGridMetrics.spacing
+                let columns = CGFloat(LibraryGridMetrics.columnCount(for: motion.wide, preferredWidth: zoom))
+                let wideCell = LibraryGridMetrics.cellWidth(for: motion.wide, preferredWidth: zoom)
+                let narrowCell = LibraryGridMetrics.cellWidth(for: motion.narrow, preferredWidth: zoom)
+                let margins = 2 * LibraryGridMetrics.horizontalInset + (columns - 1) * LibraryGridMetrics.spacing
                 XCTAssertEqual(motion.destination, end)
-                XCTAssertEqual(motion.scale(at: motion.wide + 1), 1, accuracy: 0.0001)
-                XCTAssertEqual(motion.scale(at: motion.narrow - 1) * pitch, narrowPitch, accuracy: 0.0001)
                 for tick in 0...48 {
                     let progress = CGFloat(tick) / 48
                     let width = motion.narrow + progress * (motion.wide - motion.narrow)
-                    XCTAssertEqual(motion.scale(at: width) * pitch,
-                                   narrowPitch + progress * (pitch - narrowPitch), accuracy: 0.0001)
+                    let viewport = CGRect(x: 0, y: 0, width: width, height: width > 900 ? 1061 : 578)
+                    let frame = motion.layoutFrame(in: viewport)
+                    XCTAssertEqual(frame.minY, viewport.minY)
+                    XCTAssertEqual(frame.maxY, viewport.maxY)
+                    XCTAssertGreaterThanOrEqual(frame.width + 0.0001, viewport.width)
+                    XCTAssertEqual((frame.width - margins) / columns,
+                                   narrowCell + progress * (wideCell - narrowCell), accuracy: 0.0001)
                 }
             }
         }

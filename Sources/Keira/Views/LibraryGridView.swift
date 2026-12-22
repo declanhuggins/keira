@@ -1,5 +1,4 @@
 import AppKit
-import QuartzCore
 import SwiftUI
 
 enum LibraryGridMetrics {
@@ -56,28 +55,34 @@ enum LibraryGridMetrics {
     return min(countNearIdeal, countSupportedAtMinimum)
   }
 
-  /// Keep a single grid at the wider endpoint. Match the pitch of its
-  /// rows and columns to the narrower layout while the divider travels.
-  /// This also works when a change in column count reverses the zoom.
+  /// Keep the wider column count for the slide. Give its flexible tracks
+  /// enough horizontal room to match the real tile width at both ends,
+  /// clipping the extra columns at the moving divider.
   struct Reflow: Equatable {
     let narrow: CGFloat
     let wide: CGFloat
-    let narrowScale: CGFloat
     let destination: CGFloat
+    private let narrowLayoutWidth: CGFloat
 
     init?(from: CGFloat, to: CGFloat, preferredWidth: CGFloat) {
       guard from.isFinite, to.isFinite, min(from, to) > 0, abs(from - to) > 1 else { return nil }
       destination = to
       narrow = min(from, to)
       wide = max(from, to)
-      let gap = LibraryGridMetrics.spacing
-      narrowScale = (LibraryGridMetrics.cellWidth(for: narrow, preferredWidth: preferredWidth) + gap)
-        / (LibraryGridMetrics.cellWidth(for: wide, preferredWidth: preferredWidth) + gap)
+      let extraColumns = LibraryGridMetrics.columnCount(for: wide, preferredWidth: preferredWidth)
+        - LibraryGridMetrics.columnCount(for: narrow, preferredWidth: preferredWidth)
+      let pitch = LibraryGridMetrics.cellWidth(for: narrow, preferredWidth: preferredWidth)
+        + LibraryGridMetrics.spacing
+      narrowLayoutWidth = narrow + CGFloat(extraColumns) * pitch
     }
 
-    func scale(at width: CGFloat) -> CGFloat {
-      let progress = min(1, max(0, (width - narrow) / (wide - narrow)))
-      return narrowScale + (1 - narrowScale) * progress
+    func layoutFrame(in viewport: CGRect) -> CGRect {
+      let progress = min(1, max(0, (viewport.width - narrow) / (wide - narrow)))
+      var frame = viewport
+      // Resize the grid, never its rendered pixels. The scroll view must
+      // always reach the footer and card overlays keep their point sizes.
+      frame.size.width = narrowLayoutWidth + (wide - narrowLayoutWidth) * progress
+      return frame
     }
   }
 
@@ -451,23 +456,8 @@ struct LibraryGridViewport: NSViewRepresentable {
 
     override func layout() {
       super.layout()
-      var frame = bounds
-      frame.size.width = reflow?.wide ?? bounds.width
+      let frame = reflow?.layoutFrame(in: bounds) ?? bounds
       if host?.frame != frame { host?.frame = frame }
-      guard let layer else { return }
-      // Move the complete card surface (including labels and favorites)
-      // with the live divider. There is no second animation clock.
-      let scale = reflow?.scale(at: bounds.width) ?? 1
-      let offset = LibraryGridMetrics.horizontalInset * (1 - scale)
-      let top = host?.safeAreaInsets.top ?? 0
-      let transform = CATransform3DMakeAffineTransform(
-        CGAffineTransform(a: scale, b: 0, c: 0, d: scale, tx: offset, ty: offset + top * (1 - scale))
-      )
-      guard !CATransform3DEqualToTransform(layer.sublayerTransform, transform) else { return }
-      CATransaction.begin()
-      CATransaction.setDisableActions(true)
-      layer.sublayerTransform = transform
-      CATransaction.commit()
     }
   }
 }
@@ -566,7 +556,7 @@ struct LibraryGridView: View {
   }
 
   private func wallpaperGrid(layoutWidth: CGFloat) -> some View {
-    let freezesGridLayout = isLayoutTransitioning && !isLiveResizing && layoutWidth > 0
+    let freezesGridLayout = reflow == nil && isLayoutTransitioning && !isLiveResizing && layoutWidth > 0
     let columns = if isLiveResizing, let liveColumnCount {
       LibraryGridMetrics.liveColumns(liveColumnCount)
     } else {
@@ -605,9 +595,7 @@ struct LibraryGridView: View {
                 hasKeyboardNavigationFocus = true
                 store.select(
                   project: project,
-                  modifiers: LibrarySelectionModifiers(
-                    eventModifiers: NSEvent.modifierFlags
-                  )
+                  modifiers: LibrarySelectionModifiers(event: NSApp.currentEvent)
                 )
               }
               LibraryTileHost(titleIndex: store.titleIndex, card: card)
@@ -1498,7 +1486,10 @@ private struct WallpaperCardButtonStyle: ButtonStyle {
 }
 
 extension LibrarySelectionModifiers {
-  fileprivate init(eventModifiers: NSEvent.ModifierFlags) {
+  // A queued click can reach the grid after Command or Shift has been
+  // released. A plain selection may apply the wallpaper immediately.
+  init(event: NSEvent?) {
+    let eventModifiers = event?.modifierFlags ?? NSEvent.modifierFlags
     var result: LibrarySelectionModifiers = []
     if eventModifiers.contains(.command) {
       result.insert(.command)

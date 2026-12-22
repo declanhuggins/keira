@@ -126,9 +126,10 @@ runtime running. Window resizing, compact/full restoration, and Settings resize
 constraints remain owned by their existing window controllers.
 
 Sidebar and inspector toggles drive the divider and titlebar from the same
-display link. The Library lays out the grid at the wider endpoint and scales
-the visible cards together as the divider moves. A manual divider drag still
-reflows the grid directly. Compact mode clips the same split view to its
+display link. During a slide the Library keeps the wider column count and
+interpolates the layout width for its flexible tracks. The scroll area stays
+full height and card titles and badges stay at their normal point sizes.
+Manual divider drags reflow the grid directly. Compact mode clips the same split view to its
 inspector, preserving its preview, scroll position and controls. Offscreen
 panes leave keyboard navigation while compact. The fullscreen search accessory
 reserves space for its focus ring inside the detached toolbar. Search
