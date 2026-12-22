@@ -31,6 +31,15 @@ final class TitlebarControlsInstallerTests: XCTestCase {
     }
 
     @MainActor
+    func testCollapsedSidebarKeepsFullScreenControlInset() {
+        for origin: CGFloat in [0, 2, 8, 90] {
+            let width = KeiraTitlebarControlsInstaller<EmptyView>.InstallingView
+                .leadingAccessoryWidth(contentLeadingEdge: 0, accessoryOrigin: origin)
+            XCTAssertEqual(origin + width - 36, max(origin, 8))
+        }
+    }
+
+    @MainActor
     func testSearchPressClearanceDoesNotWidenToolbarGap() {
         let host = NSHostingView(rootView: AnyView(EmptyView()))
         let shell = KeiraTitlebarControlsInstaller<EmptyView>.InstallingView
