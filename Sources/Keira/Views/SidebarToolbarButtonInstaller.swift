@@ -384,6 +384,8 @@ struct KeiraTitlebarControlsInstaller<TrailingControls: View>: NSViewRepresentab
       let center = NotificationCenter.default
       for name in [
         NSWindow.didResizeNotification,
+        NSWindow.didEnterFullScreenNotification,
+        NSWindow.didExitFullScreenNotification,
         NSWindow.didChangeBackingPropertiesNotification,
       ] {
         windowObservers.append(
@@ -706,10 +708,18 @@ struct KeiraTitlebarControlsInstaller<TrailingControls: View>: NSViewRepresentab
       // the installed accessory at a valid toolbar pitch until that removal;
       // collapsing its shell to zero first makes AppKit break a private
       // titlebar constraint during full-to-compact transitions.
+      // In full screen AppKit moves the accessory when it hides the lights.
+      let accessoryOrigin: CGFloat
+      if installedWindow?.styleMask.contains(.fullScreen) == true,
+        let shell = leadingAccessoryShell, shell.window != nil {
+        accessoryOrigin = shell.convert(shell.bounds, to: nil).minX
+      } else {
+        accessoryOrigin = LibraryShellMetrics.sidebarButtonLeadingEdge
+      }
       let installedLeadingWidth =
         leadingAccessoryController == nil
         ? 0
-        : Self.leadingAccessoryWidth(contentLeadingEdge: contentLeadingEdge)
+        : Self.leadingAccessoryWidth(contentLeadingEdge: contentLeadingEdge, accessoryOrigin: accessoryOrigin)
       // Reserve space for history without moving the sidebar toggle or backdrop.
       leadingAccessoryShell?.navigationClearance = navigationClearance
       leadingAccessoryShell?.frame = CGRect(
@@ -741,7 +751,10 @@ struct KeiraTitlebarControlsInstaller<TrailingControls: View>: NSViewRepresentab
       }
     }
 
-    static func leadingAccessoryWidth(contentLeadingEdge: CGFloat?) -> CGFloat {
+    static func leadingAccessoryWidth(
+      contentLeadingEdge: CGFloat?,
+      accessoryOrigin: CGFloat = LibraryShellMetrics.sidebarButtonLeadingEdge
+    ) -> CGFloat {
       guard let contentLeadingEdge else {
         return LibraryShellMetrics.unifiedToolbarControlDiameter
       }
@@ -751,7 +764,7 @@ struct KeiraTitlebarControlsInstaller<TrailingControls: View>: NSViewRepresentab
       return max(
         LibraryShellMetrics.unifiedToolbarControlDiameter,
         contentLeadingEdge
-          - LibraryShellMetrics.sidebarButtonLeadingEdge
+          - accessoryOrigin
           - LibraryShellMetrics.unifiedToolbarTrailingInset
       )
     }

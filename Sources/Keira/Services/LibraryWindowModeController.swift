@@ -69,6 +69,12 @@ struct LibraryWindowChromeReporter: NSViewRepresentable {
 
     private func applyIfNeeded() {
       guard let window else { return }
+      if !window.collectionBehavior.contains(.fullScreenPrimary) {
+        var behavior = window.collectionBehavior
+        behavior.subtract([.fullScreenAuxiliary, .fullScreenNone])
+        behavior.insert(.fullScreenPrimary)
+        window.collectionBehavior = behavior
+      }
       if nativeBaseline == nil {
         nativeBaseline = NativeChromeBaseline(
           titleVisibility: window.titleVisibility
