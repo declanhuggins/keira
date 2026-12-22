@@ -15,6 +15,17 @@ final class SceneBloomTests: XCTestCase {
         return rgba.map(Int.init)
     }
 
+    func testHDRSceneSelectsAuthoredBloomControlsUnlessOverridden() throws {
+        var spec: Object = ["hdr": true, "bloom": true, "bloomhdrstrength": 0, "bloomstrength": 2]
+        let bloom = try SceneBloom(spec, bindings: Bindings([:]))
+        XCTAssertTrue(bloom.hdr)
+        XCTAssertEqual(bloom.intensity.at(0).x, 0)
+        let white = CIImage(color: .white).cropped(to: frame)
+        XCTAssertEqual(sample(bloom.apply(white, time: 0))[0], 170, accuracy: 2)
+        spec["bloomhdr"] = false
+        XCTAssertEqual(try SceneBloom(spec, bindings: Bindings([:])).intensity.at(0).x, 2)
+    }
+
     func testStandardBloomCutoffStrengthAndChroma() throws {
         let bloom = try SceneBloom(["bloom": true], bindings: Bindings([:]))
         let explicit = try SceneBloom(["bloom": true, "bloomthreshold": 0.65, "bloomstrength": 2], bindings: Bindings([:]))

@@ -94,19 +94,28 @@ final class ScriptEvaluator {
         self.state = state
     }
 
+    // Exported layer rotations are stored in radians. Only the scripting
+    // interface uses degrees, including the previous value passed to update.
+    private var angleScale: Double {
+        guard slot.field == "angles", let index = slot.layer,
+              let layer = frame.layers[index], layer.angles.owns(slot) else { return 1 }
+        return layer.angleScale
+    }
+
     private var current: Value {
         if let text = state.text { return .text(text) }
         if ["visible", "pathfollow", "followpath", "pathalign"].contains(slot.field) { return .boolean(state.value.x != 0) }
         if slot.width == 1 { return .number(state.value.x) }
-        return .vector(state.value, slot.width)
+        return .vector(state.value * angleScale, slot.width)
     }
 
     private func output(_ result: Value) throws -> Vector {
         let vector = try result.expanded(slot.width)
+        let scale = angleScale
         var output = state.value
         for i in 0..<slot.width {
             guard vector[i].isFinite, abs(vector[i]) <= 10_000_000 else { throw Value.invalid }
-            output[i] = vector[i]
+            output[i] = vector[i] / scale
         }
         return output
     }

@@ -7,6 +7,7 @@ import CoreImage
 struct SceneBloom {
     let enabled: Bool
     let hdr: Bool
+    private let compression: CGFloat
     let standardStrength, standardThreshold: Track
     let hdrStrength, hdrThreshold: Track
     let tint: Track
@@ -17,7 +18,18 @@ struct SceneBloom {
     private let glow = MetalBloom()
 
     init(_ general: Object, bindings: Bindings) throws {
-        hdr = try bindings.scalar(general, "bloomhdr") != 0
+        // Recent scene exports use the scene HDR switch to select the
+        // bloom controls. An explicit legacy override still wins.
+        if general["bloomhdr"] == nil, general["bloomhdrstrength"] != nil,
+           try bindings.scalar(general, "bloom") != 0 {
+            hdr = try bindings.scalar(general, "hdr") != 0
+        } else {
+            hdr = try bindings.scalar(general, "bloomhdr") != 0
+        }
+        // Preserve the legacy Reinhard response for explicit bloomhdr.
+        // For scene HDR, map two units of linear light to SDR white so
+        // highlights retain detail without dimming the full scene.
+        compression = general["bloomhdr"] == nil ? 0.5 : 1
         enabled = try bindings.scalar(general, "bloom", hdr ? 1 : 0) != 0
         // Both sets of properties can carry scripts and be read by other
         // bindings. Keep registration order stable across HDR option changes.
@@ -93,8 +105,11 @@ struct SceneBloom {
                     .tint(.white * 2, alpha: 0.5)
             }
         }
-        // Reinhard mapping per channel. Both operands stay in extended linear color.
+        // Per-channel rolloff in extended linear color.
         let denominator = result.applyingFilter("CIColorMatrix", parameters: [
+            "inputRVector": CIVector(x: compression, y: 0, z: 0, w: 0),
+            "inputGVector": CIVector(x: 0, y: compression, z: 0, w: 0),
+            "inputBVector": CIVector(x: 0, y: 0, z: compression, w: 0),
             "inputBiasVector": CIVector(x: 1, y: 1, z: 1, w: 0)
         ])
         return denominator.applyingFilter("CIDivideBlendMode", parameters: [kCIInputBackgroundImageKey: result])

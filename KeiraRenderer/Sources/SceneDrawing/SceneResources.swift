@@ -213,6 +213,26 @@ final class SceneResources {
         return object
     }
 
+    /// RG88 displacement maps store two independent coordinates. Converting
+    /// gray + alpha through premultiplied color destroys X where Y approaches zero.
+    func vectorMap(_ path: String) throws -> Texture {
+        let source = try image(path)
+        if let field = source.vectorField { return Texture(field) }
+        guard source.texFormat == 8, !source.isAnimated,
+              let base = (source.decodedStill ?? source.first).cgImage,
+              base.bitsPerComponent == 8, base.bitsPerPixel == 16,
+              base.bytesPerRow == 2 * base.width,
+              base.height <= (Self.textureBudget - decodedBytes) / base.bytesPerRow,
+              let bytes = base.dataProvider?.data,
+              CFDataGetLength(bytes) == base.bytesPerRow * base.height else { return source }
+        let field = CIImage(bitmapData: bytes as Data, bytesPerRow: base.bytesPerRow,
+                            size: CGSize(width: base.width, height: base.height),
+                            format: .RG8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+        decodedBytes += CFDataGetLength(bytes)
+        textures[path]?.vectorField = field
+        return Texture(field)
+    }
+
     func image(_ path: String) throws -> Texture {
         if let existing = textures[path] { return existing }
         var remaining = Self.textureBudget - decodedBytes
@@ -520,6 +540,7 @@ struct Texture {
     // Keep the same pixels available before stretching a smaller mip to
     // authored coordinates. A lit plane samples them by normalized UV.
     private(set) var decodedStill: CIImage?
+    fileprivate var vectorField: CIImage?
     private(set) var repeatsAtEdges = false
     private(set) var nearestSampling = false
     private(set) var pageSize: CGSize?

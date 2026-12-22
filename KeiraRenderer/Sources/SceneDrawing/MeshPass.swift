@@ -174,6 +174,12 @@ struct MeshDraw {
     var tileColor = false
     var tileNormals = false
     var surfaceTexture: MTLTexture? = nil
+    struct Scroll {
+        let phase: SIMD2<Float>
+        var projection: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>)?
+    }
+    var displayOpacity: Float?
+    var scroll: Scroll?
     var normalFormat: Int? = nil
 
     /// 0 is absent, 1 is an RGB normal. Two-channel TEX data is decoded
@@ -593,8 +599,17 @@ final class MeshPass {
                 guard pixels <= Self.uploadLimit else { throw SceneDrawingError.budget("model texture samples") }
                 return Array(repeating: texture, count: 5)
             }
-            let base = try upload(draw.color, projected: projected, albedo: true,
+            let base: MTLTexture
+            if !compact, draw.displayOpacity != nil, let texture = draw.surfaceTexture {
+                let count = texture.width * texture.height
+                pixels += count
+                reusedPixels += count
+                guard pixels <= Self.uploadLimit else { throw SceneDrawingError.budget("model texture samples") }
+                base = texture
+            } else {
+                base = try upload(draw.color, projected: projected, albedo: true,
                                   source: compact ? nil : draw.surfaceTexture)
+            }
             return try [base, draw.normals.map { try upload($0, projected: projected, normal: true,
                                                   channels: draw.normalEncoding > 1) } ?? base,
                         draw.emissive.map { try upload($0, projected: projected) } ?? base,
@@ -661,6 +676,20 @@ final class MeshPass {
                 uniforms.eye.y = 2 * y - uniforms.eye.y
                 uniforms.viewport.x = Float(mirrorSize.width)
                 uniforms.viewport.y = Float(mirrorSize.height)
+            }
+            // Compact uploads already include opacity and linearization.
+            // Scroll still applies to the downsampled artwork in either path.
+            if !compact, let opacity = draw.displayOpacity { uniforms.modulation.w = opacity }
+            if let scroll = draw.scroll {
+                uniforms.modulation.x = scroll.phase.x
+                uniforms.modulation.y = scroll.phase.y
+                uniforms.modulation.z = 1
+                if let rows = scroll.projection {
+                    uniforms.modulation.z = 2
+                    uniforms.controls.0[0] = rows.0
+                    uniforms.controls.0[1] = rows.1
+                    uniforms.controls.0[2] = rows.2
+                }
             }
             if flat { uniforms.playback.z = 1 }
             if draw.imageState != nil && !draw.lighting { uniforms.playback.w = 1 }
@@ -931,7 +960,18 @@ final class MeshPass {
         // Repeating model surfaces often span several tiles. Use sampler
         // addressing so derivatives and bilinear taps survive a tile seam.
         constexpr sampler tiled(coord::normalized, address::repeat, filter::linear, mip_filter::linear);
-        float4 texel = p.maps.w > 0 ? albedo.sample(tiled, f.uv) : albedo.sample(albedoSampler, f.uv);
+        float2 sampleUV = f.uv;
+        if (p.modulation.z == 2) {
+            float3 q = float3(sampleUV.x, 1 - sampleUV.y, 1);
+            float z = dot(p.controls[2].yzw, q);
+            if (z <= 1e-6f) discard_fragment();
+            sampleUV = float2(dot(p.controls[0].yzw, q), dot(p.controls[1].yzw, q)) / z;
+            if (!all(isfinite(sampleUV)) || any(sampleUV < 0) || any(sampleUV > 1)) discard_fragment();
+            sampleUV.y = 1 - sampleUV.y;
+        }
+        float4 texel = p.modulation.z > 0 ? albedo.sample(tiled, sampleUV + p.modulation.xy)
+                     : p.maps.w > 0 ? albedo.sample(tiled, f.uv) : albedo.sample(albedoSampler, f.uv);
+        if (p.modulation.w > 0) texel *= p.modulation.w;
         float3 dx = dfdx(f.world), dy = dfdy(f.world);
         float2 du = dfdx(f.uv), dv = dfdy(f.uv);
         float opacity = (p.maps.y > 0 ? 1.0f : texel.a) * f.coverage;
@@ -959,7 +999,7 @@ final class MeshPass {
         bool imageLight = p.projection.z > 0 && p.surface.w > 0;
         // Flat image lighting operates on authored color values. The shared
         // render target and 3D materials use linear light.
-        if (imageLight) {
+        if (imageLight && p.modulation.w == 0) {
             base = select(1.055f * pow(max(base, 0.0f), float3(1.0f / 2.4f)) - 0.055f,
                           12.92f * base, base <= 0.0031308f);
         }

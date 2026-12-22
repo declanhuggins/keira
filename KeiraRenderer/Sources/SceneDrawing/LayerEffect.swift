@@ -75,6 +75,11 @@ struct LayerEffect {
     }
     var directLight: Bool { surface?.directLight == true }
     var usesProjectedNoise: Bool { filter?.usesProjectedNoise == true }
+    // These filters can read the local capture of a copied composition.
+    var acceptsLocalBackdrop: Bool {
+        guard let filter else { return false }
+        return [.refraction, .backgroundblend, .clippingmask].contains(filter.kind) && filter.referenceID == nil
+    }
     var independentOfCanvas: Bool { programs.isEmpty && filter?.independentOfCanvas != false }
     var referenceID: Int? { surface?.referenceID ?? filter?.referenceID }
     var usesSpectrum: Bool { audioBars != nil || surface?.usesSpectrum == true || filter?.usesSpectrum == true || following.contains(where: \.usesSpectrum) }
@@ -89,7 +94,7 @@ struct LayerEffect {
     }
 
     var fragmentCount: Int {
-        let native = surface != nil || fluid != nil || coarseBlur != nil || verticalBlurScale != nil || usesCursorRipple
+        let native = surface != nil || fluid != nil || coarseBlur != nil || verticalBlurScale != nil || usesCursorRipple || filter?.kind == .swing
         return programs.count + (native || usesProjectedNoise ? 1 : 0)
     }
 
@@ -382,6 +387,22 @@ struct LayerEffect {
 
     var translatesComposition: Bool { following.isEmpty && surface?.translatesComposition == true }
 
+    /// A single unmasked scroll, optionally followed by a four-corner
+    /// projection, can be sampled directly at the visible mesh fragments.
+    static func planeScroll(_ effects: [LayerEffect], at time: Double) -> MeshDraw.Scroll? {
+        guard (1...2).contains(effects.count), effects[0].translatesComposition,
+              effects.allSatisfy({ $0.visible.isConstant && $0.visible.at(time).x != 0 &&
+                  $0.following.isEmpty && $0.referenceID == nil }) else { return nil }
+        let phase = effects[0].compositionPhase(at: time)
+        guard phase.x.isFinite, phase.y.isFinite else { return nil }
+        var result = MeshDraw.Scroll(phase: SIMD2(Float(phase.x), Float(phase.y)))
+        if effects.count == 2 {
+            guard let rows = effects[1].surface?.planeProjection(at: time) else { return nil }
+            result.projection = (rows[0], rows[1], rows[2])
+        }
+        return result
+    }
+
     func compositionPhase(at time: Double) -> CGPoint {
         guard visible.at(time).x != 0, translatesComposition else { return .zero }
         return surface?.scrollPhase(at: time) ?? .zero
@@ -412,7 +433,10 @@ struct LayerEffect {
         }
         if let colorGrade { return try colorGrade.apply(to: input, time: time) }
         if let gradient { return try gradient.apply(to: input, time: time) }
-        if let lens { return try lens.apply(to: input, time: time, pointer: pointer, canvasScale: canvasScale) }
+        if let lens {
+            return try lens.apply(to: input, time: time, pointer: pointer, canvasScale: canvasScale,
+                                  artworkSize: artworkSize)
+        }
         if let trail { return try trail.apply(to: input, at: time) }
         if let fluid { return try fluid.apply(to: input, time: time, pointer: pointer) }
         if let surface {

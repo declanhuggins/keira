@@ -579,6 +579,9 @@ final class WorkshopEffectTests: XCTestCase {
             return bytes[0]
         }
         XCTAssertGreaterThan(red(32, 48), 160)
+        let small = input.transformed(by: CGAffineTransform(scaleX: 0.5, y: 0.5))
+        let reduced = try layer.apply(to: small, time: 0, canvas: small, artworkSize: input.extent.size)
+        XCTAssertGreaterThan(pixels(reduced)[4 * (39 * 64 + 16)], 140)
         XCTAssertLessThan(red(64, 32), 24)
         XCTAssertLessThan(red(96, 40), red(64, 32))
         let off: Object = ["file": path, "passes": [["constantshadervalues": values,
@@ -684,6 +687,39 @@ extension WorkshopEffectTests {
         let gray = CIImage(color: CIColor(red: 0.7, green: 0.7, blue: 0.7))
         return red.cropped(to: CGRect(x: 0, y: 0, width: 32, height: 64))
             .composited(over: gray.cropped(to: filterBox))
+    }
+
+    func testPlaneScrollRequiresAnUnmaskedSingleRepeatAndValidProjection() throws {
+        let resources = try fixture([:], images: ["mask.png": splitImage])
+        func effect(_ name: String, _ controls: Object, masked: Bool = false) throws -> LayerEffect {
+            var pass: Object = ["constantshadervalues": controls]
+            if masked { pass["textures"] = [NSNull(), "mask.png"] }
+            let spec: Object = ["file": "effects/\(name)/effect.json", "passes": [pass]]
+            return try XCTUnwrap(LayerEffect(spec, bindings: Bindings([:]), resources: resources))
+        }
+        let controls: Object = ["speedx": 0.5, "speedy": 0.25]
+        let scroll = try effect("scroll", controls)
+        let perspective = try effect("perspective", ["point0": "0.1 0", "point1": "0.9 0",
+                                                     "point2": "1 1", "point3": "0 1"])
+        let phase = try XCTUnwrap(LayerEffect.planeScroll([scroll, perspective], at: 2))
+        XCTAssertEqual(phase.phase, SIMD2(0.5, -0.125))
+        XCTAssertNotNil(phase.projection)
+        XCTAssertNil(try LayerEffect.planeScroll([effect("scroll", controls, masked: true)], at: 1))
+        XCTAssertNil(LayerEffect.planeScroll([perspective, scroll], at: 2))
+        XCTAssertNil(LayerEffect.planeScroll([scroll, scroll], at: 2))
+    }
+
+    func testSwingPinsTheFarSideOfItsAxisAndMovesTheSelectedBand() throws {
+        let controls: Object = ["point0": "0 0.5", "point1": "1 0.5", "amount": 0.6,
+                                "phase": 0.25, "center": 0, "size": 0.4, "feather": 0.01]
+        let spec: Object = ["file": "effects/swing/effect.json", "passes": [["constantshadervalues": controls]]]
+        let layer = try XCTUnwrap(LayerEffect(spec, bindings: Bindings([:]), resources: fixture([:])))
+        let before = pixels(splitImage)
+        let after = try pixels(layer.apply(to: splitImage, time: 0, canvas: splitImage))
+        func red(_ y: Int, _ data: [UInt8]) -> UInt8 { data[4 * (64 * (63 - y) + 30)] }
+        XCTAssertEqual(red(50, before), red(50, after), accuracy: 2)
+        XCTAssertEqual(red(2, before), red(2, after), accuracy: 2)
+        XCTAssertLessThan(red(16, after), red(16, before) - 20)
     }
 
     func testLightBloomGatesChannelsAndAttenuatesBrightness() throws {
@@ -1191,6 +1227,14 @@ extension WorkshopEffectTests {
         let colors = pixels(result)
         XCTAssertEqual(colors[3], 255)
         XCTAssertFalse(colors == pixels(splitImage))
+
+        let painted = try fixture([:], images: ["normal.png": map, "mask.png": CIImage(color: .black).cropped(to: filterBox)])
+        let stock: Object = ["textures": [NSNull(), "normal.png", "mask.png"]]
+        let spec: Object = ["file": "effects/refraction/effect.json", "passes": [Object(), stock]]
+        let water = try XCTUnwrap(LayerEffect(spec, bindings: Bindings([:]), resources: painted))
+        let sky = CIImage(color: .clear).cropped(to: filterBox)
+        let untouched = try water.apply(to: sky, time: 0, canvas: splitImage)
+        XCTAssertTrue(pixels(untouched).allSatisfy { $0 == 0 })
     }
 
     func testFrequencyGlowUsesHostSpectrumOnly() throws {
@@ -1363,7 +1407,12 @@ extension WorkshopEffectTests {
             for index in 64..<124 { signal[index] = 1 }
             let active = try frame(signal)
             XCTAssertFalse(active == original)
-            if kind.hasSuffix("oscilloscope") { XCTAssertFalse(try frame(signal, 2) == active) }
+            if kind.hasSuffix("oscilloscope") {
+                XCTAssertFalse(try frame(signal, 2) == active)
+                let clear = CIImage(color: .clear).cropped(to: filterBox)
+                let masked = try layer.apply(to: clear, time: 0, canvas: clear, spectrum: signal)
+                XCTAssertTrue(pixels(masked).allSatisfy { $0 == 0 })
+            }
             XCTAssertThrowsError(try frame([1]))
             signal[0] = .infinity
             XCTAssertThrowsError(try frame(signal))

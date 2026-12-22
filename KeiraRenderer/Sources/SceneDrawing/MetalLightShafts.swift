@@ -51,7 +51,8 @@ enum MetalLightShafts {
         float along = distance*u[10].y;
         bool linearImage = mode == 0 && u[11].w == 0;
         float value = 1;
-        if (linearImage && (flags & 2)) {
+        bool linearQuad = mode == 0 && u[11].w == 2;
+        if ((linearImage || linearQuad) && (flags & 2) && any(u[10].xy != 0)) {
             // The projected image pass uses two counter-moving samples.
             // Their product gives narrow shafts without changing the
             // authored beam width or repeating an integer lattice.
@@ -63,7 +64,8 @@ enum MetalLightShafts {
             float softness = saturate(u[2].z);
             float coverage = smoothstep(0.29999f * (1 - softness), 0.3f + 0.7f * softness,
                                         pow(saturate(energy), u[11].z)) * fade * (1 - distance);
-            return mix(u[7],u[8],distance) * (coverage * u[2].x * u[0].z);
+            float4 light = mix(u[7],u[8],distance) * (coverage * u[2].x * u[0].z);
+            return linearQuad ? float4(light.rgb * coverage, coverage) : light;
         }
         if (linearImage) {
             // An image's parallel shafts sample a continuous strip. Do not

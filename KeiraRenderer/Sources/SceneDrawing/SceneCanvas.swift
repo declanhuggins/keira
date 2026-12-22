@@ -47,7 +47,7 @@ final class SceneCanvas {
         /// Return false before encoding if a layer needs the regular CI graph.
         func append(_ texture: MTLTexture, transform: CGAffineTransform, alpha: Double = 1,
                     blend: Blend = .normal, mode: Int? = nil, footprint: CGFloat = 1, sampling: SceneLayerSampling? = nil,
-                    clip: CGRect = .zero, fittedEffect: Bool = false) -> Bool {
+                    clip: CGRect = .zero, fittedEffect: Bool = false, scroll: SIMD2<Float>? = nil) -> Bool {
             guard let code = Self.blendCode(blend, mode) else { return false }
             let w = CGFloat(texture.width), h = CGFloat(texture.height)
             let sx = 2 / bounds.width, sy = -2 / bounds.height
@@ -70,7 +70,10 @@ final class SceneCanvas {
                sampling.reserveHalfLevel(CGSize(width: w, height: h), clip: clip, fractional: footprint < 2) {
                 y.w = Float(log2(footprint))
             }
-            draws.append((texture, Placement(x: x, y: y, color: SIMD4(repeating: Float(alpha.clamped(to: 0...1))))))
+            // The scroll path is already sampled at the selected mip.
+            let phase = scroll ?? .zero
+            let modulation = SIMD4<Float>(phase.x, phase.y, scroll == nil ? 0 : 1, Float(alpha.clamped(to: 0...1)))
+            draws.append((texture, Placement(x: x, y: y, color: modulation)))
             return true
         }
 
@@ -174,7 +177,9 @@ final class SceneCanvas {
                                    float4 base [[color(0)]]) {
         constexpr sampler bilinear(coord::normalized, address::clamp_to_edge, filter::linear);
         constexpr sampler trilinear(coord::normalized, address::clamp_to_edge, filter::linear, mip_filter::linear);
-        float4 top = v.options.y < 0 ? image.sample(trilinear, v.uv, level(-v.options.y)) : image.sample(bilinear, v.uv);
+        constexpr sampler tiled(coord::normalized, address::repeat, filter::linear);
+        float4 top = v.color.z > 0 ? image.sample(tiled, v.uv + v.color.xy)
+                   : v.options.y < 0 ? image.sample(trilinear, v.uv, level(-v.options.y)) : image.sample(bilinear, v.uv);
         if (v.options.y == 32) {
             // The effect has already filtered the source. A second linear
             // interpolation makes thin, moving lines fade between texels.
@@ -204,7 +209,7 @@ final class SceneCanvas {
             float4 hi = mix(image.sample(bilinear, float2(a.x,b.y)), image.sample(bilinear, b), t.x);
             top = mix(top, mix(lo, hi, t.y), v.options.y);
         }
-        top *= v.color;
+        top *= v.color.w;
         if (v.options.x == 0) return top + base * (1 - top.a);
         if (v.options.x == -2) return float4(base.rgb + top.rgb, saturate(base.a + top.a));
         float4 result = composite(base, top, v.options.x);

@@ -157,7 +157,8 @@ final class SurfaceEffect {
                     throw SceneDrawingError.unsupported("effect sampler")
                 }
                 do {
-                    textures[i] = try resources.image(path)
+                    let vector = i == 1 && (kind == .shake || kind == .waterflow)
+                    textures[i] = try vector ? resources.vectorMap(path) : resources.image(path)
                 } catch SceneInputError.missing where kind == .shake && i == 1 &&
                         ["util/white", "util/white.tex"].contains(key) {
                     textures[i] = Texture(CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 1, height: 1)))
@@ -189,8 +190,8 @@ final class SurfaceEffect {
             textures[2] = overlay
             textures[1] = try bindings.scalar(combos, "OPACITYMASK", 1) != 0 ? matte : nil
         }
-        let parallelImage = try kind == .shafts && bindings.scalar(combos, "DIRECTDRAW") == 0 &&
-            bindings.scalar(combos, "RAYMODE") == 0
+        let parallelImage = try kind == .shafts && bindings.scalar(combos, "RAYMODE") == 0 &&
+            (bindings.scalar(combos, "DIRECTDRAW") == 0 || bindings.scalar(combos, "RENDERING") == 0)
         if parallelImage {
             // In the stock image pass slot 1 is the noise field. The
             // optional painted opacity mask lives in slot 3.
@@ -531,6 +532,14 @@ final class SurfaceEffect {
         return copies.x == 1 && copies.y == 1
     }
 
+    func planeProjection(at time: Double) -> [SIMD4<Float>]? {
+        guard operation == .perspective, mask == nil, referenceID == nil else { return nil }
+        var controls = [SIMD4<Float>](repeating: .zero, count: 6)
+        SurfaceMotion.project(inputs.map { $0.at(time) }, into: &controls)
+        guard controls[5].y != 0 else { return nil }
+        return Array(controls[1...3])
+    }
+
     func scrollPhase(at time: Double) -> CGPoint {
         let x = inputs[0].at(time).x, y = inputs[1].at(time).x
         let copies = inputs[2].at(time)
@@ -572,17 +581,22 @@ final class SurfaceEffect {
             let position = stage.operation == .depthparallax ? (parallaxPointer ?? pointer) : pointer
             try stage.encode(time: time, spectrum: spectrum, pointer: position, previousLayers: previousLayers,
                              images: &images, values: &values)
-            if stage.directLight, stage.shaftStyle?.mode == 2 {
-                // Corner emitters use a square centered on the authored layer.
-                // The transparent backing texture has its own resolution.
-                // Keep points outside the layer so offscreen sources can shine in.
+            if stage.operation == .shafts {
+                let start = values.count - 12
+                var points = values[(start + 3)...(start + 6)].map { Vector($0) }
                 let size = artworkSize ?? input.extent.size
-                if size.width > 0, size.height > 0 {
-                    let ratio = Float(size.height / size.width)
-                    let start = values.count - 12
-                    for lane in (start + 3)...(start + 6) {
-                        values[lane].x = 0.5 + (values[lane].x - 0.5) * ratio
+                if stage.directLight, stage.shaftStyle?.mode == 2 || stage.shaftStyle?.linearCoverage == true,
+                   size.width > 0, size.height > 0 {
+                    // Direct quads use normalized coordinates in a square
+                    // centered on the authored layer, measured in heights.
+                    for i in points.indices {
+                        points[i].x = 0.5 + (points[i].x - 0.5) * size.height / size.width
                     }
+                }
+                var projection = [SIMD4<Float>](repeating: .zero, count: 6)
+                SurfaceMotion.project(points, into: &projection)
+                for i in 1...3 {
+                    values[start + 2 + i] = projection[5].y == 0 ? .zero : projection[i]
                 }
             }
             if stage.operation == .waterwaves || stage.operation == .waterripple {
@@ -1736,6 +1750,7 @@ final class SurfaceRenderer {
 
     \(MetalLayerFilters.source)
     \(MetalWorkshopLens.source)
+    \(MetalSwing.source)
 
     \(SurfaceShimmer.source)
 
@@ -1772,7 +1787,10 @@ final class SurfaceRenderer {
         float2 aspect = float2(extent.y / extent.x,1);
         float2 shift = 0;
         float4 result = base;
-        if (mode == 41) {
+        if (mode == 42) {
+            result = source.sample(edge, swingPosition(uv, extent, weight, u));
+            weight = 1;
+        } else if (mode == 41) {
             result = workshopLens(source, uv, extent, u);
             if (u[0].y != 0) weight = 1 - weight;
         } else if (mode == 40) {
@@ -2063,20 +2081,12 @@ final class SurfaceRenderer {
             result = u[9].x != 0 ? source.sample(tile, lookup) : source.sample(edge, lookup);
         }
         if (mode == 25) {
-            // Invert the authored bilinear quadrilateral with a bounded
-            // Newton solve. Degenerate or outside points have zero coverage.
-            float2 corner = u[3].xy, x = u[4].xy-corner, y = u[6].xy-corner;
-            float2 crossTerm = u[5].xy - x - y - corner;
-            float2 q = float2(0.5);
-            bool valid = true;
-            for (int j=0; j<5; ++j) {
-                float2 residual = corner + q.x*x + q.y*y + q.x*q.y*crossTerm - float2(uv.x, 1-uv.y);
-                float2 dx = x + q.y*crossTerm, dy = y + q.x*crossTerm;
-                float det = dx.x*dy.y - dx.y*dy.x;
-                if (abs(det)<0.000001) { valid = false; break; }
-                q -= float2(residual.x*dy.y - residual.y*dy.x, dx.x*residual.y-dx.y*residual.x)/det;
-            }
-            if (valid && all(q >= 0) && all(q <= 1)) {
+            // Undo the projective transform used to place the beam. A
+            // widening trapezoid compresses distances near the emitter.
+            float3 p = float3(uv.x, 1-uv.y, 1);
+            float z = dot(u[5].yzw, p);
+            float2 q = float2(dot(u[3].yzw, p), dot(u[4].yzw, p)) / max(z, 1e-6f);
+            if (z > 1e-6f && all(q >= 0) && all(q <= 1)) {
                 float4 shaft = lightShaft(q,t,u,map);
                 // A direct layer already carries coverage in its RGB. The
                 // image effect illuminates the existing layer inside its matte.

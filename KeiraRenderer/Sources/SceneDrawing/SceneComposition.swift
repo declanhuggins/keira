@@ -651,7 +651,8 @@ private struct Graph {
             guard parent.adjustable, index != scrolling, parent.mesh == nil, !parent.perspective,
                   parent.material?.readsCanvas == true || parent.transparentComposition,
                   parent.material?.programs.isEmpty == true,
-                  parent.effects.allSatisfy({ $0.independentOfCanvas || $0.usesProjectedNoise }) else { continue }
+                  parent.effects.allSatisfy({ $0.independentOfCanvas || $0.usesProjectedNoise ||
+                      (!parent.transparentComposition && $0.acceptsLocalBackdrop) }) else { continue }
             // Walk validated parent chains, including non-drawing pivots.
             // Keep the export's paint order, even for a child before its pivot.
             let children = active.filter { candidate in
@@ -1129,7 +1130,8 @@ private struct Graph {
                 // when Fill crops it. The backdrop already includes parallax.
                 let waterProjection = material.readsCanvas && layer.usesLayerResolution && !layer.adjustable && view == nil
                     ? CGSize(width: projection.width * dx, height: projection.height * dy) : nil
-                return try stage.element.apply(to: source, time: time, canvas: canvas, spectrum: spectrum,
+                let backdrop = stage.element.acceptsLocalBackdrop ? composition ?? canvas : canvas
+                return try stage.element.apply(to: source, time: time, canvas: backdrop, spectrum: spectrum,
                                         implicitBarBackdrop: stage.offset == 0 && layer.implicitBarBackdrop,
                                         pointer: hit ?? .zero, pointerActive: hit != nil, pointerDown: pointerDown,
                                         parallaxPointer: CGPoint(x: 0.5 - offset.x, y: 0.5 - offset.y),
@@ -1337,7 +1339,45 @@ private struct Graph {
             }
             let source: CIImage
             var filteredTexture: MTLTexture?
-            if spritePass != nil, layer.particles?.sequence != nil {
+            var planeTexture: MTLTexture?
+            var planeOpacity: Float = 1
+            var scroll: MeshDraw.Scroll?
+            let displayPlane = layer.lit && material.imageLighting && material.imageLightModel != .off &&
+                layer.mesh?.imagePlaneSize != nil && layer.additionalMaterials.isEmpty &&
+                view == nil && !layer.perspective && !linearMeshes && !bloom.hdr && !layer.castsShadow &&
+                !material.detailInAlpha && material.meshProgram == nil && material.programs.isEmpty &&
+                !material.readsCanvas && sharedLayers[index] == nil
+            let canvasPlane = batch != nil && layer.mesh == nil && layer.particles == nil &&
+                !layer.isText && !material.readsCanvas && material.programs.isEmpty && layer.effects.count == 1 &&
+                layer.colorBlend == nil && sharedLayers[index] == nil && scrollTiles == nil
+            // Address only the visible part of a scrolling background. The
+            // texture and wrap period stay fixed while the phase advances.
+            let directScroll = (canvasPlane || (displayPlane && alpha == 1)) &&
+                tint.x == 1 && tint.y == 1 && tint.z == 1 && material.texture.normalizedArtwork
+            var scrolling: (CIImage, MTLTexture, MeshDraw.Scroll)?
+            if directScroll, let pixels = material.texture.decodedStill, let renderer = surfaceRenderer,
+               let motion = LayerEffect.planeScroll(layer.effects, at: time),
+               pixels.extent.width <= 1.5 * layer.size.width * hypot(matrix.a, matrix.b),
+               pixels.extent.height <= 1.5 * layer.size.height * hypot(matrix.c, matrix.d),
+               let texture = try renderer.originalTexture(for: pixels) {
+                scrolling = (pixels, texture, motion)
+            }
+            if canvasPlane, let batch, let (pixels, texture, motion) = scrolling {
+                let pivot = anchor(layer, at: index)
+                let placement = matrix.translatedBy(x: -pivot.x * layer.size.width, y: -pivot.y * layer.size.height)
+                    .scaledBy(x: layer.size.width / pixels.extent.width, y: layer.size.height / pixels.extent.height)
+                let bounds = pixels.extent.applying(placement)
+                if bounds.width < 16_777_216, bounds.height < 16_777_216,
+                   batch.append(texture, transform: placement, alpha: alpha, blend: layer.blend, scroll: motion.phase) {
+                    drawn = true
+                    continue
+                }
+            }
+            if displayPlane, let (pixels, texture, motion) = scrolling {
+                source = pixels
+                planeTexture = texture
+                scroll = motion
+            } else if spritePass != nil, layer.particles?.sequence != nil {
                 // A sequence takes only the logical sprite size here.
                 // The batch applies color and opacity to each atlas cell.
                 source = material.texture.first
@@ -1369,6 +1409,19 @@ private struct Graph {
                 // Only bypass the logical resize for unmodified artwork. A tint,
                 // mask or effect baked into the color must still reach the GPU.
                 let color = litPlane && source === material.texture.first ? material.texture.decodedStill ?? source : source
+                // A display-space image shader would undo the linear upload
+                // immediately. Reuse the exact filtered or decoded pixels.
+                if displayPlane, planeTexture == nil {
+                    planeTexture = filteredTexture
+                    if filteredTexture != nil, !paintsOpacity(layer, material) { planeOpacity = Float(alpha) }
+                    if planeTexture == nil, alpha == 1, layer.effects.isEmpty, color === material.texture.decodedStill,
+                       material.texture.normalizedArtwork, let renderer = surfaceRenderer {
+                        let mip = color.extent.width > 1.25 * layer.size.width * hypot(matrix.a, matrix.b) ||
+                            color.extent.height > 1.25 * layer.size.height * hypot(matrix.c, matrix.d)
+                        planeTexture = try artworkCache.moving(color, source: color, index: index,
+                            renderer: renderer, modulation: .white, byteSource: true, mipmapped: mip)
+                    }
+                }
                 func planeMap(_ texture: Texture?) -> CIImage? {
                     if litPlane, let pixels = texture?.decodedStill { return pixels }
                     return texture?.frame(at: time)
@@ -1397,7 +1450,8 @@ private struct Graph {
                                        imageState: imageLayer ? material.imageState : nil,
                                        tileColor: mesh.imagePlaneSize == nil && material.texture.repeatsAtEdges,
                                        tileNormals: mesh.imagePlaneSize == nil && material.normals?.repeatsAtEdges == true,
-                                       surfaceTexture: surfaceRenderer?.texture(for: color),
+                                       surfaceTexture: planeTexture ?? surfaceRenderer?.texture(for: color),
+                                       displayOpacity: planeTexture != nil ? planeOpacity : nil, scroll: scroll,
                                        normalFormat: mesh.imagePlaneSize == nil || normalFormat == 8 ? normalFormat : nil,
                                        program: material.meshProgram, reflected: quality.reflections && layer.reflected,
                                        modulation: SIMD4(Float(tint.x), Float(tint.y), Float(tint.z), Float(alpha))))

@@ -101,6 +101,17 @@ aspect-correct or normalized coordinates. The optional mask uses its
 red channel and can be inverted. The older size-based lens layout
 still uses the Core Image approximation.
 
+Swing displaces a feathered band relative to the authored hinge. Shake
+and water flow read static RG88 displacement maps as independent axes.
+Refraction accepts a separate opacity mask and samples the local backdrop
+inside a copied composition. Lens flare and bokeh use the authored image
+height when the render target is reduced. An HDR scene with bloom controls
+uses its HDR strength and threshold unless `bloomhdr` overrides the mode.
+
+Single-repeat scrolling stills can sample a decoded mip directly during
+placement. Lit planes can also apply a following four-corner projection
+in that draw. Masked scrolls and longer chains retain their separate passes.
+
 Depth parallax uses a scalar focus plane and a smoothed pointer. Its higher
 quality modes trace at most 24 or 64 depth samples per pixel. Shine uses
 masked highlights, directional sampling and two blur passes with two

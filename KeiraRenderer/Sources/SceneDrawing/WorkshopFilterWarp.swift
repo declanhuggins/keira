@@ -67,20 +67,6 @@ extension WorkshopFilter {
             // one thousandth of the layer, in the image's own coordinates.
             return shifted(((2 * Double(f.pointer.x) - 1) * scale.x).clamped(to: -dx...dx) * 0.001,
                            ((2 * Double(f.pointer.y) - 1) * scale.y).clamped(to: -dy...dy) * 0.001)
-        case .swing:
-            let a = v["point0"] ?? .zero, z = v["point1"] ?? Vector(1,0,0,0)
-            let pivot = a + (z - a) * f.factor("center", 0.5)
-            let x = b.minX + w * pivot.x.clamped(to: -2...3), y = b.maxY - h * pivot.y.clamped(to: -2...3)
-            let amplitude = f.scalar("amount", 0.2).clamped(to: -2...2)
-            let angle = amplitude * sin(f.time * f.scalar("speed", 1) + f.scalar("phase"))
-            let turn = CGAffineTransform(translationX: x, y: y).rotated(by: angle).translatedBy(x: -x, y: -y)
-            let length = max(1, f.factor("size", 0.4) * h)
-            let feather = f.factor("feather", 0.05) * length
-            guard let matte = CIFilter(name: "CILinearGradient", parameters: [
-                "inputPoint0": CIVector(x: x, y: y + feather), "inputPoint1": CIVector(x: x, y: y - length),
-                "inputColor0": CIColor.black, "inputColor1": CIColor.white
-            ])?.outputImage else { throw SceneDrawingError.unsupported("swing gradient") }
-            return f.mix(input.clampedToExtent().transformed(by: turn), over: input, mask: matte)
         case .refraction:
             guard let map, canvas.extent.width > 0, canvas.extent.height > 0, !canvas.extent.isInfinite else {
                 throw SceneDrawingError.invalid("refraction input")
@@ -91,8 +77,11 @@ extension WorkshopFilter {
                                                         y: 1 / abs(scale.y).clamped(to: 0.05...64))
             ])
             let background = input.composited(over: f.fit(canvas)).clampedToExtent()
+            // The stock control is signed quadratic in layer UV units.
+            // Core Image centers displacement at 0.5, so double the scale.
+            let strength = f.scalar("strength", 0.1).clamped(to: -1...1)
             return background.applyingFilter("CIDisplacementDistortion", parameters: [
-                "inputDisplacementImage": texture, kCIInputScaleKey: (f.scalar("strength", 0.05) * w).clamped(to: -256...256)
+                "inputDisplacementImage": texture, kCIInputScaleKey: (2 * strength * abs(strength) * w).clamped(to: -256...256)
             ])
         case .periodicshake:
             let duration = f.scalar("duration", 1).clamped(to: 0.001...1000)
