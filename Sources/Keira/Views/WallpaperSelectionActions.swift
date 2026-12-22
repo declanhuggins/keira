@@ -169,16 +169,31 @@ struct WallpaperSelectionInspector: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {
-      HStack(spacing: 5) {
-        ForEach(projects.prefix(4)) { project in
-          SquareWallpaperGridCell {
-            ProjectPreview(project: project, contentRevision: store.libraryContentGeneration,
-                           playsAnimatedPreview: false)
-          }
-          .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-          .accessibilityHidden(true)
+      let preview = SelectionPreviewLayout(count: projects.count)
+      HStack(spacing: 2) {
+        ForEach(projects.prefix(preview.tileCount)) { project in
+          Color.clear
+            .aspectRatio(4 / CGFloat(preview.tileCount), contentMode: .fit)
+            .overlay {
+              ProjectPreview(project: project, contentRevision: store.libraryContentGeneration,
+                             playsAnimatedPreview: false)
+            }
+            .clipped()
+            .overlay {
+              if preview.extraCount > 0, project.id == projects[preview.tileCount - 1].id {
+                Color.black.opacity(0.60)
+                Text("+\(preview.extraCount)")
+                  .font(.title2.bold().monospacedDigit())
+                  .foregroundStyle(.white)
+                  .lineLimit(1)
+                  .minimumScaleFactor(0.55)
+                  .padding(4)
+              }
+            }
         }
       }
+      .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+      .accessibilityHidden(true)
       HStack {
         Text("\(projects.count) Wallpapers Selected").font(.headline)
         Spacer(minLength: 4)
@@ -190,13 +205,13 @@ struct WallpaperSelectionInspector: View {
         .foregroundStyle(.secondary)
         .help("Deselect All")
       }
-      VStack(alignment: .leading, spacing: 14) {
+      VStack(alignment: .leading, spacing: 3) {
         WallpaperSelectionActions(store: store, projectIDs: projects.map(\.id), dialogs: dialogs)
       }
-      .buttonStyle(.borderless)
-      .menuStyle(.borderlessButton)
+      .buttonStyle(SelectionActionButtonStyle())
+      .menuStyle(SelectionActionMenuStyle())
       .labelStyle(SelectionActionLabelStyle())
-      .padding(14)
+      .padding(6)
       .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 12))
     }
     .modifier(WallpaperActionPresenter(store: store, dialogs: dialogs))
@@ -211,5 +226,55 @@ private struct SelectionActionLabelStyle: LabelStyle {
     }
     .frame(maxWidth: .infinity, alignment: .leading)
     .contentShape(Rectangle())
+  }
+}
+
+struct SelectionPreviewLayout {
+  let count: Int
+  var tileCount: Int { min(count, 4) }
+  // The last image is a backdrop for the count, not a separate visible tile.
+  var extraCount: Int { count > tileCount ? count - (tileCount - 1) : 0 }
+}
+
+private struct SelectionActionMenuStyle: MenuStyle {
+  func makeBody(configuration: Configuration) -> some View {
+    Menu(configuration)
+      .menuStyle(.button)
+      .menuIndicator(.hidden)
+      .buttonStyle(SelectionActionButtonStyle(isMenu: true))
+  }
+}
+
+private struct SelectionActionButtonStyle: ButtonStyle {
+  var isMenu = false
+
+  func makeBody(configuration: Configuration) -> some View {
+    Row(configuration: configuration, isMenu: isMenu)
+  }
+
+  private struct Row: View {
+    let configuration: ButtonStyle.Configuration
+    let isMenu: Bool
+    @Environment(\.isEnabled) private var enabled
+    @State private var hovered = false
+
+    var body: some View {
+      HStack(spacing: 4) {
+        configuration.label
+        if isMenu {
+          Image(systemName: "chevron.down")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.secondary)
+        }
+      }
+      .foregroundStyle(configuration.role == .destructive ? Color.red : Color.primary)
+      .padding(.horizontal, 9)
+      .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+      .contentShape(Rectangle())
+      .background(.primary.opacity(configuration.isPressed ? 0.14 : hovered && enabled ? 0.07 : 0),
+                  in: RoundedRectangle(cornerRadius: 7))
+      .opacity(enabled ? 1 : 0.45)
+      .onHover { hovered = $0 }
+    }
   }
 }

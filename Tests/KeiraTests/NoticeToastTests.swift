@@ -9,6 +9,30 @@ final class NoticeToastTests: XCTestCase {
         return NSHostingView(rootView: toast.frame(width: width)).fittingSize
     }
 
+    func testNoticeCentersInToolbarOnlyWhenItClearsBothEnds() {
+        let room = LibraryShellMetrics.centeredNoticeWidth(windowWidth: 1240, titleEnd: 380, showsActions: true)
+        func height(_ message: String, room: CGFloat, withoutTitle: CGFloat = 0) -> CGFloat {
+            let notice = UserNotice(message: message, style: .success)
+            let overlay = NoticeOverlay(notice: notice, dismiss: {}, toolbarRoom: room, roomWithoutTitle: withoutTitle)
+            return NSHostingView(rootView: overlay.frame(width: 926)).fittingSize.height
+        }
+
+        let message = "Keira Screen Saver is already up to date."
+        let single = height(message, room: room)
+        XCTAssertEqual(single, 45, accuracy: 0.5)
+        let wrapped = height(message, room: 240)
+        XCTAssertEqual(height(message, room: 138, withoutTitle: 314), single)
+        XCTAssertEqual(height(message, room: 138, withoutTitle: 240), wrapped)
+        XCTAssertGreaterThan(wrapped, single)
+        XCTAssertLessThan(wrapped, LibraryShellMetrics.unifiedToolbarHeight)
+        let narrow = LibraryShellMetrics.centeredNoticeWidth(windowWidth: 880, titleEnd: 380, showsActions: true)
+        let actions = LibraryShellMetrics.centeredNoticeWidth(windowWidth: 700, titleEnd: 180, showsActions: true)
+        for gap in [narrow, actions, 0] {
+            XCTAssertEqual(height(message, room: gap), 64 + 38, accuracy: 0.5)
+        }
+        XCTAssertGreaterThan(height(String(repeating: message, count: 3), room: 240), 64)
+    }
+
     func testConfirmationWrapsInCompactMode() {
         let message = "Added three wallpapers to the Evening Landscapes playlist."
         let short = size("Copied.", style: .success, width: 280)

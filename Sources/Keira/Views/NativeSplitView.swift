@@ -1,4 +1,5 @@
 import AppKit
+import CoreImage
 import QuartzCore
 import SwiftUI
 
@@ -22,7 +23,7 @@ struct KeiraNativeSplitView: NSViewControllerRepresentable {
   let sidebar: AnyView
   let content: AnyView
   let inspector: AnyView?
-  var toolbarBackdrop: AnyView? = nil
+  var toolbarBackdrop: ToolbarBackdrop? = nil
 
   var onDividerDragChange: (Bool) -> Void = { _ in }
   var onContentLeadingEdgeChange: (CGFloat) -> Void = { _ in }
@@ -226,7 +227,7 @@ struct KeiraNativeSplitView: NSViewControllerRepresentable {
     private var isAnimatingInspector = false
     private var sidebarAnimation: SidebarDisplayLinkAnimation?
     private var inspectorAnimation: SidebarDisplayLinkAnimation?
-    private var toolbarBackdrop: AnyView?
+    private var toolbarBackdrop: ToolbarBackdrop?
     private var toolbarBackdropHeight: CGFloat = 0
     private var toolbarBackdropHost: PassthroughHostingView?
 
@@ -264,7 +265,7 @@ struct KeiraNativeSplitView: NSViewControllerRepresentable {
       minimumInspectorWidth: CGFloat?,
       maximumInspectorWidth: CGFloat?,
       sidebarTopSafeAreaInset: CGFloat,
-      toolbarBackdrop: AnyView?
+      toolbarBackdrop: ToolbarBackdrop?
     ) {
       let sidebarPane = TranslatingPaneController(
         edge: .leading,
@@ -333,7 +334,7 @@ struct KeiraNativeSplitView: NSViewControllerRepresentable {
       sidebar: AnyView,
       content: AnyView,
       inspector: AnyView?,
-      toolbarBackdrop: AnyView?
+      toolbarBackdrop: ToolbarBackdrop?
     ) {
       sidebarPane?.rootView = sidebar
       contentPane.rootView = content
@@ -623,15 +624,9 @@ struct KeiraNativeSplitView: NSViewControllerRepresentable {
         toolbarBackdropHost = nil
         return
       }
-      if let toolbarBackdropHost {
-        toolbarBackdropHost.rootView = toolbarBackdrop
-      } else {
-        let host = PassthroughHostingView(rootView: toolbarBackdrop)
-        host.sizingOptions = []
-        host.safeAreaRegions = []
-        host.setAccessibilityElement(false)
-        host.wantsLayer = true
-        host.layer?.masksToBounds = true
+      if toolbarBackdropHost?.style != toolbarBackdrop {
+        toolbarBackdropHost?.removeFromSuperview()
+        let host = PassthroughHostingView.make(style: toolbarBackdrop)
         view.addSubview(host, positioned: .above, relativeTo: splitView)
         toolbarBackdropHost = host
       }
@@ -649,10 +644,14 @@ struct KeiraNativeSplitView: NSViewControllerRepresentable {
         width: max(0, view.bounds.width - leadingEdge),
         height: height
       )
-      guard target != toolbarBackdropHost.frame else { return }
+      guard target != toolbarBackdropHost.frame else {
+        toolbarBackdropHost.updateSamplingRegion()
+        return
+      }
       CATransaction.begin()
       CATransaction.setDisableActions(true)
       toolbarBackdropHost.frame = target
+      toolbarBackdropHost.updateSamplingRegion()
       CATransaction.commit()
     }
 
@@ -999,9 +998,55 @@ struct KeiraNativeSplitView: NSViewControllerRepresentable {
     }
   }
 
+  enum ToolbarBackdrop { case diffuse, material }
+
   /// Draws the shared toolbar surface above every split pane while allowing
   /// the titlebar controls and pane content beneath it to receive all events.
   final class PassthroughHostingView: NSHostingView<AnyView> {
+    private(set) var style: ToolbarBackdrop = .material
+    private var samplingRegion: CGRect?
+
+    override func viewDidMoveToWindow() {
+      super.viewDidMoveToWindow()
+      updateSamplingRegion()
+    }
+
+    func updateSamplingRegion() {
+      guard style == .diffuse, let layer, layer.backgroundFilters != nil, !bounds.isEmpty else { return }
+      // Backdrop filters sample in window coordinates. Clipping the output
+      // alone still lets the blur pull in tiles just below the titlebar.
+      let region = convert(bounds, to: nil)
+      guard region != samplingRegion else { return }
+      samplingRegion = region
+      layer.setValue(CIVector(cgRect: region), forKeyPath: "backgroundFilters.toolbarRegion.inputRectangle")
+    }
+
+    static func make(style: ToolbarBackdrop) -> PassthroughHostingView {
+      let host = PassthroughHostingView(rootView: AnyView(Color.clear.toolbarBottomSeparator()))
+      host.style = style
+      host.sizingOptions = []
+      host.safeAreaRegions = []
+      host.wantsLayer = true
+      host.layer?.masksToBounds = true
+
+      // A single blur across the cropped strip blends adjacent tiles from
+      // both sibling panes without a separate horizontal filter.
+      if style == .diffuse, let layer = host.layer,
+        let crop = CIFilter(name: "CICrop"),
+        let blur = CIFilter(name: "CIGaussianBlur", parameters: [kCIInputRadiusKey: 32]),
+        let color = CIFilter(name: "CIColorControls", parameters: [kCIInputSaturationKey: 1.32])
+      {
+        // Crop instead of repeating the bottom pixel as a tile enters.
+        // Preserve transparency where the window material shows through.
+        crop.name = "toolbarRegion"
+        layer.backgroundFilters = [crop, blur, color]
+      } else {
+        host.rootView = AnyView(KeiraToolbarMaterial().toolbarBottomSeparator().ignoresSafeArea().accessibilityHidden(true))
+      }
+      return host
+    }
+
+    override func isAccessibilityElement() -> Bool { false }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
   }
 

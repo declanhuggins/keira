@@ -72,6 +72,8 @@ struct ContentView: View {
   @State private var commandDialogs = WallpaperActionDialogs()
   @State private var isToolbarSearchExpanded = false
   @State private var searchGeometry = ToolbarSearchGeometry()
+  @State private var noticeCoversTitle = false
+  @State private var toolbarTitleWidth: CGFloat = 0
   @State private var toolbarLayout = LibraryShellMetrics.NativeToolbarLayout(showsActions: true, titleClearance: .infinity)
   @State private var modernInspectorWidthCache = ModernInspectorWidthCache()
   @State private var frozenModernInspectorWidth: CGFloat?
@@ -357,8 +359,17 @@ struct ContentView: View {
       )
       .clipped()
       .overlay(alignment: .top) {
-        NoticeOverlay(notice: store.notice, dismiss: store.dismissNotice)
-          .padding(.top, LibraryShellMetrics.unifiedToolbarHeight)
+        let room = noticeToolbarRoom(windowWidth: geometry.size.width, titleWidth: toolbarTitleWidth)
+        NoticeOverlay(
+          notice: store.notice,
+          dismiss: store.dismissNotice,
+          toolbarRoom: room,
+          roomWithoutTitle: noticeToolbarRoom(windowWidth: geometry.size.width, titleWidth: 0)
+        )
+        .onGeometryChange(for: Bool.self) { proxy in
+          proxy.size.height <= LibraryShellMetrics.unifiedToolbarHeight && proxy.size.width > room
+        } action: { noticeCoversTitle = $0 }
+        .padding(.horizontal, 12)
       }
       .onAppear {
         recordViewportWidth(geometry.size.width)
@@ -373,6 +384,22 @@ struct ContentView: View {
     // continue through the transparent titlebar instead of placing a separate
     // toolbar strip over the sidebar.
     .ignoresSafeArea(.container, edges: .top)
+  }
+
+  private func noticeToolbarRoom(windowWidth: CGFloat, titleWidth: CGFloat) -> CGFloat {
+    guard #available(macOS 26, *), store.notice?.automaticDismissalDelay != nil,
+      showsFullModernToolbar, !isLibraryLayoutTransitioning, !isToolbarSearchExpanded,
+      toolbarTitleWidth > 0
+    else { return 0 }
+
+    let metrics = LibraryShellMetrics.self
+    let leading = max(modernTitlebarContentLeadingEdge ?? 0,
+                      metrics.sidebarButtonLeadingEdge + metrics.unifiedToolbarControlDiameter)
+    let history = showsWorkshopDiscovery ? 2 * (metrics.unifiedToolbarControlDiameter + metrics.unifiedToolbarControlSpacing) : 0
+    return metrics.centeredNoticeWidth(
+      windowWidth: windowWidth, titleEnd: leading + history + titleWidth,
+      showsActions: toolbarLayout.showsActions
+    )
   }
 
   private var modernExpandedPresentationLayer: some View {
@@ -499,17 +526,16 @@ struct ContentView: View {
   @available(macOS 26.0, *)
   private var modernToolbarBackdrop: some View {
     KeiraToolbarMaterial()
-      .overlay { modernPaneTint }
+      .toolbarBottomSeparator()
       .ignoresSafeArea()
   }
 
-  private var nativeToolbarBackdrop: AnyView? {
+  @Environment(\.accessibilityReduceTransparency) private var reduceToolbarTransparency
+  @Environment(\.colorSchemeContrast) private var toolbarContrast
+
+  private var nativeToolbarBackdrop: KeiraNativeSplitView.ToolbarBackdrop? {
     if #available(macOS 26.0, *) {
-      return AnyView(
-        modernToolbarBackdrop
-          .allowsHitTesting(false)
-          .accessibilityHidden(true)
-      )
+      return reduceToolbarTransparency || toolbarContrast == .increased ? .material : .diffuse
     }
     return nil
   }
@@ -612,9 +638,14 @@ struct ContentView: View {
       if toolbarLayout.titleClearance > 0 {
         ToolbarItem(placement: .navigation) {
           FadingToolbarTitle(
-            title: libraryTitle, subtitle: librarySubtitle, leading: showsWorkshopDiscovery ? 8 : 12,
+            title: libraryTitle, subtitle: librarySubtitle, leading: showsWorkshopDiscovery ? 8 : 18,
             layout: toolbarLayout, search: searchGeometry
           )
+          // Keep the slot occupied so the buttons stay put while a notice uses it.
+          .opacity(noticeCoversTitle ? 0 : 1)
+          .animation(.easeOut(duration: 0.12), value: noticeCoversTitle)
+          .allowsHitTesting(!noticeCoversTitle)
+          .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { toolbarTitleWidth = $0 }
         }
         .sharedBackgroundVisibility(.hidden)
       }
@@ -1406,6 +1437,7 @@ private struct FadingToolbarTitle: View {
   var body: some View {
     let opacity = layout.titleOpacity(searchWidth: search.width)
     LibraryToolbarTitle(title: title, subtitle: subtitle)
+      .shadow(color: Color(nsColor: .textBackgroundColor).opacity(0.85), radius: 2)
       .padding(.leading, leading)
       .opacity(opacity)
       // Release the native toolbar slot only after the last visible frame.

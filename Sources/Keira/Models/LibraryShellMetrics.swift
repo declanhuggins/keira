@@ -80,6 +80,14 @@ enum LibraryShellMetrics {
     }
   }
 
+  /// A centered notice must clear the wider of the two toolbar ends.
+  static func centeredNoticeWidth(windowWidth: CGFloat, titleEnd: CGFloat, showsActions: Bool) -> CGFloat {
+    let actions = showsActions ? 4 * unifiedToolbarControlDiameter + unifiedToolbarControlSpacing : 52
+    let trailing = unifiedToolbarTrailingInset + unifiedToolbarControlDiameter + actions
+      + 48 + 2 * unifiedToolbarControlSpacing
+    return max(0, windowWidth - 2 * (max(titleEnd, trailing) + unifiedToolbarControlSpacing))
+  }
+
   static func nativeToolbarLayout(
     windowWidth: CGFloat, sidebarWidth: CGFloat, content: ModernTitlebarContent
   ) -> NativeToolbarLayout {

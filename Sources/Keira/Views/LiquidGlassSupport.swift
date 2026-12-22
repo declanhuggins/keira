@@ -75,12 +75,25 @@ struct KeiraSidebarMaterial: NSViewRepresentable {
   }
 }
 
-/// Blur scrolled artwork across sibling hosting views inside this window.
-/// The split controller owns the exact clip and tracks both pane dividers.
+extension View {
+  func toolbarBottomSeparator() -> some View {
+    overlay(alignment: .bottom) {
+      Rectangle().fill(.separator.opacity(0.55)).frame(height: 1)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+  }
+}
+
+/// Native material for compact mode and the accessible split-view fallback.
 struct KeiraToolbarMaterial: NSViewRepresentable {
   func makeNSView(context: Context) -> NSVisualEffectView {
+    Self.makeEffectView()
+  }
+
+  static func makeEffectView() -> NSVisualEffectView {
     let effect = NSVisualEffectView()
-    effect.material = .headerView
+    effect.material = .popover
     effect.blendingMode = .withinWindow
     effect.state = .active
     effect.setAccessibilityElement(false)
