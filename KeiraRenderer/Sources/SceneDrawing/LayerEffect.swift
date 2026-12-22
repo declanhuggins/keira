@@ -56,6 +56,8 @@ struct LayerEffect {
               x.isConstant, y.isConstant else { return false }
         return abs(x.at(time).x) >= 1 && abs(y.at(time).y) >= 1
     }
+    var startsWithShake: Bool { surface?.isShake == true }
+    var isSurfacePass: Bool { surface != nil }
     var isSinglePaintedWave: Bool { following.isEmpty && surface?.isPaintedWave == true }
     var usesCursorRipple: Bool { filter?.ripple != nil }
     func clearsSilentBars(at time: Double) -> Bool {

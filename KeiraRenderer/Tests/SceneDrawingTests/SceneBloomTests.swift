@@ -26,6 +26,20 @@ final class SceneBloomTests: XCTestCase {
         XCTAssertEqual(try SceneBloom(spec, bindings: Bindings([:])).intensity.at(0).x, 2)
     }
 
+    func testDualProfileOnSDRKeepsHighlightsAndRespectsExplicitHDR() throws {
+        var spec: Object = ["hdr": true, "bloom": true, "bloomhdrstrength": 2,
+                            "bloomstrength": 1.8, "bloomthreshold": 0.9]
+        let sdr = try SceneBloom(spec, bindings: Bindings([:]))
+        XCTAssertFalse(sdr.hdr)
+        XCTAssertEqual(sdr.intensity.at(0).x, 1.8)
+        XCTAssertEqual(sdr.threshold.at(0).x, 0.9)
+        spec["bloomhdr"] = true
+        XCTAssertTrue(try SceneBloom(spec, bindings: Bindings([:])).hdr)
+        spec["bloomhdr"] = nil
+        spec["bloomhdrstrength"] = 0
+        XCTAssertTrue(try SceneBloom(spec, bindings: Bindings([:])).hdr)
+    }
+
     func testStandardBloomCutoffStrengthAndChroma() throws {
         let bloom = try SceneBloom(["bloom": true], bindings: Bindings([:]))
         let explicit = try SceneBloom(["bloom": true, "bloomthreshold": 0.65, "bloomstrength": 2], bindings: Bindings([:]))

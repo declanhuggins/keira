@@ -9,6 +9,27 @@ import XCTest
 final class SceneLayerSamplingTests: XCTestCase {
     private let context = CIContext(options: [.workingColorSpace: NSNull(), .cacheIntermediates: false])
 
+    func testZoomReusesFinerGridWithoutChangingTheGraphBudget() throws {
+        let source = CGRect(x: 0, y: 0, width: 5000, height: 5000)
+        func grid(_ zoom: Double) throws -> CGRect {
+            let sampling = SceneLayerSampling()
+            let side = ceil(zoom * 1800)
+            let target = CGRect(x: 0, y: 0, width: side, height: side)
+            let before = sampling.available
+            let result = try XCTUnwrap(sampling.zoomDetail(source, target: target, scale: 0.36 * zoom,
+                                                           zoom: zoom, stages: 2))
+            XCTAssertTrue(result.contains(target))
+            XCTAssertEqual(before - sampling.available, 3 * Int(result.width * result.height - side * side))
+            return result
+        }
+        XCTAssertEqual(try grid(1.49), try grid(1.48))
+        let sampling = SceneLayerSampling()
+        let before = sampling.available
+        let box = CGRect(x: 0, y: 0, width: 4050, height: 4050)
+        XCTAssertNil(sampling.zoomDetail(source, target: box, scale: 0.81, zoom: 1.001, stages: 8))
+        XCTAssertEqual(sampling.available, before)
+    }
+
     /// Alternating two-pixel bands distinguish a trilinear sample from either
     /// bilinear filtering at the original resolution or a single mip.
     private func stripes() -> CIImage {

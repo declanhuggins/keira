@@ -1050,8 +1050,17 @@ private struct Graph {
                         let rounding: FloatingPointRoundingRule = ceiling < 1 ? .down : .up
                         let w = max(1, (input.extent.width * scale).rounded(rounding))
                         let h = max(1, (input.extent.height * scale).rounded(rounding))
-                        let resize = CGAffineTransform(scaleX: w / input.extent.width, y: h / input.extent.height)
-                        let bounds = CGRect(x: 0, y: 0, width: w, height: h)
+                        var bounds = CGRect(x: 0, y: 0, width: w, height: h)
+                        if !zoom.isConstant, view == nil, !layer.perspective, !litShine, original != nil,
+                           sharedLayers[index] == nil, !material.texture.nearestSampling,
+                           let fine = sampling.zoomDetail(input.extent, target: bounds, scale: scale,
+                                                          zoom: magnification, stages: passCount) {
+                            fittedBounds = bounds
+                            detailedLayer = index
+                            bounds = fine
+                        }
+                        let resize = CGAffineTransform(scaleX: bounds.width / input.extent.width,
+                                                       y: bounds.height / input.extent.height)
                         if litShine, sharedLayers[index] == nil,
                            sampling.reserveShineDetail(input.extent, target: bounds, stages: passCount) {
                             // The optional detail budget covers the difference.
@@ -1079,7 +1088,7 @@ private struct Graph {
                                 alignedLayer = (index, grid)
                                 target = grid.bounds
                             }
-                        } else if batch != nil, original != nil, sharedLayers[index] == nil, layer.mesh == nil,
+                        } else if fittedBounds == nil, batch != nil, original != nil, sharedLayers[index] == nil, layer.mesh == nil,
                                   !material.texture.nearestSampling, passCount >= 2, ceiling >= 1,
                                   layer.effects.first?.samplesSource(at: 1) == false,
                                   layer.effects.last?.samplesSource(at: 0.5) == true,
@@ -1111,6 +1120,12 @@ private struct Graph {
             // upload independently of final camera placement.
             let staticPrefix = layer.effects.count > 1 && layer.effects[0].isFixedImageFilter &&
                 layer.effects[1].fragmentCount > 0 && target == nil && original != nil
+            // Only a linear sequence of local Metal passes owns all of its
+            // intermediates. Other operations may hold a lazy CI dependency
+            // or keep their input for temporal feedback.
+            let localChain = layer.effects.count >= 3 && original != nil && stream?.hasOrderedConsumer == true &&
+                layer.effects.allSatisfy(\.isSurfacePass)
+            var intermediate: MTLTexture?
             return try layer.effects.enumerated().reduce(colored) { image, stage in
                 if stage.element.requiresCompletion { try stream?.synchronize() }
                 var source = image
@@ -1141,7 +1156,7 @@ private struct Graph {
                         visibleRegion = layer.effects[stage.offset + 1].flowInputRegion(visiblePlane, time: time)
                     }
                 }
-                return try stage.element.apply(to: source, time: time, canvas: backdrop, spectrum: spectrum,
+                let result = try stage.element.apply(to: source, time: time, canvas: backdrop, spectrum: spectrum,
                                         implicitBarBackdrop: stage.offset == 0 && layer.implicitBarBackdrop,
                                         compositeBlur: compositeBlur && source === canvas,
                                         visiblePlane: visibleRegion,
@@ -1159,6 +1174,14 @@ private struct Graph {
                                             : CGSize(width: 1, height: 1),
                                         artworkSize: stage.element.directLight ? layer.size : artworkSize,
                                         renderer: surfaceRenderer)
+                if localChain, result !== source {
+                    let output = surfaceRenderer?.texture(for: result)
+                    if let intermediate, let output, intermediate !== output {
+                        stream?.recycleIntermediate(intermediate)
+                    }
+                    intermediate = output
+                }
+                return result
             }
         }
         for index in inputOrder {
@@ -1416,8 +1439,10 @@ private struct Graph {
                 // Limit final orthographic warps to visible texels. An earlier
                 // pass can use this region only if the next read is bounded.
                 var visible: CGRect?
-                if displayPlane, !layer.fitMesh, matrix.b == 0, matrix.c == 0, matrix.a > 0, matrix.d > 0,
-                   projectedPlane.width > output.width * 1.5, layer.rotationDegrees(at: time).x == 0,
+                let localShake = canvasPlane && layer.effects[0].startsWithShake && view == nil &&
+                    !layer.perspective && anchor(layer, at: index) == layer.anchor
+                if displayPlane || localShake, !layer.fitMesh, matrix.b == 0, matrix.c == 0, matrix.a > 0, matrix.d > 0,
+                   projectedPlane.width > output.width * (localShake ? 1.25 : 1.5), layer.rotationDegrees(at: time).x == 0,
                    layer.rotationDegrees(at: time).y == 0, projectedPlane.height > 0 {
                     visible = CGRect(x: layer.anchor.x - matrix.tx / projectedPlane.width,
                                      y: layer.anchor.y - matrix.ty / projectedPlane.height,
@@ -1625,9 +1650,16 @@ private struct Graph {
                 drawn = true
                 continue
             }
+            // The logical image retains its full extent. A direct draw
+            // starts at the first stored column of the visible strip.
+            var storageTransform = transform
+            if let uv = scrollUV, let texture = filteredTexture {
+                let first = (-CGFloat(uv.z) * CGFloat(texture.width)).rounded()
+                storageTransform = transform.translatedBy(x: first, y: 0)
+            }
             if let batch, let texture = filteredTexture, source.extent.origin == .zero,
                footprint <= 2, !point,
-               batch.append(texture, transform: transform, alpha: alpha, blend: layer.blend,
+               batch.append(texture, transform: storageTransform, alpha: alpha, blend: layer.blend,
                             mode: layer.colorBlend?.mode, footprint: detailedLayer == index ? 1 : footprint,
                             sampling: sampling, clip: clip, fittedEffect: !layer.effects.isEmpty) {
                 if layer.colorBlend != nil { try reserve(output) }

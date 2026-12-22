@@ -18,11 +18,15 @@ struct SceneBloom {
     private let glow = MetalBloom()
 
     init(_ general: Object, bindings: Bindings) throws {
-        // Recent scene exports use the scene HDR switch to select the
-        // bloom controls. An explicit legacy override still wins.
-        if general["bloomhdr"] == nil, general["bloomhdrstrength"] != nil,
+        // New exports can include two independent bloom profiles. For an
+        // SDR surface use the complete SDR profile when both are present.
+        // An explicit HDR override, a disabled HDR glow or an animated HDR
+        // strength still needs its own tone mapping and control track.
+        if general["bloomhdr"] == nil, let strength = general["bloomhdrstrength"],
            try bindings.scalar(general, "bloom") != 0 {
-            hdr = try bindings.scalar(general, "hdr") != 0
+            let sdr = general["bloomstrength"] != nil && general["bloomthreshold"] != nil &&
+                ((strength as? NSNumber)?.doubleValue ?? 0) > 0
+            hdr = try bindings.scalar(general, "hdr") != 0 && !sdr
         } else {
             hdr = try bindings.scalar(general, "bloomhdr") != 0
         }

@@ -776,6 +776,25 @@ final class WebWallpaperRendererTests: XCTestCase {
         )
     }
 
+    func testRoundedWebFrameTimesKeepCadenceWithoutExceedingCap() throws {
+        let context = try makeAnimationFrameContext(frameRate: 30)
+        try evaluate(
+            """
+            globalThis.__events = [];
+            function step(t) { __events.push(t); requestAnimationFrame(step); }
+            requestAnimationFrame(step);
+            __runNextNativeFrame(100);
+            __runNextTimer(); __runNextNativeFrame(133);
+            __runNextTimer(); __runNextNativeFrame(166);
+            __runNextTimer(); __runNextNativeFrame(199);
+            __runNextNativeFrame(200);
+            __runNextTimer(); __runNextNativeFrame(350);
+            """,
+            in: context
+        )
+        XCTAssertEqual(try string("JSON.stringify(__events)", in: context), "[100,133,166,200,350]")
+    }
+
     func testWebBackingScaleLimitsAdvertisedCanvasPixelRatioWithoutChangingViewport() throws {
         let context = try makeAnimationFrameContext(frameRate: 30, contentScale: 1.25)
         XCTAssertEqual(try number("devicePixelRatio", in: context), 1.25)

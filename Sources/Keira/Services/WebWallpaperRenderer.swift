@@ -1756,12 +1756,16 @@ final class WebWallpaperRenderer: NSObject, WallpaperRenderer {
               return;
             }
 
-            if (lastFrameTimestamp !== null && timestamp - lastFrameTimestamp + 0.25 < frameInterval) {
+            // WebKit reports whole milliseconds on some displays. At 30 fps,
+            // 33, 33, 34 ms is a valid sequence. Carry fractional time forward
+            // without trying to catch up after a genuinely missed callback.
+            const due = lastFrameTimestamp === null ? timestamp : lastFrameTimestamp + frameInterval;
+            if (timestamp + 0.75 < due) {
               schedule();
               return;
             }
 
-            lastFrameTimestamp = timestamp;
+            lastFrameTimestamp = timestamp < due + 1 ? due : timestamp;
             const callbackHandles = Array.from(callbacks.keys());
             for (const handle of callbackHandles) {
               if (paused) {

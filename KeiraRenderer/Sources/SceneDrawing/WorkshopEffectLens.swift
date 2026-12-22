@@ -89,10 +89,19 @@ struct WorkshopLens {
             let power = controls[2].x.clamped(to: 0.5...5)
             var source = input.clampedToExtent()
             if power != 1 { source = source.applyingFilter("CIGammaAdjust", parameters: ["inputPower": power]) }
+            // Both authored chains downsample the defocused image. Integrate
+            // highlights first, keeping the sharp image and masks at full size.
+            // Avoid shrinking the kernel below two pixels at small apertures.
+            let step = min(4, max(1, floor(radius / 2)))
+            if step > 1 {
+                source = source.transformed(by: .init(scaleX: 1 / step, y: 1 / step), highQualityDownsample: true)
+            }
             var image = source.applyingFilter("CIBokehBlur", parameters: [
-                kCIInputRadiusKey: radius, "inputRingAmount": controls[3].x.clamped(to: 0...2) * 0.15,
+                kCIInputRadiusKey: radius / step, "inputRingAmount": controls[3].x.clamped(to: 0...2) * 0.15,
                 "inputRingSize": 0.25, "inputSoftness": 0.7
-            ]).cropped(to: box)
+            ])
+            if step > 1 { image = image.transformed(by: .init(scaleX: step, y: step)) }
+            image = image.cropped(to: box)
             if power != 1 { image = image.applyingFilter("CIGammaAdjust", parameters: ["inputPower": 1 / power]) }
             result = image
         }

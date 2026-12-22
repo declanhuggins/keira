@@ -84,6 +84,48 @@ final class SceneCommandTests: XCTestCase {
         XCTAssertEqual(pixel(saved), [255, 255, 255, 255])
     }
 
+    func testOnlyReleasedIntermediateCanBeReusedWithinTheFrame() throws {
+        let stream = try renderer().stream
+        let format = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: 24,
+                                                             height: 12, mipmapped: false)
+        format.storageMode = .private
+        format.usage = [.renderTarget, .shaderRead, .shaderWrite]
+        try stream.frame(consumingQueue: stream.queue) {
+            let first = try XCTUnwrap(stream.temporary(format))
+            let live = try XCTUnwrap(stream.temporary(format))
+            stream.recycleIntermediate(first)
+            XCTAssertTrue(try stream.temporary(format) === first)
+            XCTAssertFalse(try stream.temporary(format) === live)
+        }
+    }
+
+    func testOrderedCacheReclaimsUnusedZoomLevelsButKeepsActiveSources() throws {
+        let renderer = try renderer()
+        let stream = renderer.stream
+        let stable = CIImage(color: .white).cropped(to: box)
+        let changing = CIImage(color: .black).cropped(to: box)
+        let original = try stream.frame(consumingQueue: stream.queue) {
+            try XCTUnwrap(renderer.originalTexture(for: stable))
+        }
+        // Exercise the entry cap with small distinct widths, without
+        // allocating a large image or depending on device alignment.
+        for width in 1...135 {
+            try stream.frame(consumingQueue: stream.queue) {
+                XCTAssertTrue(try renderer.originalTexture(for: stable) === original)
+                let fit = changing.transformed(by: .init(scaleX: CGFloat(width) / box.width, y: 1))
+                _ = try copy(fit, on: renderer, owner: changing)
+            }
+        }
+        let last = CIImage(color: .red).cropped(to: box)
+        try stream.frame(consumingQueue: stream.queue) {
+            _ = try XCTUnwrap(renderer.originalTexture(for: last))
+        }
+        try stream.frame(consumingQueue: stream.queue) {}
+        try stream.synchronize()
+        XCTAssertEqual(stream.scratchBytes, 0)
+        XCTAssertLessThan(renderer.cachedSourceBytes, 64 * 1024 * 1024)
+    }
+
     func testAbandonedEncodersCannotPublishUninitializedUploads() throws {
         let renderer = try renderer()
         let white = CIImage(color: .white).cropped(to: box)
@@ -145,6 +187,46 @@ final class SceneCommandTests: XCTestCase {
         XCTAssertNil(cache.planeUV(at: 3))
     }
 
+    func testSparseShineKeepsEveryCoveredPixelIncludingBlurAndMaskEdges() throws {
+        let renderer = try renderer()
+        let bounds = CGRect(x: 0, y: 0, width: 256, height: 128)
+        let white = CIImage(color: .white).cropped(to: bounds)
+        var bytes = Data(repeating: 0, count: 256 * 128)
+        for y in 8..<16 {
+            for x in 0..<12 { bytes[y * 256 + x] = 255 }
+        }
+        bytes[127 * 256 + 255] = 1
+        let provider = try XCTUnwrap(CGDataProvider(data: bytes as CFData))
+        let cg = try XCTUnwrap(CGImage(width: 256, height: 128, bitsPerComponent: 8, bitsPerPixel: 8,
+                                       bytesPerRow: 256, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: [],
+                                       provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent))
+        let mask = CIImage(cgImage: cg)
+        var values = [SIMD4<Float>](repeating: .zero, count: 12)
+        values[0] = SIMD4(Float(SurfaceEffect.Kind.shine.rawValue), 0, 1, 1)
+        values[2].x = 1
+        values[3].x = 0.15
+        values[4].x = 0.7
+        values[5] = SIMD4(1.25, 1, 0, 0)
+        values[6] = SIMD4(1, 1, 1, 1)
+        values[10] = SIMD4(0, 0, 8, 4)
+        values[11].w = 6
+        let support = try XCTUnwrap(ShineMask(mask))
+        let tiles = support.coverage(values, size: CGSize(width: 128, height: 64))
+        XCTAssertNotEqual(tiles, ShineMask.full)
+        XCTAssertNotEqual(tiles[31] & 1, 0)
+        XCTAssertNotEqual(tiles[0] & (1 << 31), 0)
+        func draw(_ sparse: ShineMask?) throws -> [UInt8] {
+            let image = try renderer.apply([white, mask, nil, nil], uniforms: values, shineMask: sparse)
+            var pixels = [UInt8](repeating: 0, count: 256 * 128 * 4)
+            context.render(image, toBitmap: &pixels, rowBytes: 256 * 4, bounds: bounds,
+                           format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+            return pixels
+        }
+        let full = try draw(nil)
+        XCTAssertTrue(full.contains(where: { $0 > 0 }))
+        XCTAssertTrue(try draw(support) == full)
+    }
+
     func testWideShakeAndFlowSampleTheSameColumnsAtBothEdgesAndCenter() throws {
         let renderer = try renderer()
         let bounds = CGRect(x: 0, y: 0, width: 256, height: 8)
@@ -187,6 +269,15 @@ final class SceneCommandTests: XCTestCase {
                            format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
             return bytes
         }
+        func fused(_ region: CGRect?) throws -> CIImage {
+            try renderer.renderFrame {
+                try renderer.apply([input, white, nil, nil, white, nil, nil],
+                                   uniforms: shake + shake, visiblePlane: region)
+            }
+        }
+        let full = try fused(nil)
+        let middle = try fused(CGRect(x: 0.25, y: 0, width: 0.25, height: 1))
+        XCTAssertEqual(samples(full, x: 64), samples(middle, x: 64))
         let reference = try draw(nil)
         for x in [0, 89, 192] {
             let strip = try draw(CGRect(x: CGFloat(x) / 256, y: 0, width: 0.25, height: 1))
