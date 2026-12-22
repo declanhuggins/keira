@@ -43,7 +43,7 @@ struct WebWallpaperAccessView: View {
                         }
                         .fixedSize()
                     }
-                    Text("Shared media can include filenames and private browser sessions.")
+                    Text("This can include filenames and media from private windows.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -59,7 +59,7 @@ struct WebWallpaperAccessView: View {
                         WebServiceControls(settings: settings, record: selected.manifest)
                             .id(selected.manifest.key)
                     } else {
-                        Text("No installed wallpapers use supported services.")
+                        Text("No installed web wallpapers use these services.")
                             .foregroundStyle(.secondary)
                     }
                 } else {

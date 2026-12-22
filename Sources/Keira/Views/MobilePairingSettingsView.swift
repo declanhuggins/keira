@@ -44,7 +44,7 @@ struct MobilePairingSettingsView: View {
                             VStack(alignment: .leading, spacing: 12) {
                                 Text("Scan with Keira on iPhone or iPad")
                                     .font(.headline)
-                                Text("In the mobile app, open Settings → Desktop Sync. Keep this code private.")
+                                Text("Open Settings → Desktop Sync on your device. Keep this code private.")
                                     .foregroundStyle(.secondary)
                                     .fixedSize(horizontal: false, vertical: true)
 
@@ -68,8 +68,8 @@ struct MobilePairingSettingsView: View {
                     }
 
                     Section {
-                        DisclosureGroup("Manual pairing and Tailscale") {
-                            Text("If this Mac doesn’t appear nearby, use a trusted private address and your pairing token.")
+                        DisclosureGroup("Manual Pairing & Tailscale") {
+                            Text("If discovery fails, use a trusted private address and your token.")
                                 .foregroundStyle(.secondary)
 
                             ForEach(manualAddresses, id: \.absoluteString) { address in

@@ -9,6 +9,16 @@ struct PlaybackSettingsView: View {
 
         SettingsPage(title: "Playback") {
             Form {
+                Section("Wallpaper") {
+                    Picker("Scaling", selection: $settings.scaling) {
+                        ForEach(WallpaperScaling.allCases) { scaling in
+                            Text(scaling.title).tag(scaling)
+                        }
+                    }
+                    Toggle("Mute wallpaper audio", isOn: store.wallpaperMuteBinding)
+                    Toggle("Allow mouse interaction", isOn: $settings.allowsInteraction)
+                }
+
                 Section("Other Apps") {
                     AutomaticPlaybackPicker(
                         title: "When windows cover the desktop",
@@ -69,16 +79,6 @@ struct PlaybackSettingsView: View {
                         title: "When the display sleeps",
                         selection: $settings.displaySleepBehavior
                     )
-                }
-
-                Section("Wallpaper") {
-                    Picker("Scaling", selection: $settings.scaling) {
-                        ForEach(WallpaperScaling.allCases) { scaling in
-                            Text(scaling.title).tag(scaling)
-                        }
-                    }
-                    Toggle("Mute wallpaper audio", isOn: store.wallpaperMuteBinding)
-                    Toggle("Allow mouse interaction", isOn: $settings.allowsInteraction)
                 }
 
                 Section("Web Wallpapers") {

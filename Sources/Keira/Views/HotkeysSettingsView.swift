@@ -13,7 +13,7 @@ struct HotkeysSettingsView: View {
         } header: {
           Text("Global Shortcuts")
         } footer: {
-          Text("These shortcuts work while Keira is in the background.")
+          Text("Click a shortcut to edit it. Global shortcuts work in other apps.")
         }
 
         Section("Library Navigation") {

@@ -325,14 +325,14 @@ enum SettingsCategory: String, Identifiable, CaseIterable {
   }
 
   static var groups: [Group] {
-    var library: [SettingsCategory] = [.libraryLocations, .steam]
+    var library: [SettingsCategory] = [.steam, .libraryLocations]
     if #available(macOS 26, *) { library.append(.translation) }
     return [
-      Group(title: "App", pages: [.general, .hotkeys, .mobilePairing]),
-      Group(title: "Wallpaper", pages: [.displays, .systemIntegration, .motion, .sceneRuntime, .wallpaperAccess]),
-      Group(title: "Behavior", pages: [.playback, .applicationRules, .automation, .performance]),
+      Group(title: "Essentials", pages: [.general, .playback, .performance, .motion]),
+      Group(title: "Wallpaper", pages: [.displays, .systemIntegration, .wallpaperAccess, .sceneRuntime]),
+      Group(title: "Controls", pages: [.automation, .applicationRules, .hotkeys]),
       Group(title: "Library", pages: library + [.cache]),
-      Group(title: "Support", pages: [.about])
+      Group(title: "Keira", pages: [.mobilePairing, .about])
     ]
   }
 
@@ -353,15 +353,15 @@ enum SettingsCategory: String, Identifiable, CaseIterable {
     case .motion: "animation hover previews reduce motion still"
     case .libraryLocations: "folders paths import"
     case .wallpaperAccess: "web permissions privacy synced album lrclib weather location fonts unsplash images music spotify media players metadata lyrics artwork swinsian apple tv quicktime vlc now playing browser safari helium chrome firefox"
-    case .playback: "pause audio mute volume battery power fullscreen mouse scaling web window coverage threshold"
-    case .performance: "frame rate fps quality energy resolution effects shadows battery textures anti-aliasing"
-    case .cache: "storage disk previews downloads aerials offline streaming"
+    case .playback: "behavior pause audio mute volume battery power fullscreen mouse scaling web window coverage threshold"
+    case .performance: "behavior rendering thermal heat frame rate fps quality energy resolution effects shadows battery textures anti-aliasing"
+    case .cache: "storage disk download cache network previews downloads aerials offline streaming"
     case .hotkeys: "hotkeys keys shortcuts global pause next previous"
     case .displays: "monitors screens profiles"
-    case .automation: "sunrise sunset automation shortcuts siri spotlight focus light dark appearance spaces"
-    case .applicationRules: "app rules pause mute overrides bundle identifier"
+    case .automation: "behavior sunrise sunset location coordinates desktop automation shortcuts siri spotlight focus light dark appearance spaces"
+    case .applicationRules: "behavior app rules pause mute overrides bundle identifier"
     case .mobilePairing: "mobile connect pairing companion sync qr phone tailscale"
-    case .systemIntegration: "macOS integration desktop sync lock screen saver repair"
+    case .systemIntegration: "macOS integration desktop sync lock screen saver screensaver standalone setup repair troubleshooting"
     case .sceneRuntime: "runtime assets renderer scenescript audio responsive"
     case .steam: "workshop discover recommendations api key subscriptions downloads console repair installation login sign in account guest steam guard"
     case .about: "version updates help privacy website renderer log"

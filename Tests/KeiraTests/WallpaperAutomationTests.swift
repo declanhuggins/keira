@@ -3,6 +3,16 @@ import XCTest
 @testable import Keira
 
 final class WallpaperAutomationTests: XCTestCase {
+    func testSolarEditorAcceptsDecimalDegreesAndRejectsInvalidLocations() throws {
+        let coordinates = try XCTUnwrap(SolarCoordinates(" 41,7 ", "-86.2"))
+        XCTAssertEqual(coordinates.latitude, 41.7)
+        XCTAssertEqual(coordinates.longitude, -86.2)
+        XCTAssertNotNil(SolarCoordinates("-90", "180"))
+        for (lat, lon) in [("", "1"), ("91", "0"), ("0", "-181"), ("nan", "1"), ("1", "inf")] {
+            XCTAssertNil(SolarCoordinates(lat, lon))
+        }
+    }
+
     func testSolarTimeAtEquatorAndPoles() throws {
         let formatter = ISO8601DateFormatter()
         let noon = try XCTUnwrap(formatter.date(from: "2026-06-21T12:00:00Z"))

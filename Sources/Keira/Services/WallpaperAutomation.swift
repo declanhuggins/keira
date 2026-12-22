@@ -61,7 +61,7 @@ final class WallpaperAutomation: NSObject {
     @ObservationIgnored private var previousSpaceProject: String?
     @ObservationIgnored private var previousFocusProject: String?
     @ObservationIgnored private var activeFocusID: String?
-    @ObservationIgnored private var activeSpaceID: String?
+    private(set) var activeSpaceID: String?
     @ObservationIgnored private var lastSolar: WallpaperTrigger?
     @ObservationIgnored private var lastStyle: WallpaperTrigger?
     @ObservationIgnored private var timer: Timer?

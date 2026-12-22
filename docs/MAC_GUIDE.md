@@ -6,7 +6,7 @@
 
 - **File → Wallpaper Editor…** opens an independent [visual editor](WALLPAPER_EDITOR.md). Save editable drafts or export a local Web wallpaper. Right-click a downloaded 2D Scene and choose **Edit a Copy…** to preview changes live, add layers, edit effects and keyframes, and save a local version independent of Steam.
 - **Wallpaper → Preview in New Window** and **Start Interactive Saver** play a selection without replacing the desktop. Control-click a Scene to export a Live Photo pair or Android MP4. See [Mac controls, automation and exports](MAC_WORKFLOWS.md).
-- **Settings → Automation** manages solar, appearance and session-only Space assignments. The Mac bundle includes Shortcuts and a Focus Filter.
+- **Settings → Automation** lets you choose a wallpaper for light mode, dark mode, sunrise, sunset or the current Space. Set a location for sunrise and sunset. Space assignments last until Keira quits. The Mac bundle includes Shortcuts and a Focus Filter.
 - **Settings → Performance** lets you cap Scene and Web wallpapers at 15, 30 (default), 60, or 120 FPS. Actual playback depends on display refresh rate, rendering load, and power and thermal limits. This page also shows individual Scene process readings and thermal controls. See the [matched benchmark jobs](BENCHMARK_WEEKEND.md).
 - [Steam downloads](STEAM_DOWNLOADS.md) covers one-click access to shared asset setup, supported single-base Workshop presets and optional update checks. [Importing local movies](LOCAL_VIDEO.md) explains the WebM and MKV fallback.
 - [Release preparation](MAC_RELEASES.md) covers signing, notarization, draft releases and optional signed updates. See [licensing](../LICENSING.md) for the scope of the MIT distribution.
@@ -327,8 +327,8 @@ user to select a Keira item once in Wallpaper Settings and enable Show as Screen
 Saver. Choose the single **Keira** tile. It follows the current wallpaper as
 you switch in the app. The same tile appears in Screen Saver settings.
 The standalone saver is optional. Settings → Lock Screen & Saver shows one
-status for the selected integration. Installation and repair actions are under
-Setup and Repair.
+status for the selected integration. Use the System Settings links to select Keira. Expand
+Troubleshooting to repair the live wallpaper or install the optional saver.
 
 Keira also synchronizes a physical-native-resolution representative image through
 `NSWorkspace`, with the selected Fill/Fit/Stretch/Center composition baked for

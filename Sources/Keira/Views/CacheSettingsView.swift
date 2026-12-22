@@ -192,9 +192,9 @@ private extension AppleMediaNetworkMode {
         case .offline:
             "Only wallpapers saved on this Mac can play."
         case .streamOnly:
-            "Stream Aerials on the desktop. The Lock Screen and screen saver use local files only."
+            "Stream on the desktop. The Lock Screen and screen saver need local files."
         case .streamAndDownload:
-            "Stream Aerials and save them as needed for the Lock Screen and screen saver."
+            "Save streamed Aerials for the Lock Screen and screen saver."
         }
     }
 }

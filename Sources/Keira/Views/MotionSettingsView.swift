@@ -20,6 +20,11 @@ struct MotionSettingsView: View {
           }
         }
 
+        Section("Wallpaper") {
+          motionToggle("Animate desktop", mode: $settings.desktopWallpaperMotion)
+          motionToggle("Animate Lock Screen and Screen Saver", mode: $settings.lockScreenWallpaperMotion)
+        }
+
         PreviewMotionSettingsSection(
           title: "Library Previews",
           normalMode: $settings.libraryPreviewMotion,
@@ -31,11 +36,6 @@ struct MotionSettingsView: View {
           normalMode: $settings.inspectorPreviewMotion,
           hoverMode: $settings.inspectorPreviewHoverMotion
         )
-
-        Section("Wallpaper") {
-          motionToggle("Animate desktop", mode: $settings.desktopWallpaperMotion)
-          motionToggle("Animate Lock Screen and Screen Saver", mode: $settings.lockScreenWallpaperMotion)
-        }
       }
       .keiraSettingsFormStyle()
     }
