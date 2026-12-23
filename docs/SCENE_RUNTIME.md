@@ -244,9 +244,11 @@ reconstruction. Standard bloom keeps a single separable blur. Disabling
 post-processing turns off scene bloom and HDR exposure. Authored layer
 effects still run as a complete chain, including the deferred final pass.
 
-Layer bloom screens the blurred highlights over the artwork and retains its
-original coverage. The pyramid variant adds four levels with approximate
-attenuation. The Clouds effect uses two pairs of repeat scales and two
+Layer bloom retains the artwork's original coverage. Single-level bloom
+screens the blurred highlights over the artwork. The four-level pyramid
+uses an additive halo with radius-dependent exposure. Its blur approximates
+the spread of the successive reductions and expansions. The Clouds effect
+uses two pairs of repeat scales and two
 speeds in layer heights per second. Smoothness selects a fractional mip
 level on the cloud texture. A procedural fallback handles missing stock
 noise. Film Grain treats the alpha of its noise map as a data channel.

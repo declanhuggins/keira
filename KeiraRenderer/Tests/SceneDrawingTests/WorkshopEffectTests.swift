@@ -818,7 +818,28 @@ extension WorkshopEffectTests {
         XCTAssertEqual(try sample(0), original)
     }
 
-    func testBloomPreservesCutoutCoverageAndAccumulatesPyramid() throws {
+    func testPyramidBloomUsesRadiusForExposureAndSpread() throws {
+        let resources = try fixture([:])
+        let gray = CIImage(color: CIColor(red: 0.5, green: 0.5, blue: 0.5)).cropped(to: filterBox)
+        func render(_ input: CIImage, radius: Double) throws -> CIImage {
+            let params: Object = ["radius": radius, "threshold": 0.14, "gamma": 1.74, "strength": 0.81]
+            let bloom = try WorkshopFilter(name: "pyramidbloom", passes: [["constantshadervalues": params]],
+                                           bindings: Bindings([:]), resources: resources)
+            return try bloom.apply(to: input, time: 0, pointer: .zero, spectrum: [], canvas: input)
+        }
+        XCTAssertEqual(try pixels(render(gray, radius: 0)), pixels(gray))
+        XCTAssertEqual(Int(try pixels(render(gray, radius: 1))[0]), 145, accuracy: 3)
+        XCTAssertEqual(Int(try pixels(render(gray, radius: 4))[0]), 197, accuracy: 3)
+
+        // Sample 36 and 64 pixels outside a 64-pixel white bar.
+        let image = CIImage(color: .white).cropped(to: CGRect(x: 64, y: 0, width: 64, height: 64))
+            .composited(over: CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: 192, height: 64)))
+        let line = try pixels(render(image, radius: 4))
+        XCTAssertEqual(Int(line[28 * 4]), 58, accuracy: 8)
+        XCTAssertEqual(Int(line[0]), 18, accuracy: 6)
+    }
+
+    func testBloomPreservesCutoutCoverageAndSpreadsLight() throws {
         let resources = try fixture([:])
         let edge = CIImage(color: CIColor(red: 0.6, green: 0.6, blue: 0.6, alpha: 0.5))
         let input = splitImage.cropped(to: CGRect(x: 0, y: 0, width: 32, height: 64))
