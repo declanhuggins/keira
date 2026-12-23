@@ -49,6 +49,13 @@ the shared per-frame sampling budget. Shake maps encode signed motion in
 red and green. Subsequent maps can control time offset and opacity.
 Ordinary image layers keep mip filtering when scaled down.
 
+At High and Ultra quality, warped image puppets and illuminated planes
+can retain a finer grid through the final mesh projection. Multi-pass
+puppets fitted to a smaller grid avoid a second mip reduction. Small
+screen-space color blends can run on their clipped overlap so a group
+of labels or controls does not force the entire scene to a lower
+resolution. The frame and texture budgets still apply.
+
 Root layers react to their distance from the center of the canvas even at
 zero mouse influence. Children inherit their parent's displacement once.
 Camera shake scales with the shorter canvas dimension and follows the
@@ -135,6 +142,12 @@ coverage to both color and alpha. Nitro uses two scrolling cloud samples
 to light a narrow band between its thresholds, with separate opacity
 handling for text. Standalone scenes without the stock textures still
 use procedural approximations.
+
+In seven-pass bokeh with a depth mask, the mask controls the blur radius
+in viewport pixels, including on full-resolution image layers. Motion blur
+weights the incoming sample by its accumulation rate. Its history keeps
+native detail within a shared texture budget so narrow highlights can
+still trigger a later Shine effect.
 
 Custom materials can link a projection-only vertex shader that packs,
 scales or scrolls the primary texture coordinates. This includes editor

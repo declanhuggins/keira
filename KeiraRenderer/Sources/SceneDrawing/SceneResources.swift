@@ -395,7 +395,7 @@ final class SceneResources {
             result.spriteScale = 0.5
             if try bindings.scalar(flags, "REFRACT") != 0 {
                 let key = parameters["refractamount"] == nil ? "ui_editor_properties_refract_amount" : "refractamount"
-                result.distortion = try bindings.scalar(parameters, key, 1).clamped(to: -16...16)
+                result.distortion = try bindings.scalar(parameters, key, 0.05).clamped(to: -16...16)
                 if textures.count > 1, let normal = textures[1] as? String, !normal.isEmpty {
                     result.normals = try image(normal)
                 }
@@ -751,7 +751,8 @@ struct Material {
     var programs: [MaterialStep] = []
     var readsCanvas = false
     var usesLayerColor = true
-    var distortion = 0.0
+    /// A zero amount still modulates particle artwork by the undisplaced scene.
+    var distortion: Double?
     var spriteScale = 1.0
     var caption: SceneCaption?
     var captionPadding: CGSize = .zero

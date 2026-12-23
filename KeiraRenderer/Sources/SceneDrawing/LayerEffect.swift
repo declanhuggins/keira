@@ -46,6 +46,7 @@ struct LayerEffect {
     var paintMaskSize: CGSize? {
         operation == .opacity || operation == .tint ? mask?.first.extent.size : nil
     }
+    func usesMotionBlur(at time: Double) -> Bool { trail != nil && visible.at(time).x != 0 }
     var usesWaterCaustics: Bool { surface?.isWaterCaustics == true }
     func castsShine(at time: Double) -> Bool { surface?.isStockShine == true && visible.at(time).x != 0 }
     func castsRays(at time: Double) -> Bool { surface?.isStockRay == true && visible.at(time).x != 0 }
@@ -422,7 +423,10 @@ struct LayerEffect {
         }
         if let colorGrade { return try colorGrade.apply(to: input, time: time) }
         if let gradient { return try gradient.apply(to: input, time: time) }
-        if let lens { return try lens.apply(to: input, time: time, pointer: pointer, canvasScale: canvasScale) }
+        if let lens {
+            return try lens.apply(to: input, time: time, pointer: pointer, canvasScale: canvasScale,
+                                  viewportHeight: canvas.extent.height)
+        }
         if let trail { return try trail.apply(to: input, at: time) }
         if let fluid { return try fluid.apply(to: input, time: time, pointer: pointer) }
         if let surface {

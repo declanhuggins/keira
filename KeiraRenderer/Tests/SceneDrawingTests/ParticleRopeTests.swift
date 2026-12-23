@@ -166,14 +166,14 @@ final class ParticleRopeTests: XCTestCase {
         // onto each segment would produce four isolated bright dashes.
         let texture = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 48, width: 8, height: 16))
             .composited(over: CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: 8, height: 64)))
-        let batch = pass.batch(bounds, over: canvas, normalMap: nil, refraction: 0, budget: ParticleFrameBudget())
+        let batch = pass.batch(bounds, over: canvas, normalMap: nil, refraction: nil, budget: ParticleFrameBudget())
         let points = (0...4).map { Vector(Double(1 + 4 * $0), 2, 0, 0) }
         XCTAssertTrue(try trail.drawTrail(points, firstFraction: 1, width: 4, tint: .white, alpha: 1,
                                           image: texture, transform: .init(scaleX: 4, y: 4),
                                           camera: .identity, blend: .normal, canvas: &canvas, batch: batch, sink: nil))
         XCTAssertEqual(batch.instances.count, 4)
         XCTAssertEqual(batch.runs.count, 1)
-        let image = try pass.draw(batch, over: canvas, normalMap: nil, refraction: 0)
+        let image = try pass.draw(batch, over: canvas, normalMap: nil, refraction: nil)
         var pixels = [UInt8](repeating: 0, count: 80 * 16 * 4)
         CIContext().render(image, toBitmap: &pixels, rowBytes: 320, bounds: bounds, format: .RGBA8,
                            colorSpace: CGColorSpace(name: CGColorSpace.sRGB))

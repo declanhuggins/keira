@@ -488,6 +488,27 @@ final class WebWallpaperRendererTests: XCTestCase {
                 XCTAssertGreaterThan(condensed, 0)
                 XCTAssertLessThan(condensed, normal)
             }
+            if NSFont(name: "HelveticaNeue-CondensedBold", size: 80) != nil,
+               NSFont(name: "Bahnschrift", size: 80) == nil {
+                // Measure in a DOM line box. Canvas font shorthand can
+                // ignore the condensed stretch requested by the page.
+                let gap = try await webView.evaluateJavaScript("""
+                    (() => {
+                      const span = document.createElement('span');
+                      span.style.cssText = 'position:absolute;white-space:nowrap;font:700 80px/1 Bahnschrift';
+                      span.style.fontStretch = 'condensed';
+                      span.textContent = '00:00';
+                      document.body.append(span);
+                      const actual = span.getBoundingClientRect().width;
+                      span.style.fontFamily = '"Helvetica Neue"';
+                      span.style.fontSize = '75.2px';
+                      const expected = span.getBoundingClientRect().width;
+                      span.remove();
+                      return Math.abs(actual - expected);
+                    })()
+                    """) as? Double
+                XCTAssertLessThan(try XCTUnwrap(gap), 2)
+            }
             let result = try await webView.evaluateJavaScript(
                 "[globalThis.__keiraNetworkIsolation, typeof RTCPeerConnection, typeof webkitRTCPeerConnection, typeof WebTransport, typeof Worker, typeof SharedWorker, globalThis.__keiraAnimationFrameController?.framesPerSecond].join(',')"
             ) as? String

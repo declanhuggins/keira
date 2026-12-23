@@ -20,6 +20,31 @@ public struct SceneSampling: Sendable, Equatable {
 
     public static let standard = SceneSampling(tier: .high, maximumDimension: 8192, samples: 1)!
 
+    /// A second projection follows an image effect on a mesh. Keep a
+    /// deformation margin without building a second pyramid of the result.
+    enum ImageMeshFilter {
+        case perspectiveWarp, shadedPuppet, illuminatedWarp
+
+        var detail: CGFloat {
+            switch self {
+            case .perspectiveWarp: 2
+            case .shadedPuppet: CGFloat(2).squareRoot()
+            case .illuminatedWarp: 1.5
+            }
+        }
+    }
+
+    func imageMeshFilter(fitting: CGFloat, stages: Int, warp: Bool, illuminated: Bool,
+                         perspective: Bool) -> ImageMeshFilter? {
+        // Beyond 2:1 minification keep the normal antialiasing path.
+        guard tier == .high || tier == .ultra, fitting >= 0.5, fitting < 0.9, stages > 0 else { return nil }
+        if illuminated { return warp ? .illuminatedWarp : nil }
+        // A single displacement can stay at source resolution. For a
+        // shaded stack limit the intermediate to twice the projected area.
+        if warp { return perspective && stages == 1 ? .perspectiveWarp : nil }
+        return stages > 1 ? .shadedPuppet : nil
+    }
+
     var warpDetail: CGFloat {
         switch tier {
         case .low: 1.25
@@ -90,6 +115,23 @@ final class SceneLayerSampling {
         let base = ceil(source.width * scale) * ceil(source.height * scale)
         guard reserveDetail(area: w * h, base: base, stages: stages) else { return nil }
         return CGRect(x: 0, y: 0, width: w, height: h)
+    }
+
+    /// Filtering the source before accumulating its history erases narrow
+    /// highlights that should still pass a subsequent Shine threshold.
+    /// Charge each additional surface pixel against the shared allowance.
+    func reserveTemporalShine(_ source: CGRect, target: CGRect, stages: Int, quality: SceneSampling) -> Bool {
+        let limit = CGFloat(quality.maximumDimension)
+        guard source.origin == .zero, source == source.integral,
+              (2...limit).contains(source.width), (2...limit).contains(source.height),
+              source.width * source.height <= 12_582_912,
+              target.origin == .zero, target == target.integral,
+              (1...source.width).contains(target.width), (1...source.height).contains(target.height),
+              (1...32).contains(stages) else { return false }
+        let extra = (source.width * source.height - target.width * target.height) * CGFloat(stages)
+        guard extra > 0, extra <= CGFloat(available - 1_048_576) else { return false }
+        available -= Int(extra)
+        return true
     }
 
     /// Threshold before minification so narrow bright marks survive the

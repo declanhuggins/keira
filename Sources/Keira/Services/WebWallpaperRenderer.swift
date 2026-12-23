@@ -1071,14 +1071,15 @@ final class WebWallpaperRenderer: NSObject, WallpaperRenderer {
               const faces = document.createElement('style');
               // Bahnschrift keeps its advances across weights. Windows
               // measurements of the same numeral run at 80px were 379px
-              // condensed and 431px normal. DIN Alternate measures 406px.
-              // Adjust only the fallback faces, including their baselines.
+              // condensed and 431px normal. Helvetica Neue Condensed Bold
+              // also keeps the weight and punctuation height of the narrow
+              // face. Keep DIN Alternate for the regular width.
               faces.textContent = `
                 @font-face {
                   font-family: Bahnschrift;
                   font-weight: 600 900;
                   font-stretch: condensed;
-                  src: local("DINAlternate-Bold"), local("AvenirNextCondensed-DemiBold");
+                  src: local("HelveticaNeue-CondensedBold"), local("DINAlternate-Bold"), local("AvenirNextCondensed-DemiBold");
                   size-adjust: 94%;
                   ascent-override: 84%;
                   descent-override: 25%;

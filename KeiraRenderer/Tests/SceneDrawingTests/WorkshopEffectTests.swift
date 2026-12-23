@@ -702,6 +702,68 @@ final class WorkshopEffectTests: XCTestCase {
         XCTAssertLessThan(pixels(muted)[4 * (48 * 64 + 32)], 10)
     }
 
+    func testMotionBlurRateWeightsTheIncomingEdgeWithoutLosingFineDetail() throws {
+        let resources = try fixture([:])
+        let black = CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: 1024, height: 64))
+        let line = CIImage(color: .white).cropped(to: CGRect(x: 31, y: 0, width: 1, height: 64))
+            .composited(over: black)
+        let point = 4 * (32 * 64 + 31)
+        for (rate, expected) in [(0.3, 77), (0.8, 204), (1.0, 255)] {
+            let pass: Object = ["constantshadervalues": ["rate": rate]]
+            let blur = try TemporalBlur([pass, [:]], bindings: Bindings([:]), resources: resources)
+            _ = try blur.apply(to: black, at: 0)
+            let incoming = pixels(try blur.apply(to: line, at: 1.0 / 60))
+            XCTAssertEqual(Int(incoming[point]), expected, accuracy: 1)
+            let outgoing = pixels(try blur.apply(to: black, at: 2.0 / 60))
+            XCTAssertEqual(Int(outgoing[point]), Int((Double(expected) * (1 - rate)).rounded()), accuracy: 1)
+            XCTAssertEqual(outgoing[point - 4], 0)
+            XCTAssertEqual(outgoing[point + 4], 0)
+        }
+    }
+
+    func testTemporalShineRespectsSharedSourceAndDimensionLimits() throws {
+        let sampling = SceneLayerSampling()
+        let source = CGRect(x: 0, y: 0, width: 3840, height: 2160)
+        let fitted = CGRect(x: 0, y: 0, width: 2880, height: 1620)
+        let before = sampling.available
+        let low = try XCTUnwrap(SceneSampling(tier: .low, maximumDimension: 2048, samples: 1))
+        XCTAssertFalse(sampling.reserveTemporalShine(source, target: fitted, stages: 3, quality: low))
+        XCTAssertFalse(sampling.reserveTemporalShine(source, target: fitted, stages: .max, quality: .standard))
+        XCTAssertTrue(sampling.reserveTemporalShine(source, target: fitted, stages: 3, quality: .standard))
+        XCTAssertEqual(before - sampling.available, (3840 * 2160 - 2880 * 1620) * 3)
+        XCTAssertFalse(sampling.reserveTemporalShine(source, target: fitted, stages: 1, quality: .standard))
+    }
+
+    func testSevenPassDepthMaskSetsApertureAndPreservesFocus() throws {
+        let black = CIImage(color: .black).cropped(to: filterBox)
+        let gray = CIImage(color: CIColor(red: 0.25, green: 0.25, blue: 0.25)).cropped(to: filterBox)
+        let input = CIImage(color: .white).cropped(to: CGRect(x: 32, y: 0, width: 32, height: 64))
+            .composited(over: black)
+        let resources = try fixture([:], images: ["focus.png": black, "depth.png": gray])
+        func render(_ mask: String, aperture: Double = 2.74, highlights: Double = 0,
+                    screen: Double = 64) throws -> [UInt8] {
+            let values: Object = ["Aperture": aperture, "Gamma": 1, "Highlights": highlights]
+            let pass: Object = ["textures": [NSNull(), mask], "constantshadervalues": values,
+                                "combos": ["PRECISE": 1]]
+            let lens = try WorkshopLens(passes: [pass], bindings: Bindings([:]), resources: resources)
+            return pixels(try lens.apply(to: input, time: 0, pointer: .zero, canvasScale: 1, viewportHeight: screen))
+        }
+        XCTAssertTrue(try render("focus.png") == pixels(input))
+        XCTAssertTrue(try render("depth.png", aperture: 0) == pixels(input))
+        let edge = 4 * (32 * 64 + 31)
+        let blurred = try render("depth.png")
+        // A quarter-strength depth map softens both sides of the edge.
+        // Mixing a sharp edge over a uniform blur would leave a visible step.
+        XCTAssertEqual(Int(blurred[edge]), 115, accuracy: 15)
+        XCTAssertEqual(Int(blurred[edge + 4]), 142, accuracy: 15)
+        XCTAssertLessThan(blurred[edge - 12 * 4], 5)
+        XCTAssertLessThan(try render("depth.png", aperture: 0.5)[edge], blurred[edge])
+        // At half the viewport size the same kernel covers twice as many input pixels.
+        let reduced = try render("depth.png", screen: 32)
+        XCTAssertGreaterThan(reduced[edge - 5 * 4], blurred[edge - 5 * 4])
+        XCTAssertGreaterThan(try render("depth.png", highlights: 1)[edge], blurred[edge])
+    }
+
     func testSevenPassBokehKeepsAdditionalBlurAndScalesWithCanvas() throws {
         let names = ["downsample", "coc", "gaussian_precise_x", "gaussian_precise_y", "bokeh", "gaussian_x", "gaussian_y"]
         let outputs = ["small", "depth", "fullX", "fullY", "light", "small"]

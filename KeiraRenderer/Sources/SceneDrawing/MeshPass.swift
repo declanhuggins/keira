@@ -173,6 +173,8 @@ struct MeshDraw {
     var imageState: ImageMeshState?
     var tileColor = false
     var tileNormals = false
+    /// The effect has already filtered its color to the projected mesh grid.
+    var fittedColor = false
     var surfaceTexture: MTLTexture? = nil
     var normalFormat: Int? = nil
 
@@ -593,7 +595,7 @@ final class MeshPass {
                 guard pixels <= Self.uploadLimit else { throw SceneDrawingError.budget("model texture samples") }
                 return Array(repeating: texture, count: 5)
             }
-            let base = try upload(draw.color, projected: projected, albedo: true,
+            let base = try upload(draw.color, projected: projected, albedo: !draw.fittedColor,
                                   source: compact ? nil : draw.surfaceTexture)
             return try [base, draw.normals.map { try upload($0, projected: projected, normal: true,
                                                   channels: draw.normalEncoding > 1) } ?? base,

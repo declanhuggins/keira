@@ -1293,6 +1293,31 @@ extension SceneDrawingTests {
         XCTAssertGreaterThan(pixel(try render("white.png", split: 0, invert: false), 500, 16)[0], 253)
     }
 
+    func testVHSFiltersCompressedScanLinesBeforeThresholdingDropouts() throws {
+        try requireMetal()
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        var rows = Data()
+        for row in 0..<128 {
+            let value: UInt8 = row % 4 < 2 ? 255 : 0
+            rows.append(contentsOf: Array(repeating: [value, value, value, 255], count: 128).joined())
+        }
+        let bounds = CGRect(x: 0, y: 0, width: 128, height: 128)
+        let stripes = CIImage(bitmapData: rows, bytesPerRow: 512, size: bounds.size, format: .RGBA8, colorSpace: space)
+        try context.writePNGRepresentation(of: stripes, to: directory.appendingPathComponent("stripes.png"),
+                                           format: .RGBA8, colorSpace: space)
+        let resources = SceneResources(try SceneArchive(manifestURL: write("scene.json", [:])))
+        let values: Object = ["strength": 1, "scale": 1, "artifacts": 2.25, "tracking": 0, "distortionstrength": 0]
+        let pass: Object = ["constantshadervalues": values, "textures": [NSNull(), "stripes.png"]]
+        let tape = try SurfaceEffect(kind: .vhs, passes: [pass], bindings: Bindings([:]), resources: resources)
+        XCTAssertTrue(tape.samplesSource(at: 0.5))
+        let frame = try tape.apply(to: CIImage(color: .black).cropped(to: bounds), time: 0,
+                                   spectrum: [], pointer: .zero, previousLayers: [:])
+        // A ten-texel footprint covers multiple periods. Grain can lift
+        // black slightly, but no row should trigger a white dropout.
+        let peak = (0..<128).map { pixel(frame, 64, $0)[0] }.max() ?? 255
+        XCTAssertLessThan(peak, 48)
+    }
+
     func testPackedFilmGrainUsesRGBIndependentlyOfAlpha() throws {
         try requireMetal()
         let resources = SceneResources(try SceneArchive(manifestURL: write("scene.json", [:])))
@@ -1558,6 +1583,28 @@ extension SceneDrawingTests {
             let output = try scene.frame(at: 0, size: size, pointer: nil)
             XCTAssertEqual(pixel(output, 50, 60), [255, 0, 0, 255])
             XCTAssertEqual(pixel(output, 70, 40), [0, 0, 255, 255])
+        }
+    }
+
+    func testQuarterBlurKernelSelectorMatchesItsTapCount() throws {
+        try requireMetal()
+        let resources = try SceneResources(SceneArchive(manifestURL: write("scene.json", [:])))
+        // A single opaque texel on the quarter-size grid. The output
+        // pixel center falls 1/8 texel to the left of the impulse center.
+        let area = CGRect(x: 0, y: 0, width: 64, height: 64)
+        let stripe = CIImage(color: .white).cropped(to: CGRect(x: 32, y: 0, width: 4, height: 64))
+        let input = stripe.composited(over: CIImage(color: .clear).cropped(to: area))
+        func response(_ kernel: Int?) throws -> Int {
+            var pass: Object = ["constantshadervalues": ["scale": "1 0"]]
+            if let kernel { pass["combos"] = ["KERNEL": kernel] }
+            let blur = try CompositionBlur([[:], pass, pass, [:]], bindings: Bindings([:]), resources: resources)
+            let image = try blur.apply(input, time: 0, magnification: CGSize(width: 1, height: 1))
+            return Int(pixel(image, 33, 32)[3])
+        }
+        XCTAssertEqual(try response(nil), try response(0))
+        for (selector, taps, alpha) in [(0, 13, 43), (1, 7, 54), (2, 3, 120)] {
+            XCTAssertEqual(try response(selector), try response(taps))
+            XCTAssertEqual(try response(selector), alpha, accuracy: 1)
         }
     }
 

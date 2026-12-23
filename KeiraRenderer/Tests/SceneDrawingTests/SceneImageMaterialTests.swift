@@ -560,6 +560,28 @@ final class SceneImageMaterialTests: XCTestCase {
         return try scene("genericimage", maps: ["split.png"], flags: [:], parameters: [:], effects: [effect])
     }
 
+    func testOversizedCompositionKeepsTintMaskInLayerCoordinates() throws {
+        let folder = directory.appendingPathComponent("models/util")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let pass: Object = ["shader": "composelayer", "textures": ["_rt_FullFrameBuffer"]]
+        try JSONSerialization.data(withJSONObject: ["passes": [pass]])
+            .write(to: folder.appendingPathComponent("composelayer.json"))
+        let paint: Object = ["textures": [NSNull(), "split.png"], "constantshadervalues": ["color": "0 0 0"]]
+        let tint: Object = ["file": "effects/tint/effect.json", "passes": [paint]]
+        let layer: Object = ["image": "models/util/composelayer.json", "size": "24 24",
+                             "origin": "7 12", "scale": "2 2 1", "effects": [tint]]
+        let base: Object = ["image": "white.png", "size": "24 24"]
+        let scene: Object = ["general": ["orthogonalprojection": ["width": 24, "height": 24]],
+                             "objects": [base, layer]]
+        let url = directory.appendingPathComponent("scene.json")
+        try JSONSerialization.data(withJSONObject: scene).write(to: url)
+        let graph = try SceneComposition(archive: SceneArchive(manifestURL: url))
+        // The painted half ends at the layer center (7), even though both
+        // edges of the composition extend beyond the 24-pixel viewport.
+        XCTAssertEqual(try pixel(graph, x: 4), [0, 0, 0, 255])
+        XCTAssertEqual(try pixel(graph, x: 9), [255, 255, 255, 255])
+    }
+
     func testAdjustableCompositionCapturesAndClipsBeforeScrolling() throws {
         let folder = directory.appendingPathComponent("models/util")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

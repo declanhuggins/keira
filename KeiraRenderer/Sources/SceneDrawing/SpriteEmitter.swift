@@ -174,7 +174,7 @@ struct SpriteSystem {
         // Trail stretching changes quad geometry, not the animation clock.
         if ["sprite", "spriterenderer", "renderersprite", "spritetrail"].contains(style), !drawsHead,
            (layer["effects"] as? [Object])?.isEmpty != false,
-           material.programs.isEmpty, material.distortion == 0, material.mote == nil {
+           material.programs.isEmpty, material.mote == nil {
             sequence = try SpriteSequence(material.texture.frames, spec: spec, bindings: bindings,
                                           coverage: material.texture.texFormat == 9)
         } else { sequence = nil }
@@ -345,9 +345,28 @@ private struct SpriteEmitter {
             self.exponent = exponent
         }
 
-        init(_ object: Object, bindings: Bindings, prefix: String = "", fallback: Vector = .zero) throws {
-            low = try bindings.vector(object, prefix + "min", fallback)
-            high = try bindings.vector(object, prefix + "max", low)
+        // A single component describes a planar turn, even when a scalar
+        // was bound to a user property. Keep explicit X and Y rotations.
+        static func angle(_ object: Object, _ key: String, bindings: Bindings, fallback: Vector = .zero) throws -> Vector {
+            let value = try bindings.vector(object, key, fallback)
+            guard value.x == value.z, value.y == value.z, value.z != 0,
+                  let raw = try bindings.resolved(object[key]) else { return value }
+            let scalar: Bool
+            if let parts = raw as? [Any] { scalar = parts.count == 1 }
+            else if let string = raw as? String {
+                scalar = string.split(whereSeparator: { $0.isWhitespace || $0 == "," }).count == 1
+            } else { scalar = true }
+            return scalar ? Vector(0, 0, value.z, 0) : value
+        }
+
+        var tilts: Bool { low.x != 0 || low.y != 0 || high.x != 0 || high.y != 0 }
+
+        init(_ object: Object, bindings: Bindings, prefix: String = "", fallback: Vector = .zero,
+             angular: Bool = false) throws {
+            low = try angular ? Self.angle(object, prefix + "min", bindings: bindings, fallback: fallback)
+                              : bindings.vector(object, prefix + "min", fallback)
+            high = try angular ? Self.angle(object, prefix + "max", bindings: bindings, fallback: low)
+                               : bindings.vector(object, prefix + "max", low)
             let power = try bindings.scalar(object, "exponent", 1)
             guard (0...1000).contains(power) else { throw SceneDrawingError.invalid("particle exponent") }
             // Some legacy rotation records use zero for an unbiased range.
@@ -434,7 +453,7 @@ private struct SpriteEmitter {
     private let colorBasis: Vector?
     private var alphaChange: Change?
     private var angularDrag = 0.0
-    private var angularForce: Double?
+    private var angularForce: Vector?
     private var oscillators = [ParticleOscillator]()
     private var gusts = [ParticleGust]()
     private let gustTravelScale: Double
@@ -526,7 +545,12 @@ private struct SpriteEmitter {
             switch name {
             case "lifetimerandom": lifetime = try Range(item, bindings: bindings, fallback: .white)
             case "sizerandom": size = try Range(item, bindings: bindings, fallback: .white)
-            case "alpharandom": opacity = try Range(item, bindings: bindings, fallback: .white)
+            case "alpharandom":
+                // An exported initializer supplies each endpoint independently.
+                // With no initializer at all the particle stays opaque.
+                var bounds = item
+                if exported, item.present("max") == nil { bounds["max"] = 1 }
+                opacity = try Range(bounds, bindings: bindings, fallback: exported ? .zero : .white)
             case "colorrandom":
                 let bounds = try Range(item, bindings: bindings, fallback: .white)
                 let low = Self.pickerRGB(bounds.low), high = Self.pickerRGB(bounds.high)
@@ -554,7 +578,7 @@ private struct SpriteEmitter {
                 }
             case "velocityrandom", "angularvelocityrandom":
                 let prefix = item["speedmin"] != nil || item["speedmax"] != nil ? "speed" : ""
-                let values = try Range(item, bindings: bindings, prefix: prefix)
+                let values = try Range(item, bindings: bindings, prefix: prefix, angular: name == "angularvelocityrandom")
                 if name == "velocityrandom" { velocity = values } else { spin = values }
             case "turbulentvelocityrandom":
                 gusts.append(try ParticleGust(item, bindings: bindings))
@@ -569,7 +593,7 @@ private struct SpriteEmitter {
                 if editorAngles, item.present("min") == nil, item.present("max") == nil {
                     bounds["max"] = 2 * Double.pi
                 }
-                rotation = try Range(bounds, bindings: bindings)
+                rotation = try Range(bounds, bindings: bindings, angular: true)
             default: throw SceneDrawingError.unsupported("particle initializer \(name)")
             }
         }
@@ -606,7 +630,7 @@ private struct SpriteEmitter {
             case "alphachange": alphaChange = try Change(item, bindings: bindings, exported: exported)
             case "angularmovement":
                 angularDrag = try bindings.scalar(item, "drag")
-                angularForce = try bindings.vector(item, "force").z
+                angularForce = try Range.angle(item, "force", bindings: bindings)
             default: throw SceneDrawingError.unsupported("particle operator \(name)")
             }
         }
@@ -668,12 +692,12 @@ private struct SpriteEmitter {
     }
 
     private func placement(center: CGAffineTransform, tangent: CGPoint, mid: SIMD2<Double>,
-                           scale: Double, angle: Double, trail: SpriteTrail?) -> CGAffineTransform? {
+                           scale: Double, angle: Vector, trail: SpriteTrail?) -> CGAffineTransform? {
         var stretch = 1.0
         // Editor sprites rotate clockwise in radians. Velocity controls
         // the orientation of a trail. Loose degree-based emitters retain
         // their original local rotation convention.
-        let radians = editorAngles ? (trail == nil ? -angle : 0) : angle * .pi / 180
+        let radians = editorAngles ? (trail == nil ? -angle.z : 0) : angle.z * .pi / 180
         var cosine = radians == 0 ? 1 : cos(radians)
         var sine = radians == 0 ? 0 : sin(radians)
         if let trail {
@@ -687,10 +711,20 @@ private struct SpriteEmitter {
             }
         }
         guard stretch > 0 else { return nil }
-        let a = (center.a * cosine + center.c * sine) * scale
-        let b = (center.b * cosine + center.d * sine) * scale
-        let c = (center.c * cosine - center.a * sine) * scale * stretch
-        let d = (center.d * cosine - center.b * sine) * scale * stretch
+        var basis = center
+        if editorAngles, trail == nil, angle.x != 0 || angle.y != 0 {
+            // Tilt the spun quad around X and then Y before applying
+            // the layer transform. The two projected axes can shear.
+            basis.a = center.a * cos(angle.y)
+            basis.b = center.b * cos(angle.y)
+            let shear = sin(angle.x) * sin(angle.y)
+            basis.c = center.a * shear + center.c * cos(angle.x)
+            basis.d = center.b * shear + center.d * cos(angle.x)
+        }
+        let a = (basis.a * cosine + basis.c * sine) * scale
+        let b = (basis.b * cosine + basis.d * sine) * scale
+        let c = (basis.c * cosine - basis.a * sine) * scale * stretch
+        let d = (basis.d * cosine - basis.b * sine) * scale * stretch
         return CGAffineTransform(a: a, b: b, c: c, d: d,
             tx: center.tx - (a * mid.x + c * mid.y),
             ty: center.ty - (b * mid.x + d * mid.y))
@@ -719,9 +753,9 @@ private struct SpriteEmitter {
             var alpha = item.opacity * opacityMultiplier * (alphaChange?.at(progress).x ?? 1)
             alpha *= fade(at: progress)
             guard alpha > 0 else { continue }
-            var angle = item.rotation
+            var angle = Vector(0, 0, item.rotation, 0)
             if let turn, let angularForce {
-                angle += item.spin * turn.velocity + angularForce * turn.acceleration
+                angle.z += item.spin * turn.velocity + angularForce.z * turn.acceleration
             }
             let center = CGAffineTransform(a: transform.a, b: transform.b, c: transform.c, d: transform.d,
                 tx: transform.tx + (transform.a * point.x + transform.c * point.y),
@@ -737,10 +771,18 @@ private struct SpriteEmitter {
         return drawn
     }
 
-    // When the intervals overlap, fade-in takes precedence until it ends.
-    // The remaining fade-out still uses its original duration.
     private func fade(at progress: Double) -> Double {
-        if fadeIn > 0, progress <= fadeIn { return progress / fadeIn }
+        if fadeIn > 0, progress <= fadeIn {
+            let rising = progress / fadeIn
+            if exported, progress > fadeOut {
+                // Desktop combines active fade lanes with a bitwise OR.
+                // In the overlap this can brighten a particle above its
+                // initial alpha, e.g. 0.25 and 0.875 yield 1.75.
+                let falling = Float((1 - progress) / (1 - fadeOut))
+                return Double(Float(bitPattern: Float(rising).bitPattern | falling.bitPattern))
+            }
+            return rising
+        }
         if progress > fadeOut { return (1 - progress) / (1 - fadeOut) }
         return 1
     }
@@ -885,8 +927,10 @@ private struct SpriteEmitter {
         // event. Reuse only their launch conditions. Always recompute age,
         // wind, transforms, appearance, visibility and budget charges.
         let lens = usesPerspective && world == nil && rope == nil ? perspective : nil
-        let cache = birthGate == nil && burstTravel != nil && anchor == nil && rate == 0 && !events.enabled && world == nil && lens == nil && mote == nil &&
-            sheet == nil && sequence == nil && gusts.isEmpty && first == 0 && ParticleBursts.sizes.contains(ranks.count)
+        // Cached launches store only Z spin. Keep their fixed memory limit.
+        let tilted = rotation.tilts || spin.tilts || (angularForce?.x ?? 0) != 0 || (angularForce?.y ?? 0) != 0
+        let cache = !tilted && birthGate == nil && burstTravel != nil && anchor == nil && rate == 0 &&
+            !events.enabled && world == nil && lens == nil && mote == nil && sheet == nil && sequence == nil && gusts.isEmpty && first == 0 && ParticleBursts.sizes.contains(ranks.count)
             ? batch?.bursts : nil
         func renderBurst(_ items: [ParticleBursts.Launch]) throws -> Bool {
             guard let batch, let burstTravel, let gravity else { throw SceneDrawingError.invalid("particle burst") }
@@ -1118,8 +1162,8 @@ private struct SpriteEmitter {
             guard diameter <= 65_536, abs(position.x) < 16_777_216, abs(position.y) < 16_777_216 else {
                 throw SceneDrawingError.budget("particle geometry")
             }
-            var angle = rotation.scalar(&random, lane: 2)
-            let angularVelocity = spin.scalar(&random, lane: 2)
+            var angle = rotation.sample(&random)
+            let angularVelocity = spin.sample(&random)
             if let angularForce {
                 let turn = ParticleTravel(age: age, drag: angularDrag)
                 angle += angularVelocity * turn.velocity + angularForce * turn.acceleration

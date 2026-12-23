@@ -91,6 +91,53 @@ final class ParticleMotionTests: XCTestCase {
         }
     }
 
+    func testExportedRandomOpacityDefaultsEachEndpointIndependently() throws {
+        func sample(_ bounds: Object) throws -> Int {
+            let initializer = bounds.merging(["name": "alpharandom"]) { $1 }
+            let scene = try scene(initializers: [initializer], exported: true)
+            return red(try render(scene, at: 0), 50, 40)
+        }
+        let random = try sample([:])
+        XCTAssertGreaterThan(random, 0)
+        XCTAssertLessThan(random, 255)
+        XCTAssertEqual(random, try sample(["min": 0, "max": 1]))
+        XCTAssertEqual(try sample(["min": 0.2]), try sample(["min": 0.2, "max": 1]))
+        XCTAssertEqual(try sample(["max": 0.4]), try sample(["min": 0, "max": 0.4]))
+        XCTAssertEqual(red(try render(scene(exported: true), at: 0), 50, 40), 255)
+    }
+
+    func testRefractedParticleBoostsTheBackdropBeforeSDRClamping() throws {
+        let gray = CIImage(color: CIColor(red: 0.4, green: 0.4, blue: 0.4))
+            .cropped(to: CGRect(x: 0, y: 0, width: 16, height: 16))
+        try context.writePNGRepresentation(of: gray, to: folder.appending(path: "blue.png"), format: .RGBA8,
+                                           colorSpace: XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)))
+        func sample(_ gain: Double) throws -> Int {
+            let pass: Object = ["shader": "genericparticle", "textures": ["white.png"],
+                                "blending": "translucent", "combos": ["REFRACT": 1],
+                                "constantshadervalues": ["overbright": gain]]
+            try JSONSerialization.data(withJSONObject: ["passes": [pass]])
+                .write(to: folder.appending(path: "snow.json"))
+            let graph = try scene(initializers: [["name": "alpharandom", "min": 0.5, "max": 0.5]],
+                                  material: "snow.json", exported: true)
+            return red(try render(graph, at: 0), 50, 40)
+        }
+        // 40% gray under a half-transparent white sprite. The second
+        // boost saturates the source before blending back with gray.
+        XCTAssertEqual(try sample(1.5), 128, accuracy: 2)
+        XCTAssertEqual(try sample(3), 179, accuracy: 2)
+    }
+
+    func testExportedOverlappingAlphaFadeCombinesBothActiveLanes() throws {
+        let project = try scene(initializers: [["name": "alpharandom", "min": 0.5, "max": 0.5]],
+                                operators: [["name": "alphafade", "fadeintime": 0.5, "fadeouttime": 0]],
+                                exported: true)
+        // At one eighth of the lifetime the desktop fade is 1.75. Once
+        // fade-in ends only the original fade-out curve contributes.
+        for (time, value) in [(0.5, 223), (1.0, 96), (1.5, 112), (3.0, 32)] {
+            XCTAssertEqual(red(try render(project, at: time), 50, 40), value, accuracy: 1)
+        }
+    }
+
     func testOverlappingAlphaFadeUsesAuthoredFadeOutDuration() throws {
         let project = try scene(initializers: [["name": "alpharandom", "min": 0.5]],
                                 operators: [["name": "alphafade", "fadeintime": 0.6, "fadeouttime": 0.1]])
@@ -525,6 +572,25 @@ final class ParticleMotionTests: XCTestCase {
         XCTAssertEqual(try sample(["colorn": picker, "alpha": 1]), 40, accuracy: 1)
         XCTAssertEqual(try sample(["colorn": picker, "alpha": 0.5]), 20, accuracy: 1)
         XCTAssertEqual(try sample(["alpha": 0.5]), 80, accuracy: 1)
+    }
+
+    func testExportedTiltProjectsSpinningSpritesOntoTheCanvas() throws {
+        let angle = Double.pi / 3
+        let pitch = "\(angle) 0 0", yaw = "0 \(angle) 0"
+        func spans(_ rotation: Any, spin: String = "0 0 0") throws -> [Int] {
+            let graph = try scene(
+                initializers: [["name": "sizerandom", "min": 24], ["name": "rotationrandom", "min": rotation],
+                               ["name": "angularvelocityrandom", "min": spin]],
+                operators: [["name": "angularmovement"]], exported: true
+            )
+            let pixels = try render(graph, at: 1)
+            return [(0..<100).filter { red(pixels, $0, 40) > 127 }.count,
+                    (0..<80).filter { red(pixels, 50, $0) > 127 }.count]
+        }
+        XCTAssertEqual(try spans(pitch), [24, 12])
+        XCTAssertEqual(try spans(yaw), [12, 24])
+        XCTAssertEqual(try spans(0, spin: pitch), [24, 12])
+        XCTAssertEqual(try spans(Double.pi / 2), [24, 24])
     }
 
     func testLegacyExportWithoutEmitterIDUsesClockwiseRadiansForScalarAndVectorAngles() throws {

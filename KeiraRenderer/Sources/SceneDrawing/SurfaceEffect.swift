@@ -513,6 +513,9 @@ final class SurfaceEffect {
         // original artwork. Reducing it first erases subpixel detail.
         // Keep the filtered fallback for synthetic waves at small sizes.
         case .waterripple: map != nil || scale > 0.5
+        // The three tape heads displace channels independently. Sample
+        // those positions before reducing the artwork to the output grid.
+        case .vhs: true
         case .wateroverlay, .cloudmotion, .shake, .waterwaves, .foliagesway, .depthparallax, .twirl, .iris, .scroll: true
         default: false
         }
@@ -967,10 +970,35 @@ final class SurfaceRenderer {
         return bounds == rect ? result : result.cropped(to: bounds)
     }
 
-    /// At most two 512² RGBA8 images per temporal effect. Rasterize now so
-    /// the next sample can release all textures belonging to the last tick.
-    func historyImage(_ input: CIImage) throws -> CIImage {
+    // Share a fixed full-resolution allowance between all motion trails.
+    // Each can retain its current and previous RGBA8 sample. Rasterizing
+    // here releases the rest of the previous frame's lazy image graph.
+    private var availableHistoryPixels = 12_582_912
+
+    func historyImage(_ input: CIImage, reservation: inout Int) throws -> CIImage {
         let rect = input.extent
+        if rect.origin == .zero, rect == rect.integral, (1...8192).contains(rect.width),
+           (1...8192).contains(rect.height), rect.width * rect.height <= 12_582_912 {
+            let count = Int(rect.width * rect.height)
+            if count <= availableHistoryPixels + reservation {
+                let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+                    pixelFormat: .rgba8Unorm, width: Int(rect.width), height: Int(rect.height), mipmapped: false)
+                descriptor.storageMode = .private
+                descriptor.usage = [.shaderRead, .shaderWrite, .renderTarget]
+                if let texture = device.makeTexture(descriptor: descriptor),
+                   let result = CIImage(mtlTexture: texture, options: [.colorSpace: space]),
+                   let commands = stream.commandBuffer() {
+                    context.render(input, to: texture, commandBuffer: commands, bounds: rect, colorSpace: space)
+                    try stream.submit(commands, pixels: count)
+                    availableHistoryPixels += reservation - count
+                    reservation = count
+                    return result
+                }
+            }
+        }
+        // The compact fallback keeps the existing two 512² image bound.
+        availableHistoryPixels += reservation
+        reservation = 0
         let scale = min(1, 512 / max(rect.width, rect.height))
         let image = input.transformed(by: .init(translationX: -rect.minX, y: -rect.minY))
             .transformed(by: .init(scaleX: scale, y: scale))
@@ -1064,8 +1092,10 @@ final class SurfaceRenderer {
             let operation = uniforms[(slot / 3) * 12].x
             let scalar = slot % 3 == 0 && operation != Self.nitroMode && operation != Float(SurfaceEffect.Kind.shake.rawValue)
                 && operation != Float(SurfaceEffect.Kind.waterflow.rawValue)
-            let lod = slot % 3 == 1 && (operation == Float(SurfaceEffect.Kind.clouds.rawValue) || operation == Self.nitroMode)
-                && uniforms[(slot / 3) * 12 + 7].x > 0 && max(size.width, size.height) > 1
+            let smooth = (operation == Float(SurfaceEffect.Kind.clouds.rawValue) || operation == Self.nitroMode)
+                && uniforms[(slot / 3) * 12 + 7].x > 0
+            let lod = slot % 3 == 1 && (smooth || operation == Float(SurfaceEffect.Kind.vhs.rawValue))
+                && max(size.width, size.height) > 1
             let key = MapKey(image: ObjectIdentifier(original), limit: factor < 1 ? Int(limit) : 0,
                              scalar: scalar, mipmapped: lod)
             if cacheable, let cached = uploads[key] ?? staged[key] {
@@ -1083,7 +1113,7 @@ final class SurfaceRenderer {
             let source = try buffer(size, format: format, transient: !cacheable && !lod, mipmapped: lod)
             context.render(item, to: source, commandBuffer: commands, bounds: size, colorSpace: space)
             if lod {
-                guard let blit = commands.makeBlitCommandEncoder() else { throw SceneDrawingError.invalid("cloud mipmaps") }
+                guard let blit = commands.makeBlitCommandEncoder() else { throw SceneDrawingError.invalid("effect mipmaps") }
                 blit.generateMipmaps(for: source)
                 blit.endEncoding()
             }
@@ -1323,16 +1353,23 @@ final class SurfaceRenderer {
     float4 tapeSample(texture2d<float> source, texture2d<float> noiseMap,
                       float2 uv, float2 extent, constant float4 *u, float mask) {
         constexpr sampler edge(coord::normalized, address::clamp_to_edge, filter::linear);
-        constexpr sampler tile(coord::normalized, address::repeat, filter::linear);
+        constexpr sampler tile(coord::normalized, address::repeat, filter::linear, mip_filter::linear);
         float strength = clamp(u[2].x * u[0].z, 0.0f, 4.0f);
         if (strength == 0 || mask == 0) return source.sample(edge, uv);
         float4 coords = filmCoordinates(uv, extent, u[3].x, u[1].y);
         // Two differently stretched noise tiles produce horizontal dropout
         // streaks. A third, row-only lookup shifts the whole scan line.
+        // The two tape fields are compressed by different amounts vertically.
+        // Select the noise mip before applying the dropout threshold.
+        float2 footprint = float2(noiseMap.get_width(), noiseMap.get_height())
+            * (clamp(u[3].x, 0.001f, 1024.0f) / extent.y);
+        float scanLOD = log2(max(footprint.x * 0.1f, footprint.y * 10));
+        float coarseLOD = log2(max(footprint.x * 0.01f, footprint.y * 2) * 0.52f);
+        float grainLOD = log2(max(footprint.x, footprint.y));
         float2 coarse = coords.zw * float2(0.01f, 2);
-        float2 a = noiseMap.sample(tile, coords.xy * float2(0.1f, 10)).rg;
-        float2 b = noiseMap.sample(tile, coarse).rg;
-        float line = noiseMap.sample(tile, float2(u[1].y, coarse.y)).r;
+        float2 a = noiseMap.sample(tile, coords.xy * float2(0.1f, 10), level(scanLOD)).rg;
+        float2 b = noiseMap.sample(tile, coarse, level(coarseLOD)).rg;
+        float line = noiseMap.sample(tile, float2(u[1].y, coarse.y), level(coarseLOD)).r;
         float tracking = line >= 0.9f ? u[8].x * 0.005f : 0;
         float distance = abs(1 - uv.y - u[6].y);
         float band = u[6].x > 0 ? 1 - smoothstep(0.0f, 0.01f * u[6].x, distance) : 0;
@@ -1346,8 +1383,8 @@ final class SurfaceRenderer {
         float4 blue = tapeHead(source, head + u[5].yz);
         float3 signal = float3(primary.r, green.g, blue.b);
 
-        float3 first = noiseMap.sample(tile, coords.xy).rgb;
-        float3 second = noiseMap.sample(tile, coords.zw).gbr;
+        float3 first = noiseMap.sample(tile, coords.xy, level(grainLOD)).rgb;
+        float3 second = noiseMap.sample(tile, coords.zw, level(grainLOD + log2(0.52f))).gbr;
         if (u[11].y != 0) {
             float3 luma(0.299f, 0.587f, 0.114f);
             first = float3(dot(luma, first));
@@ -1895,7 +1932,56 @@ final class SurfaceRenderer {
         float2 aspect = float2(extent.y / extent.x,1);
         float2 shift = 0;
         float4 result = base;
-        if (mode == 41) {
+        if (mode == 44) {
+            // Approximate a round aperture on the quarter-size image. A
+            // sparse disk distributes samples evenly across three rings.
+            float radius = u[1].x * weight;
+            if (radius > 0.003f) {
+                float power = u[1].y;
+                float3 luma = float3(0.2126f,0.7152f,0.0722f) * (0.999f * u[1].z);
+                float3 sum = 0;
+                float coverage = 0;
+                float2 step = 6 * radius * u[2].xy;
+                for (int i = 0; i < 37; i++) {
+                    float ring = i == 0 ? 0 : i <= 6 ? 1 : i <= 18 ? 2 : 3;
+                    float theta = M_PI_F * (i + 0.5f * ring) / max(1.0f, ring * 3);
+                    float2 axis = float2(cos(theta), sin(theta)) * (ring / 3);
+                    float4 p = source.sample(edge, uv + step * axis);
+                    float3 rgb = pow(saturate(p.rgb / max(p.a, 1e-5f)), float3(power));
+                    sum += rgb * p.a / (1.0f - dot(rgb,luma));
+                    coverage += p.a;
+                }
+                float3 color = sum / max(coverage + dot(sum,luma), 1e-5f);
+                result.rgb = pow(saturate(color), float3(1.0f / power)) * base.a;
+            }
+            weight = 1;
+        } else if (mode == 45) {
+            // The CoC map sets a radius. In a partial mask the edges
+            // soften continuously instead of retaining a sharp ghost.
+            float radius = weight * u[1].x;
+            if (radius > 0.008f && base.a > 0) {
+                float blend = saturate(min(0.36f * radius, 0.15f) * 9 * u[1].x);
+                float4 nearSample = base;
+                if (radius < 0.6f && blend < 1) {
+                    float2 shift = 3.2f * radius * u[1].x * u[2].xy;
+                    float4 sum = 0;
+                    for (int i = -2; i <= 2; ++i) {
+                        for (int j = -2; j <= 2; ++j) {
+                            sum += source.sample(edge, uv + float2(i, j) * shift);
+                        }
+                    }
+                    nearSample = sum / 25;
+                }
+                float2 step = min(radius * 0.36f, 0.15f) * u[1].x * 3 * u[2].xy;
+                float4 farSample = map.sample(edge, uv) * 0.5f;
+                farSample += (map.sample(edge, uv + step) + map.sample(edge, uv - step)
+                            + map.sample(edge, uv + step * float2(1,-1))
+                            + map.sample(edge, uv - step * float2(1,-1))) * 0.125f;
+                float4 color = mix(nearSample, farSample, blend);
+                result.rgb = color.rgb * base.a / max(color.a, 1e-5f);
+            }
+            weight = u[1].w;
+        } else if (mode == 41) {
             result = workshopLens(source, uv, extent, u);
             if (u[0].y != 0) weight = 1 - weight;
         } else if (mode == 40) {

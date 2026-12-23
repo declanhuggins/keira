@@ -9,6 +9,24 @@ import XCTest
 final class SceneLayerSamplingTests: XCTestCase {
     private let context = CIContext(options: [.workingColorSpace: NSNull(), .cacheIntermediates: false])
 
+    func testImageMeshDetailDependsOnProjectionAndFilterOrder() throws {
+        let high = SceneSampling.standard
+        let low = try XCTUnwrap(SceneSampling(tier: .low, maximumDimension: 2048, samples: 1))
+        func filter(_ sampling: SceneSampling, fit: CGFloat = 0.5, stages: Int = 1, warp: Bool = true,
+                    lit: Bool = false, perspective: Bool = true) -> SceneSampling.ImageMeshFilter? {
+            sampling.imageMeshFilter(fitting: fit, stages: stages, warp: warp,
+                                     illuminated: lit, perspective: perspective)
+        }
+        XCTAssertEqual(filter(high)?.detail, 2)
+        XCTAssertEqual(filter(high, stages: 3, lit: true, perspective: false), .illuminatedWarp)
+        XCTAssertEqual(filter(high, stages: 5, warp: false, perspective: false), .shadedPuppet)
+        XCTAssertNil(filter(high, fit: 0.25))
+        XCTAssertNil(filter(high, stages: 2))
+        XCTAssertNil(filter(high, perspective: false))
+        XCTAssertNil(filter(high, warp: false, lit: true))
+        XCTAssertNil(filter(low))
+    }
+
     func testDepthParallaxProjectsEachScreenDirectionIntoLayerUV() {
         let point = CGPoint(x: 0.625, y: 0.625)
         func project(_ transform: CGAffineTransform) -> CGPoint {

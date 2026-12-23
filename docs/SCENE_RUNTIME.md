@@ -300,7 +300,9 @@ with metadata on only one stage still inherits that metadata on the other.
 The composite shader also binds authored tint, opacity and sampling offset
 when their material annotations occur only in a shared shader include.
 The VHS pass uses two scrolling noise fields, a row offset for tracking
-and a moving distortion band. Dropouts can brighten or invert the signal.
+and a moving distortion band. Each field selects mip levels from its own
+texel footprint before the dropout threshold, including the more tightly
+spaced scan lines. Dropouts can brighten or invert the signal.
 The exact streaks and timing are approximate. The pass recovers straight
 color before interpolating each displaced channel. Color beneath zero
 alpha can be lost when the source is premultiplied. The primary sample's
@@ -708,6 +710,11 @@ The particle `alphafade` operator uses positions on the normalized lifetime.
 `fadeintime` ends the rise from zero alpha and `fadeouttime` starts the fall
 back to zero. Both default to 0.5. This applies to sprites, trails, ropes,
 and emitted child particles, including alpha-driven refraction.
+When the two ramps overlap, exported particles combine the two floating
+point samples with a bitwise OR. This can briefly exceed full opacity.
+Sprites project pitch and yaw onto the image plane. Refractive sprites
+use each particle's atlas frame for both the color and normal maps. Packed
+normals use alpha and green for displacement and red for coverage.
 
 Material bindings through a render-target alias use a transparent-black
 border for out-of-range texels. A direct binding to the same target keeps
@@ -854,6 +861,9 @@ placement samples that filtered result directly to preserve thin strokes.
 can filter a local rectangle of the painted scene, including adjacent
 flat image children. Capture and placement use inverse transforms so
 the same rectangle controls clipping, scroll, masks and perspective.
+If the rectangle extends beyond the viewport, the mask still spans
+the entire rectangle. The copied SDR backdrop clips overbright channels
+before local effects darken the image. HDR and linear scenes retain them.
 Groups across a depth or framebuffer boundary, nested groups and
 effects that need another live canvas still use the existing paths.
 Projected procedural clouds use a bounded noise field with up to ten

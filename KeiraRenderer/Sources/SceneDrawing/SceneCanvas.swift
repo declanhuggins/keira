@@ -56,8 +56,11 @@ final class SceneCanvas {
             var y = SIMD4<Float>(Float(transform.b * w * sy), Float(transform.d * h * sy),
                                  Float(transform.ty * sy + 1), 0)
             guard x.x.isFinite, x.y.isFinite, x.z.isFinite, y.x.isFinite, y.y.isFinite, y.z.isFinite else { return false }
+            // An effect fitted to one axis may still be squeezed on the
+            // other. A half-size mip would also erase detail on the fitted
+            // axis. Keep the original pixel centers for reductions up to 2:1.
             if fittedEffect, transform.b == 0, transform.c == 0,
-               abs(transform.a - 1) < 0.01, abs(transform.d - 1) < 0.01,
+               abs(max(transform.a, transform.d) - 1) < 0.01, min(transform.a, transform.d) >= 0.5,
                transform.tx != transform.tx.rounded() || transform.ty != transform.ty.rounded() ||
                 transform.a != 1 || transform.d != 1 {
                 // Outside the mip range of any supported image. An effect

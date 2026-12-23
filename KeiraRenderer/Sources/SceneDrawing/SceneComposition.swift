@@ -551,7 +551,7 @@ private struct Graph {
             (particleCount > 16 || layers.contains { $0.particles?.sequence != nil }) &&
             layers.allSatisfy { $0.particles?.canBatch($0.blend) != false }
         let batch = preferBatch || particleCount > 256 || layers.contains {
-            $0.particles != nil && ($0.material?.distortion != 0 || $0.material?.mote != nil)
+            $0.particles != nil && ($0.material?.distortion != nil || $0.material?.mote != nil)
         }
         surfaceRenderer = resources.surface
         stream = try resources.surface?.stream ??
@@ -982,6 +982,7 @@ private struct Graph {
             models.removeAll(keepingCapacity: true)
         }
         var detailedLayer: Int?
+        var fittedColorLayer: Int?
         var alignedLayer: (index: Int, grid: WarpGrid)?
         // A lit image feeds its painted coverage to Shine. Fading the
         // already glowing result instead washes out translucent artwork.
@@ -1064,7 +1065,15 @@ private struct Graph {
                     // For upscaled 2D puppets, honor the chosen render scale
                     // instead of expanding every intermediate by another 2.25x.
                     let fittedPuppet = reduced && layer.puppet != nil && view == nil && !layer.perspective
-                    let detail = layer.mesh != nil && layer.mesh?.imagePlaneSize == nil && !fittedPuppet ? 1.5 : 1.0
+                    let mesh = layer.mesh != nil && layer.mesh?.imagePlaneSize == nil && !fittedPuppet
+                    let independent = view == nil && !reduced && sharedLayers[index] == nil &&
+                        material.programs.isEmpty && !material.texture.nearestSampling
+                    let imageMesh = illuminatedPlane != nil || layer.imagePuppet && original != nil
+                    let filter = independent && imageMesh ? quality.sampling.imageMeshFilter(
+                        fitting: fitting, stages: passCount, warp: layer.effects.first?.samplesSource(at: fitting) == true,
+                        illuminated: illuminatedPlane != nil, perspective: layer.perspective
+                    ) : nil
+                    let detail = filter?.detail ?? (mesh ? 1.5 : 1)
                     let ceiling = sqrt(16_777_216 / (input.extent.width * input.extent.height))
                     var scale = min(1, fitting * detail, ceiling)
                     // Translating a lit plane needs no more detail than its decoded mip.
@@ -1076,18 +1085,39 @@ private struct Graph {
                         scale = min(scale, max(pixels.extent.width / input.extent.width,
                                                pixels.extent.height / input.extent.height))
                     }
+                    // A small composite with a referenced image can use the
+                    // original base grid and a single bilinear placement.
+                    // Charge the upload here and the full effect pass below.
+                    if independent, original != nil, layer.mesh == nil, passCount == 1,
+                       layer.effects.count == 1, layer.effects[0].referenceID != nil,
+                       quality.sampling.tier == .high || quality.sampling.tier == .ultra,
+                       scale >= 0.5, scale < 0.9, input.extent.width * input.extent.height <= 1_048_576,
+                       sampling.reserveSource(input.extent) {
+                        scale = 1
+                        fittedColorLayer = index
+                    }
                     if scale < 0.9 || ceiling < 1 {
                         let rounding: FloatingPointRoundingRule = ceiling < 1 ? .down : .up
                         let w = max(1, (input.extent.width * scale).rounded(rounding))
                         let h = max(1, (input.extent.height * scale).rounded(rounding))
                         let resize = CGAffineTransform(scaleX: w / input.extent.width, y: h / input.extent.height)
                         let bounds = CGRect(x: 0, y: 0, width: w, height: h)
-                        if litShine, sharedLayers[index] == nil,
+                        if !litShine, fittedBounds == nil, sharedLayers[index] == nil,
+                           material.programs.isEmpty, !material.texture.nearestSampling,
+                           let shine = layer.effects.firstIndex(where: { $0.castsShine(at: time) }),
+                           layer.effects[..<shine].contains(where: { $0.usesMotionBlur(at: time) }),
+                           sampling.reserveTemporalShine(input.extent, target: bounds, stages: passCount,
+                                                         quality: quality.sampling) {
+                            // Preserve the glints consumed by the threshold. The
+                            // shared source allowance covers the extra pass pixels.
+                            fittedBounds = bounds
+                        } else if litShine, sharedLayers[index] == nil,
                            sampling.reserveShineDetail(input.extent, target: bounds, stages: passCount) {
                             // The optional detail budget covers the difference.
                             // Keep the graph's original fitted-size charge.
                             fittedBounds = bounds
-                        } else if illuminatedPlane == nil, material.programs.isEmpty, layer.mesh == nil || fittedPuppet,
+                        } else if material.programs.isEmpty,
+                           layer.mesh == nil || fittedPuppet || filter == .illuminatedWarp,
                            layer.effects.first?.samplesSource(at: scale) == true,
                            !material.texture.isAnimated, material.texture.first === input,
                            tint.x == 1, tint.y == 1, tint.z == 1,
@@ -1126,7 +1156,14 @@ private struct Graph {
                             detailedLayer = index
                         } else {
                             let available = sampling.available
-                            input = sampling.place(input, by: resize, croppedTo: bounds)
+                            if filter == .shadedPuppet, ceiling >= 1 {
+                                // Sample directly into the fitted grid and reuse
+                                // it for the mesh draw without another mip pass.
+                                input = input.transformed(by: resize).cropped(to: bounds)
+                                fittedColorLayer = index
+                            } else {
+                                input = sampling.place(input, by: resize, croppedTo: bounds)
+                            }
                             filtered = sampling.available < available
                         }
                     }
@@ -1159,8 +1196,9 @@ private struct Graph {
             // On an SDR target the source color of a translucent sprite
             // saturates before source-over blending. Unbounded highlights
             // otherwise brighten even nearly transparent edges of a star.
+            // Refractive sprites must sample the backdrop before this clamp.
             if !bloom.hdr, !linearMeshes, layer.particles != nil, case .normal = layer.blend,
-               material.brightness > 1 {
+               material.distortion == nil, material.brightness > 1 {
                 colored = colored.applyingFilter("CIColorClamp")
             }
             // A constant local filter (often a masked blur) before an
@@ -1240,6 +1278,22 @@ private struct Graph {
             }
             // A layer blend runs in screen space, after shading, opacity and
             // placement. Pixels outside the transformed quad are transparent.
+            // For small overlays restrict the compute pass and its two
+            // uploads to the actual overlap. Replace the tile including
+            // coverage, since it already contains the original backdrop.
+            let clip = source.extent.intersection(output)
+            if !clip.isEmpty, clip == clip.integral, clip.width * clip.height * 16 <= output.width * output.height {
+                try reserve(clip)
+                let local = CGAffineTransform(translationX: -clip.minX, y: -clip.minY)
+                let front = source.cropped(to: clip).transformed(by: local)
+                let back = backdrop.cropped(to: clip).transformed(by: local)
+                let tile = try blend.renderer.composite(front, over: back, mode: blend.mode)
+                let result = tile.transformed(by: local.inverted())
+                return result.applyingFilter("CIBlendWithAlphaMask", parameters: [
+                    kCIInputBackgroundImageKey: backdrop,
+                    kCIInputMaskImageKey: CIImage(color: .white).cropped(to: clip),
+                ]).cropped(to: output)
+            }
             try reserve(output)
             let clipped = source.cropped(to: output)
             let foreground = clipped.extent == output ? clipped
@@ -1266,8 +1320,11 @@ private struct Graph {
             try reserve(bounds)
             let placement = origin.scaledBy(x: width / bounds.width, y: height / bounds.height)
             let inverse = placement.inverted()
+            // The copied SDR framebuffer has already clipped highlights.
+            // Otherwise a later darkening mask reveals out-of-range colors.
+            let background = bloom.hdr || linearMeshes ? canvas : canvas.applyingFilter("CIColorClamp")
             var image = parent.transparentComposition ? CIImage(color: .clear).cropped(to: bounds)
-                : canvas.transformed(by: inverse).cropped(to: bounds)
+                : background.transformed(by: inverse).cropped(to: bounds)
             if image.extent != bounds {
                 // An offscreen edge must not move the filter origin or compress its UV range.
                 image = image.composited(over: CIImage(color: .clear).cropped(to: bounds))
@@ -1306,7 +1363,7 @@ private struct Graph {
             pendingSprites = nil
             guard !batch.instances.isEmpty else { return }
             try reserve(output)
-            canvas = try spritePass.draw(batch, over: canvas, normalMap: nil, refraction: 0)
+            canvas = try spritePass.draw(batch, over: canvas, normalMap: nil, refraction: nil)
         }
         // Templates are compiled surfaces but never draw by themselves.
         // Merge live instances at their script indices, accounting for
@@ -1344,7 +1401,7 @@ private struct Graph {
             guard alpha > 0, abs(matrix.a * matrix.d - matrix.b * matrix.c) > 1e-12 else { continue }
             let layerColor = material.usesLayerColor ? layer.tint.at(time) : .white
             let tint = layerColor * material.tint(at: time) * (layer.brightness.at(time).x * material.brightness)
-            let mergeSprites = layer.particles != nil && material.distortion == 0 && material.normals == nil &&
+            let mergeSprites = layer.particles != nil && material.distortion == nil && material.normals == nil &&
                 !material.readsCanvas && material.programs.isEmpty && layer.effects.isEmpty && !material.texture.isVideo
             if !mergeSprites { try flushSprites() }
             if layer.mesh == nil { try flushModels() }
@@ -1372,10 +1429,16 @@ private struct Graph {
                 drawn = true
                 continue
             }
+            // The canvas shortcut is valid only when the composition's
+            // local axes span the output exactly. Cropping away overscan
+            // before the effect would stretch its mask to the viewport.
             if let children = localGroups[index], view == nil,
-               !children.isEmpty || layer.size.width * hypot(matrix.a, matrix.b) < output.width ||
-                layer.size.height * hypot(matrix.c, matrix.d) < output.height ||
-                layer.effects.contains(where: \.usesProjectedNoise) || matrix.b != 0 || matrix.c != 0 ||
+               !children.isEmpty || matrix.b != 0 || matrix.c != 0 ||
+                abs(layer.size.width * matrix.a - output.width) > 0.0001 ||
+                abs(layer.size.height * matrix.d - output.height) > 0.0001 ||
+                abs(matrix.tx - layer.anchor.x * output.width) > 0.0001 ||
+                abs(matrix.ty - layer.anchor.y * output.height) > 0.0001 ||
+                layer.effects.contains(where: \.usesProjectedNoise) ||
                 ((abs(matrix.a) > 1 || abs(matrix.d) > 1) && layer.effects.contains(where: \.usesQuarterBlur)) {
                 guard let (input, placement) = try localImage(children, parent: layer, matrix: matrix,
                                                             inheritedAlpha: state.attachmentAlpha) else { continue }
@@ -1507,6 +1570,7 @@ private struct Graph {
                                        imageState: imageLayer ? material.imageState : nil,
                                        tileColor: mesh.imagePlaneSize == nil && material.texture.repeatsAtEdges,
                                        tileNormals: mesh.imagePlaneSize == nil && material.normals?.repeatsAtEdges == true,
+                                       fittedColor: fittedColorLayer == index,
                                        surfaceTexture: surfaceRenderer?.texture(for: color),
                                        normalFormat: mesh.imagePlaneSize == nil || normalFormat == 8 ? normalFormat : nil,
                                        program: material.meshProgram, reflected: quality.reflections && layer.reflected,
@@ -1520,8 +1584,12 @@ private struct Graph {
                 let placement = spawn.map {
                     state.transform.translatedBy(x: $0.origin.x, y: $0.origin.y)
                 } ?? state.transform
+                // In a sheet draw the shader samples both maps at the particle's own atlas UV.
+                let normalMap = particles.sequence == nil ? material.normals?.frame(at: time)
+                    : material.normals?.frames.first?.source
                 let batch = pendingSprites ?? spritePass?.batch(output, over: canvas,
-                    normalMap: material.normals?.frame(at: time), refraction: material.distortion, budget: particleBudget)
+                    normalMap: normalMap, refraction: material.distortion, budget: particleBudget)
+                batch?.clampRefraction = !bloom.hdr && !linearMeshes
                 batch?.immutableSource = particles.sequence?.page ?? (material.texture.isAnimated ? nil : material.texture.first)
                 let units = view == nil ? scale : 1
                 if try particles.draw(source, time: particleTime, transform: placement,
@@ -1541,7 +1609,7 @@ private struct Graph {
                         pendingSprites = batch
                     } else if let batch, let spritePass, !batch.instances.isEmpty {
                         try reserve(output)
-                        canvas = try spritePass.draw(batch, over: canvas, normalMap: material.normals?.frame(at: time),
+                        canvas = try spritePass.draw(batch, over: canvas, normalMap: normalMap,
                                                      refraction: material.distortion)
                     }
                     drawn = true
@@ -1602,7 +1670,8 @@ private struct Graph {
             // Shader outputs already match the fitted layer size. Skip
             // re-filtering subpixel round-off when placing those textures.
             let inverse = transform.inverted()
-            let prefiltered = layer.isText && LayerEffect.prefilteredCaption(layer.effects, at: time)
+            let prefiltered = fittedColorLayer == index ||
+                layer.isText && LayerEffect.prefilteredCaption(layer.effects, at: time)
             let footprint = prefiltered ? 1 : max(hypot(inverse.a, inverse.b), hypot(inverse.c, inverse.d))
             let point = material.texture.nearestSampling && material.programs.isEmpty &&
                 (layer.effects.isEmpty || (layer.effects.count == 1 &&
