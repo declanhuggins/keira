@@ -399,8 +399,13 @@ rate. They use the full pre-roll if it covers the shortest particle lifetime
 and scaling would eliminate all initial births. Timed bursts and animated
 clocks keep their scaled pre-roll.
 
-An alpha oscillator with an omitted maximum rises to full opacity, even
-with a custom minimum. A direct instance rate link to the reserved
+For alpha and size oscillation each particle draws a stable peak between
+the authored minimum and maximum. The oscillation runs from the minimum
+to that peak. An omitted alpha maximum defaults to one. Phase offsets for
+these two operators shift particle age in seconds before multiplication by
+angular frequency.
+
+A direct instance rate link to the reserved
 property `rate` reads the desktop playback percentage (100 at normal speed).
 Keira applies its own playback speed to scene time. The emitter's separate
 rate defaults to 10 births per second. The first continuous birth occurs

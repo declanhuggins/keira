@@ -119,8 +119,7 @@ struct ParticleOscillator {
         case .alpha: defaults = 0...1
         case .size: defaults = 1...1
         }
-        // Ember and star presets omit the default fully opaque crest. Using
-        // the supplied trough for both bounds turns off their flicker.
+        // Alpha presets often omit the upper limit of the crest distribution.
         scale = try ParticleInterval(item, bindings, "scale", default: defaults,
                                      allowed: 0...(target == .alpha ? 1 : 65536), independentBounds: target == .alpha)
         mask = try bindings.vector(item, "mask", Vector(1, 1, 0, 0))
@@ -128,20 +127,24 @@ struct ParticleOscillator {
     }
 
     func apply(to value: inout ParticleModulation, age: Double, moving: Bool, random: inout ParticleRandom) {
-        let radians = frequency.value(random.next()) * age + phase.value(random.next())
-        let wave = sin(radians)
+        let rate = frequency.value(random.next())
+        let shift = phase.value(random.next())
         switch target {
         case .position:
+            let radians = rate * age + shift
+            let wave = sin(radians)
             let amplitude = scale.value(random.next())
             if moving || !movingOnly {
                 // Y leads X and Z by a quarter turn. A two-axis mask
                 // traces an ellipse, including at the instant of birth.
                 value.offset += mask * Vector(wave, cos(radians), wave, 0) * amplitude
             }
-        case .alpha:
-            value.alpha *= scale.value(0.5 + 0.5 * wave)
-        case .size:
-            value.size *= scale.value(0.5 + 0.5 * wave)
+        case .alpha, .size:
+            // These phases are time offsets. Each birth draws one peak
+            // between the shared minimum and maximum, stable across frames.
+            let cycle = 0.5 + 0.5 * sin(rate * (age + shift))
+            let gain = scale.value(random.next() * cycle)
+            if target == .alpha { value.alpha *= gain } else { value.size *= gain }
         }
     }
 }

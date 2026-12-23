@@ -110,7 +110,7 @@ final class ParticleMotionTests: XCTestCase {
         Int(pixels[4 * (y * 100 + x)])
     }
 
-    func testPositionAlphaAndSizeOscillationUseParticleAgeAndRadians() throws {
+    func testPositionAlphaAndSizeOscillationUseParticleAge() throws {
         let shared: Object = ["frequencymin": 2 * Double.pi, "phasemin": 0, "phasemax": 0]
         func wave(_ name: String, _ low: Double, _ high: Double) -> Object {
             shared.merging(["name": name, "scalemin": low, "scalemax": high, "mask": "1 0 0"]) { $1 }
@@ -121,8 +121,7 @@ final class ParticleMotionTests: XCTestCase {
         ], emitter: delayed)
         XCTAssertEqual(red(try render(project, at: 0.25), 50, 40), 0)
         let crest = try render(project, at: 0.75)
-        XCTAssertEqual(red(crest, 62, 40), 255)
-        XCTAssertEqual(red(crest, 68, 40), 255)
+        XCTAssertGreaterThan(red(crest, 62, 40), 64)
         XCTAssertEqual(red(crest, 50, 40), 0)
         let trough = try render(project, at: 1.25)
         XCTAssertEqual(red(trough, 38, 40), 64, accuracy: 2)
@@ -130,16 +129,39 @@ final class ParticleMotionTests: XCTestCase {
         XCTAssertEqual(try render(project, at: 0.75), crest)
     }
 
-    func testAlphaOscillationKeepsFullCrestWhenOnlyTroughIsAuthored() throws {
-        var wave: Object = ["name": "oscillatealpha", "scalemin": 0.2, "frequencymin": 2 * Double.pi,
-                            "phasemin": 0, "phasemax": 0]
-        let implicit = try scene(operators: [wave])
-        for (time, level) in [(0.0, 153), (0.25, 255), (0.75, 51)] {
-            XCTAssertEqual(red(try render(implicit, at: time), 50, 40), level, accuracy: 1)
+    func testAlphaAndSizeOscillatorsPickStablePeaksAndShiftInSeconds() throws {
+        for target in [ParticleOscillator.Target.alpha, .size] {
+            var wave: Object = ["scalemin": 0.2, "scalemax": 1, "frequencymin": Double.pi / 2,
+                                "phasemin": 1, "phasemax": 1]
+            let oscillator = try ParticleOscillator(target, item: wave, bindings: Bindings([:]))
+            func sample(_ oscillator: ParticleOscillator, seed: UInt64, age: Double) -> Double {
+                var random = ParticleRandom(state: seed)
+                var value = ParticleModulation()
+                oscillator.apply(to: &value, age: age, moving: false, random: &random)
+                return target == .alpha ? value.alpha : value.size
+            }
+
+            // A one-second offset at pi/2 radians per second starts at the peak.
+            let peaks = (1...1024).map { sample(oscillator, seed: UInt64($0), age: 0) }
+            XCTAssertEqual(peaks.reduce(0, +) / Double(peaks.count), 0.6, accuracy: 0.02)
+            XCTAssertLessThan(try XCTUnwrap(peaks.min()), 0.22)
+            XCTAssertGreaterThan(try XCTUnwrap(peaks.max()), 0.98)
+            for (index, peak) in peaks.prefix(32).enumerated() {
+                let seed = UInt64(index + 1)
+                XCTAssertEqual(sample(oscillator, seed: seed, age: 1), (0.2 + peak) * 0.5, accuracy: 1e-9)
+                XCTAssertEqual(sample(oscillator, seed: seed, age: 2), 0.2, accuracy: 1e-9)
+                XCTAssertEqual(sample(oscillator, seed: seed, age: 4), peak, accuracy: 1e-9)
+            }
+
+            if target == .alpha {
+                wave["scalemax"] = nil
+                let implicit = try ParticleOscillator(target, item: wave, bindings: Bindings([:]))
+                XCTAssertEqual(sample(implicit, seed: 1, age: 0), peaks[0])
+            }
+            wave["scalemax"] = 0.2
+            let constant = try ParticleOscillator(target, item: wave, bindings: Bindings([:]))
+            XCTAssertEqual(sample(constant, seed: 1, age: 0), 0.2)
         }
-        wave["scalemax"] = 0.2
-        let constant = try scene(operators: [wave])
-        XCTAssertEqual(red(try render(constant, at: 0.25), 50, 40), 51, accuracy: 1)
     }
 
     func testPositionOscillationTravelsAnEllipseAndPreservesDepthPhase() throws {
