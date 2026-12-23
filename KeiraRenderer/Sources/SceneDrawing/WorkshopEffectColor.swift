@@ -55,34 +55,45 @@ final class WorkshopColorGrade {
               var image = input.matchedFromWorkingSpace(to: display) else {
             throw SceneDrawingError.unsupported("color grading input space")
         }
+        let source = image
         if kelvin != 6500 || shift != 0 {
             image = image.applyingFilter("CITemperatureAndTint", parameters: [
                 "inputNeutral": CIVector(x: 6500, y: 0), "inputTargetNeutral": CIVector(x: kelvin, y: shift)
             ])
         }
-        let power = 2.2 / gamma.at(time).x.clamped(to: 0.4...8)
-        if power != 1 {
-            image = image.applyingFilter("CIGammaAdjust", parameters: ["inputPower": 1 + (power - 1) * alpha])
-        }
-        // Scale the graded signal, including the contrast pivot. An additive
-        // bias would turn the dark background of a pulsing video gray.
+        // Exposure acts on the source. Contrast then pivots around a
+        // fixed display mid-gray, even when exposure is animated.
         let exposure = 1 + brightness.at(time).x.clamped(to: -1...1)
         let slope = 1 + contrast.at(time).x.clamped(to: -1...3)
         let gain = exposure * slope
         let color = 1 + saturation.at(time).x.clamped(to: -1...3)
-        let offset = 0.5 * exposure * (1 - slope)
+        let offset = 0.5 * (1 - slope)
         let luma = Vector(0.2126, 0.7152, 0.0722, 0)
         var matrix = [String: CIVector]()
         var bias = Vector.zero
         for (i, key) in ["inputRVector", "inputGVector", "inputBVector"].enumerated() {
-            let amount = alpha * weights[i].clamped(to: 0...1)
+            // Opacity controls both the individual adjustment and the
+            // blend back onto the source. A half setting applies a quarter
+            // of the correction before accounting for layer coverage.
+            let amount = alpha * alpha * weights[i].clamped(to: 0...1)
             var row = luma * (gain * (1 - color) * amount)
             row[i] += 1 + (gain * color - 1) * amount
             matrix[key] = CIVector(x: row.x, y: row.y, z: row.z, w: 0)
             bias[i] = offset * amount
         }
         matrix["inputBiasVector"] = CIVector(x: bias.x, y: bias.y, z: bias.z, w: 0)
-        let graded = image.applyingFilter("CIColorMatrix", parameters: matrix).cropped(to: input.extent)
+        var graded = image.applyingFilter("CIColorMatrix", parameters: matrix)
+            .applyingFilter("CIBlendWithAlphaMask", parameters: [
+                kCIInputMaskImageKey: source, kCIInputBackgroundImageKey: source
+            ]).cropped(to: input.extent)
+        // Display correction operates on the final adjusted values.
+        let power = 2.2 / gamma.at(time).x.clamped(to: 0.4...8)
+        if power != 1 {
+            graded = graded.applyingFilter("CIGammaAdjust", parameters: ["inputPower": power])
+        }
+        // Keep a partially covered bright texel from contributing more
+        // than its coverage when it is composited onto the next layer.
+        graded = graded.applyingFilter("CIColorClamp")
         guard let result = graded.matchedToWorkingSpace(from: display) else {
             throw SceneDrawingError.unsupported("color grading output space")
         }

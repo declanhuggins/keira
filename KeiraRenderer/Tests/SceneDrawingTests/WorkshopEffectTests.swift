@@ -334,7 +334,7 @@ final class WorkshopEffectTests: XCTestCase {
         var pixel = [UInt8](repeating: 0, count: 4)
         let context = CIContext(options: [.cacheIntermediates: false, .workingColorSpace: NSNull()])
         context.render(result, toBitmap: &pixel, rowBytes: 4, bounds: input.extent, format: .RGBA8, colorSpace: nil)
-        XCTAssertEqual(pixel[0], 64, accuracy: 1)
+        XCTAssertEqual(pixel[0], 57, accuracy: 1)
         XCTAssertEqual(Array(pixel.dropFirst()), [102,153,255])
         let invalid: Object = ["constantshadervalues": values, "textures": ["_rt_framebuffer"]]
         XCTAssertThrowsError(try WorkshopColorGrade(passes: [invalid], bindings: Bindings([:]), resources: resources))
@@ -359,11 +359,31 @@ final class WorkshopEffectTests: XCTestCase {
         }
     }
 
-    func testColorGradePreservesBlackAndScalesContrastBeforeFading() throws {
+    func testColorGradeAttenuatesTheAdjustmentOnTranslucentPixels() throws {
         let resources = try fixture([:])
         let context = CIContext(options: [.workingColorSpace: NSNull()])
-        func red(_ level: CGFloat, brightness: Double, contrast: Double) throws -> UInt8 {
-            let values: Object = ["Brightness": brightness, "Contrast": contrast, "Channel influence": "1 1 1"]
+        let bounds = CGRect(x: 0, y: 0, width: 1, height: 1)
+        let input = CIImage(color: CIColor(red: 136.0 / 255, green: 1, blue: 0, alpha: 128.0 / 255))
+            .cropped(to: bounds)
+        for (opacity, expected) in [(1.0, 79), (0.5, 71)] {
+            let values: Object = ["Brightness": 0.22, "Contrast": 0.36, "Opacity": opacity]
+            let grade = try WorkshopColorGrade(passes: [["constantshadervalues": values]],
+                                               bindings: Bindings([:]), resources: resources)
+            var bytes = [UInt8](repeating: 0, count: 4)
+            context.render(try grade.apply(to: input, time: 0), toBitmap: &bytes, rowBytes: 4,
+                           bounds: bounds, format: .RGBA8, colorSpace: nil)
+            XCTAssertEqual(Int(bytes[0]), expected, accuracy: 1)
+            XCTAssertEqual(Int(bytes[1]), 128, accuracy: 1)
+            XCTAssertEqual(Int(bytes[3]), 128, accuracy: 1)
+        }
+    }
+
+    func testColorGradeAppliesExposureBeforeContrastAndDisplayCorrection() throws {
+        let resources = try fixture([:])
+        let context = CIContext(options: [.workingColorSpace: NSNull()])
+        func red(_ level: CGFloat, brightness: Double, contrast: Double, gamma: Double = 2.2) throws -> UInt8 {
+            let values: Object = ["Brightness": brightness, "Contrast": contrast, "Channel influence": "1 1 1",
+                                  "Corrected display gamma": gamma]
             let pass: Object = ["constantshadervalues": values]
             let grade = try WorkshopColorGrade(passes: [pass], bindings: Bindings([:]), resources: resources)
             let input = CIImage(color: CIColor(red: level, green: level, blue: level))
@@ -374,7 +394,9 @@ final class WorkshopEffectTests: XCTestCase {
             return bytes[0]
         }
         XCTAssertEqual(try red(0, brightness: 0.5, contrast: 0), 0)
-        XCTAssertEqual(try red(0.25, brightness: 0.5, contrast: 0.5), 48, accuracy: 1)
+        XCTAssertEqual(try red(0.25, brightness: 0.5, contrast: 0.5), 80, accuracy: 1)
+        XCTAssertEqual(try red(64.0 / 255, brightness: 0.09, contrast: 0.24), 56, accuracy: 1)
+        XCTAssertEqual(try red(64.0 / 255, brightness: -0.01, contrast: 0.32, gamma: 4.17), 99, accuracy: 1)
         XCTAssertEqual(try red(0.8, brightness: -1, contrast: 0.5), 0)
     }
 

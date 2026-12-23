@@ -1069,18 +1069,50 @@ final class WebWallpaperRenderer: NSObject, WallpaperRenderer {
               if (!document.head) return;
               observer.disconnect();
               const faces = document.createElement('style');
+              // Bahnschrift keeps its advances across weights. Windows
+              // measurements of the same numeral run at 80px were 379px
+              // condensed and 431px normal. DIN Alternate measures 406px.
+              // Adjust only the fallback faces, including their baselines.
               faces.textContent = `
                 @font-face {
                   font-family: Bahnschrift;
                   font-weight: 600 900;
                   font-stretch: condensed;
-                  src: local("Bahnschrift"), local("AvenirNextCondensed-DemiBold");
+                  src: local("DINAlternate-Bold"), local("AvenirNextCondensed-DemiBold");
+                  size-adjust: 94%;
+                  ascent-override: 84%;
+                  descent-override: 25%;
                 }
                 @font-face {
                   font-family: Bahnschrift;
                   font-weight: 100 500;
                   font-stretch: condensed;
-                  src: local("Bahnschrift"), local("AvenirNextCondensed-Regular");
+                  src: local("AvenirNextCondensed-Medium");
+                  size-adjust: 97%;
+                  ascent-override: 84%;
+                  descent-override: 23%;
+                }
+                @font-face {
+                  font-family: Bahnschrift;
+                  font-weight: 600 900;
+                  src: local("DINAlternate-Bold"), local("HelveticaNeue-Bold");
+                  size-adjust: 106%;
+                  ascent-override: 83%;
+                  descent-override: 25%;
+                }
+                @font-face {
+                  font-family: Bahnschrift;
+                  font-weight: 100 500;
+                  src: local("HelveticaNeue-Medium");
+                  size-adjust: 94%;
+                  ascent-override: 84%;
+                  descent-override: 25%;
+                }
+                @font-face {
+                  font-family: Bahnschrift;
+                  font-weight: 100 900;
+                  font-stretch: condensed normal;
+                  src: local("Bahnschrift");
                 }
                 @font-face {
                   font-family: Consolas;

@@ -23,8 +23,7 @@ public final class SceneComposition {
     public var heldScriptFrameCount: UInt64 { graph.bindings.heldScriptFrames }
     private let quality: SceneQuality
     private var graph: Graph
-    private var pointerHistory: (seconds: Double, offset: CGPoint)?
-    private var cameraHistory: (seconds: Double, displacement: CGPoint)?
+    private var cameraHistory: (seconds: Double, offset: CGPoint, displacement: CGPoint)?
     private var staticFrame: CIImage?
     private var staticStretch = false
     private var workLimit: (display: CGSize, stretch: Bool, size: CGSize)?
@@ -46,7 +45,7 @@ public final class SceneComposition {
     /// The provider calls this only after a successful frame. Previews
     /// never receive a sound mix, even when the script requests playback.
     @MainActor public func applyScriptSounds() {
-        guard !graph.soundVolumes.isEmpty, let time = pointerHistory?.seconds else { return }
+        guard !graph.soundVolumes.isEmpty, let time = cameraHistory?.seconds else { return }
         let levels = graph.soundVolumes.compactMapValues { $0.isConstant ? nil : $0.at(time).x }
         graph.soundtrack.apply(graph.bindings.scriptSounds(), levels: levels)
         if graph.bindings.controlsPlayback {
@@ -95,7 +94,6 @@ public final class SceneComposition {
             try Graph(selected, resources: resources, quality: quality, bindings: bindings, selectable: optionSource != nil)
         }
         if optionSource != nil { disabledSceneScripts = skipped }
-        pointerHistory = nil
         cameraHistory = nil
         staticFrame = nil
         workLimit = nil
@@ -142,15 +140,14 @@ public final class SceneComposition {
         try graph.bindings.beginFrame(time: time, canvas: graph.projection, size: screenSize ?? size,
                                       pointer: pointer, spectrum: spectrum, date: date, pointerDown: pointerDown)
         var offset = CGPoint(x: 0.5 - min(1, max(0, target.x)), y: min(1, max(0, target.y)) - 0.5)
-        if let previous = pointerHistory, previous.seconds <= time, graph.pointerDelay > 0 {
-            let fade = exp((previous.seconds - time) / graph.pointerDelay)
-            offset.x += fade * (previous.offset.x - offset.x)
-            offset.y += fade * (previous.offset.y - offset.y)
-        }
         let displacement = graph.cameraShake(at: time)
         var parallaxOrigin = displacement
         if let previous = cameraHistory, previous.seconds <= time, graph.delay > 0 {
-            let fraction = min(1, (time - previous.seconds) * 7.5 / graph.delay)
+            let elapsed = time - previous.seconds
+            let fade = graph.parallaxDecay.map { exp(elapsed * $0) } ?? exp(-elapsed / graph.delay)
+            offset.x += fade * (previous.offset.x - offset.x)
+            offset.y += fade * (previous.offset.y - offset.y)
+            let fraction = graph.parallaxDecay == nil ? min(1, elapsed * 7.5 / graph.delay) : 1 - fade
             parallaxOrigin.x = previous.displacement.x + fraction * (displacement.x - previous.displacement.x)
             parallaxOrigin.y = previous.displacement.y + fraction * (displacement.y - previous.displacement.y)
         }
@@ -192,9 +189,26 @@ public final class SceneComposition {
         if retry { workLimit = (display, stretch, size) }
         staticStretch = stretch
         if graph.isStatic { staticFrame = output }
-        pointerHistory = (time, offset)
-        cameraHistory = (time, parallaxOrigin)
+        cameraHistory = (time, offset, parallaxOrigin)
         return output
+    }
+
+    /// Depth Parallax projects directions into layer UV space. Each screen
+    /// axis keeps its own gain, even on a rotated, non-square layer.
+    static func depthPointer(_ point: CGPoint, transform m: CGAffineTransform, size: CGSize) -> CGPoint {
+        if m.b == 0, m.c == 0, m.a > 0, m.d > 0 { return point }
+        let determinant = m.a * m.d - m.b * m.c
+        guard determinant != 0, size.width > 0, size.height > 0 else { return point }
+        // The inverse columns share a scalar that cancels on normalization.
+        // Keep its sign so a mirrored plane also reverses the viewing ray.
+        let u = CGPoint(x: m.d * size.height, y: -m.b * size.width)
+        let v = CGPoint(x: -m.c * size.height, y: m.a * size.width)
+        let width = hypot(u.x, u.y), height = hypot(v.x, v.y)
+        guard width > 0, height > 0, width.isFinite, height.isFinite else { return point }
+        let sign: CGFloat = determinant < 0 ? -1 : 1
+        let x = (point.x - 0.5) * sign, y = (point.y - 0.5) * sign
+        return CGPoint(x: 0.5 + x * (u.x / width) + y * (v.x / height),
+                       y: 0.5 + x * (u.y / width) + y * (v.y / height))
     }
 
     static func smallerSurface(_ size: CGSize, after error: Error) -> CGSize? {
@@ -255,7 +269,7 @@ private struct Graph {
     let parallax: Double
     let mouseInfluence: Double
     let delay: Double
-    let pointerDelay: Double
+    let parallaxDecay: Double?
     let zoom: Track
     let shake: Track
     let frequency: Track
@@ -600,11 +614,12 @@ private struct Graph {
         let amount = try bindings.scalar(general, "cameraparallaxamount", 0.1).clamped(to: 0...2)
         mouseInfluence = try bindings.scalar(general, "cameraparallaxmouseinfluence", 1).clamped(to: -4...4)
         parallax = parallaxEnabled ? amount : 0
-        delay = try bindings.scalar(general, "cameraparallaxdelay").clamped(to: 0...2)
-        // Long editor delays describe settling time. The measured response
-        // follows the camera's 7.5 rate, while short drags retain up to
-        // 100 ms of smoothing. Use elapsed time even on high-refresh panels.
-        pointerDelay = exported ? min(delay, max(0.1, delay / 7.5)) : delay
+        delay = try bindings.scalar(general, "cameraparallaxdelay", exported ? 0.1 : 0)
+            .clamped(to: 0...(exported ? 3 : 2))
+        // At 60 Hz exported scenes move (3 - delay) / 18 of the remaining
+        // distance each tick for both mouse and camera shake. Match this
+        // decay in elapsed seconds. An explicit zero bypasses smoothing.
+        parallaxDecay = exported ? 60 * log1p((delay - 3) / 18) : nil
         zoom = try worldCamera == nil ? bindings.layerTrack(general, "zoom", .white) : Track(.white)
         let shakeEnabled = try bindings.scalar(general, "camerashake") != 0
         shake = try shakeEnabled ? bindings.layerTrack(general, "camerashakeamplitude", .white) : Track(.zero)
@@ -1153,6 +1168,9 @@ private struct Graph {
             // upload independently of final camera placement.
             let staticPrefix = layer.effects.count > 1 && layer.effects[0].isFixedImageFilter &&
                 layer.effects[1].fragmentCount > 0 && target == nil && original != nil
+            let depthPointer = view == nil
+                ? SceneComposition.depthPointer(parallaxPointer, transform: matrix, size: layer.size)
+                : parallaxPointer
             return try layer.effects.enumerated().reduce(colored) { image, stage in
                 if stage.element.requiresCompletion { try stream?.synchronize() }
                 var source = image
@@ -1190,7 +1208,7 @@ private struct Graph {
                 return try stage.element.apply(to: source, time: time, canvas: canvas, spectrum: spectrum,
                                         implicitBarBackdrop: stage.offset == 0 && layer.implicitBarBackdrop,
                                         pointer: hit ?? .zero, pointerActive: hit != nil, pointerDown: pointerDown,
-                                        parallaxPointer: parallaxPointer,
+                                        parallaxPointer: depthPointer,
                                         waterProjection: waterProjection,
                                         previousLayers: inputs, grid: alignedLayer?.index == index ? alignedLayer?.grid : nil,
                                         target: stage.offset == 0 ? target : nil,
@@ -1885,8 +1903,10 @@ private final class Layer {
         } else if let particles {
             material = particles.material
         } else if let image = object["image"] as? String {
+            // Only the ordinary still projection can use the extra level.
+            // Check resolved effects, including the visibility rules used at load time.
             let source = try resources.material(image, bindings: bindings, instance: object["instance"] as? Object,
-                                                imageLayer: true)
+                                                imageLayer: true, allowAuthoredMip: effects.isEmpty && !self.perspective)
             if source.readsCanvas, source.programs.isEmpty,
                try bindings.scalar(object, "copybackground", 1) == 0 || effects.first?.generatesAudioBars == true {
                 // Keep the local quad transparent when a generator is disabled.

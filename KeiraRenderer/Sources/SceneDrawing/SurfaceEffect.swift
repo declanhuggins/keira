@@ -38,6 +38,7 @@ final class SurfaceEffect {
 
     let referenceID: Int?
     private let operation: Kind
+    private var tapeGrayscale: Track?
     let renderer: SurfaceRenderer
     private let mask: Texture?
     private let map: Texture?
@@ -262,10 +263,12 @@ final class SurfaceEffect {
         if textures[2] == nil, (kind == .waterripple && !rippleNormalFirst) || kind == .waterflow {
             textures[2] = try resources.waterMap(ripple: kind == .waterripple)
         }
-        if kind == .filmgrain || kind == .clouds {
+        if kind == .filmgrain || kind == .clouds || kind == .vhs {
             if textures[1] == nil {
                 do { textures[1] = try resources.image(kind == .clouds ? "util/clouds_256" : "util/noise") }
-                catch SceneInputError.missing { }
+                catch SceneInputError.missing {
+                    if kind == .vhs { textures[1] = Texture(WorkshopFilter.noiseImage()) }
+                }
             }
             // The fourth noise channel is independent data. Premultiplication
             // would bias the signal toward black before bilinear filtering.
@@ -415,7 +418,9 @@ final class SurfaceEffect {
         case .vhs:
             inputs = try [track("speed", 1), track("strength", 1), track("scale", 0.3),
                           track("distortionstrength", 1), track("chromatic", 0.3),
-                          track("distortionwidth", 1), track("distortionspeed", 1)]
+                          track("distortionwidth", 1), track("distortionspeed", 1), track("tracking", 0.5),
+                          track("artifacts", 1), flag("INVERTARTIFACTS", 1), flag("BLENDMODE", 12)]
+            tapeGrayscale = try flag("GREYSCALE", 0)
         case .sampledTint:
             guard map != nil, let mode = combos["HUEMODE"], combos.count == 1,
                   [0.0, 1.0].contains(try number(mode, field: "tint variant", default: -1)),
@@ -647,7 +652,7 @@ final class SurfaceEffect {
         if let referenceID {
             guard let image = previousLayers[referenceID] else { throw SceneDrawingError.invalid("unavailable effect layer") }
             secondary = image
-        } else if operation == .cloudmotion || operation == .glitter || operation == .filmgrain || operation == .foliagesway ||
+        } else if operation == .cloudmotion || operation == .glitter || operation == .filmgrain || operation == .vhs || operation == .foliagesway ||
                   operation == .clouds || operation == .pulse || operation == .shafts,
                   let map, map.isAnimated {
             secondary = map.frame(at: time).opaqueField()
@@ -669,6 +674,27 @@ final class SurfaceEffect {
             uniforms[i + 1] = SIMD4<Float>(track.at(time))
         }
         if operation == .shimmer { SurfaceShimmer.prepare(&uniforms, time: time) }
+        if let tapeGrayscale {
+            // The tracking head moves once per field. Reduce oscillators in
+            // double precision so the scan stays smooth during long sessions.
+            let t = time * Double(uniforms[1].x).clamped(to: -128...128)
+            let split = Double(uniforms[5].x).clamped(to: 0...0.1)
+            func wobble(_ rate: Double, _ amplitude: Double) -> Double {
+                let p = 0.5 + 0.25 * sin(t * rate)
+                return split * amplitude * p * p * (3 - 2 * p)
+            }
+            let green = wobble(22, 0.0019)
+            uniforms[4].y = Float(0.005 * split + green)
+            uniforms[4].z = Float(-0.004 * split - green)
+            uniforms[5].y = Float(wobble(14, 0.0021) - wobble(26, 0.0017) - 0.0065 * split)
+            uniforms[5].z = Float(0.0045 * split)
+            let scan = t * Double(uniforms[7].x)
+            uniforms[6].y = Float(scan - floor(scan))
+            let pulse = max(0, sin(t))
+            uniforms[6].z = Float(0.02 * pulse * pulse * pulse * pulse) * uniforms[4].x
+            uniforms[1].y = Float(t - floor(t))
+            uniforms[11].y = Float(tapeGrayscale.at(time).x)
+        }
         if operation == .shake, pulseAudio != nil {
             // Audio replaces the oscillator. Applying it to strength would
             // square the signal and leave the artwork moving during silence.
@@ -1265,45 +1291,79 @@ final class SurfaceRenderer {
         return fract((p.x + p.y) * p.z);
     }
 
-    // VHS alters midtones with spatially correlated noise. Keep its signal
-    // separate from the independent, additive film grain operation.
-    float4 tapeSample(texture2d<float> source, texture2d<float> noiseMap,
-                      float2 uv, float2 extent, constant float4 *u) {
-        constexpr sampler edge(coord::normalized, address::clamp_to_edge, filter::linear);
-        constexpr sampler tile(coord::normalized, address::repeat, filter::linear);
-        float4 original = source.sample(edge,uv);
-        float strength = clamp(u[2].x * u[0].z,-4.0,4.0);
-        if (strength == 0 || original.a == 0) return original;
-        float amount = saturate(abs(strength));
-        float t = u[0].y * u[1].x;
-        float width = clamp(u[6].x, 0.0, 8.0);
-        float row = floor(uv.y * extent.y / max(1.0, width));
-        float2 phase = float2(row, floor(t * u[7].x * 24));
-        float wander = (grain(phase) - 0.5) * clamp(u[4].x,-8.0,8.0) * min(width,1.0);
-        float2 center = uv + float2(wander * 0.01 * amount, 0.0);
-        float2 offset = float2(clamp(u[5].x,-16.0,16.0) * 3.0 * amount / extent.x, 0.0);
-        // Distort the signal, keeping the shape of the layer. Each colour
-        // channel may come from a texel with different coverage.
-        float4 r = source.sample(edge,center+offset);
-        float4 g = source.sample(edge,center);
-        float4 b = source.sample(edge,center-offset);
-        float3 signal = float3(r.r,g.g,b.b) / max(float3(r.a,g.a,b.a), 0.000001f);
-        float2 p = uv * extent / max(1.0, abs(u[3].x)*16.0) + floor(t*24.0);
-        float2 f = smoothstep(0.0,1.0,fract(p));
-        float2 cell = floor(p);
-        float noise;
-        if (int(u[0].w) & 2) {
-            noise = noiseMap.sample(tile,p/128.0).r;
-        } else {
-            noise = mix(mix(grain(cell),grain(cell+float2(1,0)),f.x),
-                        mix(grain(cell+float2(0,1)),grain(cell+1),f.x),f.y);
-        }
-        float3 levels = saturate(signal);
-        signal += (strength * (0.12 * (noise - 0.5) - 0.05)) * levels * (1.0 - levels);
-        return float4(signal * original.a, original.a);
+    \(blendLibrary)
+
+    // Both film grain and tape noise use two overlapping fields. Keep the
+    // repeats isotropic and anchor both at the top left of the image.
+    float4 filmCoordinates(float2 uv, float2 extent, float scale, float phase) {
+        float2 density = float2(extent.x / extent.y, 1) * clamp(scale, 0.001f, 1024.0f);
+        float2 drift = phase * float2(1, -1);
+        float2 local = uv - float2(0, 1);
+        return float4((local + drift) * density, (local - 2.5f * drift) * (0.52f * density));
     }
 
-    \(blendLibrary)
+    // Tape heads filter straight color independently of coverage. Dividing
+    // after filtering would turn a fractionally covered edge fully bright.
+    float4 tapeHead(texture2d<float> source, float2 uv) {
+        constexpr sampler edge(coord::normalized, address::clamp_to_edge, filter::linear);
+        float4 sample = source.sample(edge, uv);
+        if (sample.a <= 0 || sample.a >= 1) return sample;
+        constexpr sampler point(coord::pixel, address::clamp_to_edge, filter::nearest);
+        float2 p = uv * float2(source.get_width(), source.get_height()) - 0.5;
+        float2 origin = floor(p) + 0.5;
+        float4 a = source.sample(point, origin);
+        float4 b = source.sample(point, origin + float2(1, 0));
+        float4 c = source.sample(point, origin + float2(0, 1));
+        float4 d = source.sample(point, origin + 1);
+        float3 top = mix(a.rgb / max(a.a, 1e-6f), b.rgb / max(b.a, 1e-6f), fract(p.x));
+        float3 bottom = mix(c.rgb / max(c.a, 1e-6f), d.rgb / max(d.a, 1e-6f), fract(p.x));
+        return float4(mix(top, bottom, fract(p.y)), sample.a);
+    }
+
+    float4 tapeSample(texture2d<float> source, texture2d<float> noiseMap,
+                      float2 uv, float2 extent, constant float4 *u, float mask) {
+        constexpr sampler edge(coord::normalized, address::clamp_to_edge, filter::linear);
+        constexpr sampler tile(coord::normalized, address::repeat, filter::linear);
+        float strength = clamp(u[2].x * u[0].z, 0.0f, 4.0f);
+        if (strength == 0 || mask == 0) return source.sample(edge, uv);
+        float4 coords = filmCoordinates(uv, extent, u[3].x, u[1].y);
+        // Two differently stretched noise tiles produce horizontal dropout
+        // streaks. A third, row-only lookup shifts the whole scan line.
+        float2 coarse = coords.zw * float2(0.01f, 2);
+        float2 a = noiseMap.sample(tile, coords.xy * float2(0.1f, 10)).rg;
+        float2 b = noiseMap.sample(tile, coarse).rg;
+        float line = noiseMap.sample(tile, float2(u[1].y, coarse.y)).r;
+        float tracking = line >= 0.9f ? u[8].x * 0.005f : 0;
+        float distance = abs(1 - uv.y - u[6].y);
+        float band = u[6].x > 0 ? 1 - smoothstep(0.0f, 0.01f * u[6].x, distance) : 0;
+        float displacement = tracking + band * strength * u[6].z;
+        float chroma = clamp(u[5].x, 0.0f, 4.0f);
+        float separation = 0.1f * strength * pow(chroma, 1.2f) * (a.x * a.y * b.x * b.y);
+        float4 primary = tapeHead(source, uv + float2(mask * (displacement + separation), 0));
+        if (primary.a <= 0) return primary;
+        float2 head = uv + float2(displacement, 0);
+        float4 green = tapeHead(source, head + u[4].yz);
+        float4 blue = tapeHead(source, head + u[5].yz);
+        float3 signal = float3(primary.r, green.g, blue.b);
+
+        float3 first = noiseMap.sample(tile, coords.xy).rgb;
+        float3 second = noiseMap.sample(tile, coords.zw).gbr;
+        if (u[11].y != 0) {
+            float3 luma(0.299f, 0.587f, 0.114f);
+            first = float3(dot(luma, first));
+            second = float3(dot(luma, second));
+        }
+        float3 grainField = saturate(first * second);
+        float3 blended = blendRGB(signal, grainField, int(clamp(u[11].x, 0.0f, 32.0f)));
+        signal = mix(signal, blended, 0.1f) + 0.1f * smoothstep(0.7f, 1.0f, grainField);
+        float gate = pow(max(0.0001f, u[9].x), 0.2f) * min(a.x, b.x);
+        if (u[3].x >= 0.001f && gate >= 0.9f) {
+            float dropout = a.y * b.y;
+            signal += dropout * (u[10].x != 0 ? 1 - 2 * signal : float3(1));
+        }
+        return float4(primary.a * max(float3(0), mix(primary.rgb, signal, mask * strength)), primary.a);
+    }
+
     \(SynthFilmGrain.source)
     \(SynthTintWave.source)
 
@@ -1442,13 +1502,8 @@ final class SurfaceRenderer {
     // the width of a square pixel block. Keep the field isotropic.
     float3 filmSignal(float2 uv, float2 extent, constant float4 *u, texture2d<float> map) {
         constexpr sampler repeatNoise(coord::normalized, address::repeat, filter::linear);
-        float2 density = float2(extent.x / extent.y, 1) * clamp(u[3].x, 0.001f, 1024.0f);
-        // The fields scroll in opposite directions, repeating each second.
-        // Project their phase in editor coordinates before applying the aspect.
-        float2 drift = fract(u[0].y * u[1].x) * float2(1,-1);
-        float2 local = uv - float2(0,1);
-        float2 pos = (local + drift) * density;
-        float2 second = (local - 2.5f * drift) * (0.52f * density);
+        float4 coords = filmCoordinates(uv, extent, u[3].x, fract(u[0].y * u[1].x));
+        float2 pos = coords.xy, second = coords.zw;
         float3 signal, detail;
         if (int(u[0].w) & 2) {
             signal = map.sample(repeatNoise, pos).rgb;
@@ -1665,9 +1720,8 @@ final class SurfaceRenderer {
                 float4 mixed = spatial(uv,source,maps[0],maps[1],u,color);
                 if (all(isfinite(mixed))) color = clamp(mixed,0.0f,64.0f);
             } else if (i == 0 && int(u[0].x) == 12) {
-                float4 vhs = tapeSample(source,maps[1],uv,extent,u);
                 float weight = (int(u[0].w) & 1) ? saturate(maps[0].sample(edge,uv).r) : 1;
-                color = mix(color, vhs, weight);
+                color = tapeSample(source, maps[1], uv, extent, u, weight);
             } else if (!isWarp(int(u[0].x)) && int(u[0].x) != 7) {
                 float4 changed = pointColor(positions[i],extent,color,u,maps[3*i],maps[3*i+1]);
                 if (all(isfinite(changed))) color = clamp(changed,0.0,64.0);
@@ -1965,7 +2019,8 @@ final class SurfaceRenderer {
             result.a = base.a + (1-base.a) * ray.a;
             weight = 1;
         } else if (mode == 12) {
-            result = tapeSample(source,map,uv,extent,u);
+            result = tapeSample(source, map, uv, extent, u, weight);
+            weight = 1;
         } else if (mode == 13) {
             result = pointColor(uv, extent, base, u, mask, map);
             weight = 1;
@@ -2195,7 +2250,10 @@ final class SurfaceRenderer {
             float2 center = uv, split;
             float scale = 0.01f * strength;
             float fade = saturate(u[1].x);
-            float2 radius = uv - u[3].xy;
+            // The editor measures centers and angles from the top edge.
+            // Reflect both the origin and the direction of rotation in CI.
+            float2 origin(u[3].x, 1.0f - u[3].y);
+            float2 radius = uv - origin;
             if (u[5].x == 3) {
                 // The two lens curvatures have different magnitudes. Apply
                 // their mean to the midpoint and their difference to the split.
@@ -2204,13 +2262,13 @@ final class SurfaceRenderer {
                 center = 0.5f + lens + 6 * bend;
                 split = 14 * bend;
             } else if (u[5].x == 1) {
-                float2 axis(-v.y, v.x);
+                float2 axis(-v.y, -v.x);
                 split = axis * scale * mix(1.0f, 2 * abs(dot(radius,axis)), fade);
             } else {
                 float distance = scale * (fade + (1 - fade) / (2 * length(radius) + 0.0002f));
                 if (u[5].x == 2) {
-                    center = u[3].xy + radius * cos(distance);
-                    split = float2(-radius.y, radius.x) * sin(distance);
+                    center = origin + radius * cos(distance);
+                    split = float2(radius.y, -radius.x) * sin(distance);
                 } else {
                     split = radius * distance;
                 }

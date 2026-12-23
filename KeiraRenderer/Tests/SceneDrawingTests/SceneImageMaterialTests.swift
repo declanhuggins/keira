@@ -186,22 +186,41 @@ final class SceneImageMaterialTests: XCTestCase {
         try requireMeshOutput()
         let url = directory.appendingPathComponent("scene.json")
         try Data("{}".utf8).write(to: url)
+        // A fixed noise map makes the dropout and channel positions repeatable.
+        let gray = CGFloat(128) / 255
+        let noise = CIImage(color: CIColor(red: gray, green: gray, blue: gray))
+            .cropped(to: CGRect(origin: .zero, size: size))
+        let display = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        try context.writePNGRepresentation(of: noise, to: directory.appendingPathComponent("gray.png"),
+                                           format: .RGBA8, colorSpace: display)
         let resources = SceneResources(try SceneArchive(manifestURL: url))
-        let bounds = CGRect(origin: .zero, size: size)
-        let right = CIImage(color: .white).cropped(to: CGRect(x: 12, y: 0, width: 12, height: 24))
+        let bounds = CGRect(x: 0, y: 0, width: 1280, height: 24)
+        let right = CIImage(color: .white).cropped(to: CGRect(x: 640, y: 0, width: 640, height: 24))
         let source = right.composited(over: CIImage(color: .clear).cropped(to: bounds))
-        func sample(_ strength: Double, x: Int) throws -> [UInt8] {
-            let pass: Object = ["constantshadervalues": ["strength": strength, "chromatic": 1, "distortionstrength": 0]]
+        func render(_ strength: Double) throws -> CIImage {
+            let pass: Object = ["textures": [NSNull(), "gray.png"],
+                                "constantshadervalues": ["strength": strength, "chromatic": 1,
+                                                        "distortionstrength": 0, "tracking": 0, "artifacts": 0]]
             let effect = try SurfaceEffect(kind: .vhs, passes: [pass], bindings: Bindings([:]), resources: resources)
-            let result = try effect.apply(to: source, time: 0, spectrum: [], pointer: .zero, previousLayers: [:])
+            return try effect.apply(to: source, time: 0, spectrum: [], pointer: .zero, previousLayers: [:])
+        }
+        func sample(_ result: CIImage, x: Int) -> [UInt8] {
             var rgba = [UInt8](repeating: 0, count: 4)
             context.render(result, toBitmap: &rgba, rowBytes: 4, bounds: CGRect(x: x, y: 12, width: 1, height: 1),
-                           format: .RGBA8, colorSpace: nil)
+                           format: .RGBA8, colorSpace: display)
             return rgba
         }
-        XCTAssertEqual(try sample(0, x: 12), [255, 255, 255, 255])
-        XCTAssertEqual(try sample(1, x: 12), [255, 255, 0, 255])
-        XCTAssertEqual(try sample(1, x: 11), [0, 0, 0, 0])
+        let plain = try render(0), separated = try render(1)
+        XCTAssertEqual(sample(plain, x: 640), [255, 255, 255, 255])
+        XCTAssertEqual(sample(plain, x: 639), [0, 0, 0, 0])
+        // On a 1280-pixel desktop the primary sample moves the edge by
+        // 8.13 pixels. Its coverage also gates the other two channels.
+        XCTAssertEqual(sample(separated, x: 630), [0, 0, 0, 0])
+        XCTAssertEqual(sample(separated, x: 632), [255, 0, 0, 255])
+        let edge = sample(separated, x: 631)
+        XCTAssertEqual(Int(edge[3]), 33, accuracy: 2)
+        XCTAssertEqual(Int(edge[0]), 4, accuracy: 2)
+        XCTAssertEqual(Int(sample(separated, x: 640)[2]), 52, accuracy: 8)
     }
 
     func testImageOpacityOnlyFadesItsOwnPaintWhileGroupOpacityAndVisibilityPropagate() throws {

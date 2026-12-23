@@ -19,9 +19,13 @@ Keira separates four claims:
 
 Unpacking is optional and is never required for playback.
 
-Embedded still images in TEX files generate mip levels when the renderer
-requests them for minification. Animated textures and sprite sheets keep
-their frame boundaries. Direct-draw light shafts apply coverage once, in
+Flat image layers without effects can retain the first smaller PNG in a
+packed TEX file for minification. Each dimension halves and rounds down
+to at least one pixel. This preserves the artist's coverage on translucent
+details. The optional images share up to 32 MiB of the decoded texture
+budget. When no suitable level is available, the renderer generates mip
+levels as needed. Animated textures and sprite sheets keep their frame
+boundaries. Direct-draw light shafts apply coverage once, in
 the shader, for both linear and radial projections. Shine accounts for coverage
 already baked into the material when extracting and recombining rays, including
 translucent texels on layers set to full opacity. Copy-background passes stay
@@ -293,8 +297,12 @@ give different controls the same uniform name. For example, foliage uses
 with metadata on only one stage still inherits that metadata on the other.
 The composite shader also binds authored tint, opacity and sampling offset
 when their material annotations occur only in a shared shader include.
-The VHS pass recovers each displaced color channel using that sample's
-alpha before adding noise. It reapplies the original coverage once so
+The VHS pass uses two scrolling noise fields, a row offset for tracking
+and a moving distortion band. Dropouts can brighten or invert the signal.
+The exact streaks and timing are approximate. The pass recovers straight
+color before interpolating each displaced channel. Color beneath zero
+alpha can be lost when the source is premultiplied. The primary sample's
+coverage moves with the red channel and gates the combined signal so
 later shine passes cannot amplify noise on transparent pixels.
 Shine separates emitted light from surface opacity at the transparent
 edge of a sprite. It fades in recovered surface color over the first
@@ -363,8 +371,14 @@ image placement unchanged.
 
 Particle emitter transforms consume animated node channels before script
 writes. Parent and child sphere emitters sample on their active axes,
-then apply direction weights. A nonzero sign component selects a
-hemisphere and its magnitude scales the spread on that axis. A unit-duration
+then apply direction weights. Exported `sphererandom` emitters default
+to the XY plane. With the default exponent and no cone, the radius
+follows a uniform ball projected onto the active axes. The emitter maps
+that radius into the authored distance range before applying axis weights.
+With three active axes a flat camera sees the XY projection of the
+resulting 3D point. Exported perspective sprites retain their opacity
+as they approach the camera, up to the near clipping plane.
+A nonzero sign component selects a hemisphere. A unit-duration
 sprite sheet with no animation settings advances once over the particle
 lifetime. Explicitly timed sheets keep their own clock.
 
@@ -375,11 +389,13 @@ lights attached to a puppet inherit the evaluated bone transform.
 The instance playback rate advances elapsed particle time. Zero stops the
 clock before any initial burst. Continuous emitters with fixed playback,
 emission, count and spawn opacity can run their full authored pre-roll
-before playback scaling. This applies to exported emitters without a gust,
-burst, delay or duration. Continuous gusts and loose scenes normally scale
-their pre-roll by the playback rate. They use the full pre-roll if it
-covers the shortest particle lifetime and scaling would eliminate all
-initial births. Timed bursts and animated clocks keep their scaled pre-roll.
+before playback scaling. This applies to exported emitters, including
+gusts, without a burst, delay or duration. Independent children in an
+exported system inherit the layer's playback rate unless they have their
+own instance settings. Loose scenes normally scale pre-roll by the playback
+rate. They use the full pre-roll if it covers the shortest particle lifetime
+and scaling would eliminate all initial births. Timed bursts and animated
+clocks keep their scaled pre-roll.
 
 An alpha oscillator with an omitted maximum rises to full opacity, even
 with a custom minimum. A direct instance rate link to the reserved
@@ -424,14 +440,21 @@ An exported particle color picker shifts both endpoints of a color change
 by the same HSV offset from the fixed spawn swatch or opening color.
 The emitter interpolates the resulting RGB values over particle age and
 applies the instance tint to the sprite. For a random spawn color range,
-the emitter approximates its spread around the picker and tints the sprite
-again at draw time.
+the picker shifts both endpoints by the HSV difference from their RGB
+midpoint. Each particle samples the shifted gradient with one interpolation
+weight across all channels and receives the instance tint at draw time.
 
 Particle sprites and event children pass half extents to the vertex stream.
 Emitter launch speed includes the system instance speed and, for event children,
-the parent instance speed. Both paths apply the authored `lifetimerandom`
+the parent instance speed. Exported emitters apply instance speed to gravity
+as well. Their sprite trails can shrink to zero length at rest unless an
+explicit minimum is set. Both paths apply the authored `lifetimerandom`
 exponent to the uniform sample before mapping it to the lifetime range.
 An omitted event child probability defaults to one. Explicit zero disables it.
+
+Exported `sizechange`, `alphachange` and `colorchange` operators default
+to an end value of zero. The instance size scales both the initial diameter
+and the `sizechange` range, including the period before the ramp starts.
 
 Audio-reactive particle emitters vary the continuous spawn rate with the
 mean of their selected 64-band spectrum range and the authored response
@@ -563,9 +586,12 @@ roughness. Roughness 0 and 1 keep the unmodified waves. At roughness 2, the
 eighth-power response boosts peaks and suppresses small displacements.
 A layer's Shake effect evaluates its own authored shader.
 
-The parallax origin follows the shaken camera using the authored delay.
-Layer depth scales the resulting translation. Layers at zero depth receive
-the camera offset alone.
+In exported scenes the pointer and the shaken camera use the same parallax
+delay. At 60 Hz each step covers `(3 - delay) / 18` of the remaining
+distance. Other frame rates use the equivalent elapsed-time decay. An
+omitted delay defaults to 0.1, zero responds immediately, and 3 holds the
+initial position. Layer depth scales the resulting translation. Layers at
+zero depth receive the camera offset alone.
 
 Effects receive the smoothed camera parallax position in Y-up coordinates
 through `g_ParallaxPosition`. Image layer motion uses screen-space transforms.
@@ -625,10 +651,13 @@ Direct text links accept text input and string choices. A slider or checkbox
 linked to the text itself keeps the authored fallback. The same slider can
 still control a numeric field such as point size.
 
-For simple, vertically centered single-line labels using local font files,
+For simple, vertically centered single-line labels using local font files
+or `systemfont_` aliases,
 the renderer measures point size on a 1/64-point grid at 300 dpi. It uses
 whole-pixel advances including pair adjustments, aligns the final visible
-edge, and centers the baseline using the font ascent. Scripted builds use
+edge, and centers the baseline using the font ascent. When substituting
+Menlo for Consolas it also matches the Windows character cell width.
+Scripted builds use
 the [shared rasterizer](../KeiraRenderer/Sources/SceneFontRaster/) for
 supported Latin text. It samples hinted masks with a half-texel offset
 on each axis whose centered extent is odd. Negative bearings contribute
@@ -752,7 +781,9 @@ from the center and fades through the feather band. Foliage Sway and Pulse
 read independent noise channels before opacity can affect interpolation.
 
 Depth Parallax uses the smoothed camera position with mouse influence and
-camera shake. An absent depth texture places the artwork at the far plane.
+camera shake. Rotated and mirrored image layers project the two screen
+directions into texture space and normalize each direction independently.
+An absent depth texture places the artwork at the far plane.
 The opacity mask controls the distance along the viewing ray, so even a
 masked background retains the camera translation. Flat artwork preserves
 fractional placement through the final mip sample.
@@ -842,8 +873,14 @@ own pivots. For fractional placement near native size, the Metal compositor
 uses cubic interpolation on opaque effect detail and linear coverage at
 transparent boundaries.
 
+Color Grading applies brightness before contrast, which pivots around
+mid-gray in display RGB. Opacity scales both the adjustment and its blend
+with the original color. Source coverage further limits the correction.
+Display gamma follows the adjustment.
+
 Chromatic Aberration supports expansion, directional, radial and barrel
-offsets and all three channel pairs. The effect preserves the source matte.
+offsets and all three channel pairs. Centers and angles use the layer's
+top-left coordinate system. The effect preserves the source matte.
 Film Grain combines two moving noise fields, applies the exponent, then
 uses the selected blend mode (soft light by default). Fused and standalone
 passes use the same mask and blending calculation.

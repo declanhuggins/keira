@@ -106,8 +106,11 @@ final class SceneResources {
                 switch alias.lowercased() {
                 case "consolas": (family, substitute) = ("Consolas", "Menlo")
                 case "comicsans": (family, substitute) = ("Comic Sans MS", "Chalkboard SE")
-                case "cambria": (family, substitute) = ("Cambria", "Georgia")
+                // Calendar digits in the editor sit on a common baseline.
+                // Charter's lining figures preserve that shape and advance.
+                case "cambria": (family, substitute) = ("Cambria", "Charter-Roman")
                 case "arial": (family, substitute) = ("Arial", "Helvetica")
+                case "segoeui": (family, substitute) = ("Segoe UI", "Arial")
                 default: (family, substitute) = (alias, "Helvetica")
                 }
                 let size = SceneGlyphLine.emSize(points: pointSize)
@@ -115,7 +118,11 @@ final class SceneResources {
                 let actual = CTFontCopyFamilyName(requested) as String
                 let matched = actual.caseInsensitiveCompare(family) == .orderedSame ||
                     (CTFontCopyPostScriptName(requested) as String).caseInsensitiveCompare(family) == .orderedSame
-                return (matched ? requested : CTFontCreateWithName(substitute as CFString, size, nil), nil)
+                if matched { return (requested, nil) }
+                // A Consolas cell advances 1126/2048 em. Menlo's 1233-unit
+                // cell otherwise enlarges both clocks and fixed-width tables.
+                let fallbackSize = substitute == "Menlo" ? size * 1126 / 1233 : size
+                return (CTFontCreateWithName(substitute as CFString, fallbackSize, nil), nil)
             }
             return (CTFontCreateWithName(name as CFString, pointSize, nil), nil)
         }
@@ -220,6 +227,10 @@ final class SceneResources {
     }
 
     func image(_ path: String) throws -> Texture {
+        try image(path, allowAuthoredMip: false)
+    }
+
+    private func image(_ path: String, allowAuthoredMip: Bool) throws -> Texture {
         if let existing = textures[path] { return existing }
         var remaining = Self.textureBudget - decodedBytes
         let texture: Texture
@@ -229,7 +240,8 @@ final class SceneResources {
             }
         }
         switch try archive.visual(at: path, decodedByteLimit: remaining, preferredDivisor: textureDivisor,
-                                  maximumDimension: maximumDimension, additionalMipLimit: remainingMipBytes) {
+                                  maximumDimension: maximumDimension,
+                                  additionalMipLimit: allowAuthoredMip ? remainingMipBytes : 0) {
         case let .texture(frames):
             texture = try Texture(decoded: frames, remaining: &remaining)
             if let mip = frames.halfSizeImage { remainingMipBytes -= mip.bytesPerRow * mip.height }
@@ -294,8 +306,11 @@ final class SceneResources {
         }
     }
 
-    func material(_ path: String, bindings: Bindings, instance: Object? = nil, imageLayer: Bool = false) throws -> Material {
-        guard path.lowercased().hasSuffix(".json") else { return Material(texture: try image(path)) }
+    func material(_ path: String, bindings: Bindings, instance: Object? = nil, imageLayer: Bool = false,
+                  allowAuthoredMip: Bool = false) throws -> Material {
+        guard path.lowercased().hasSuffix(".json") else {
+            return Material(texture: try image(path, allowAuthoredMip: allowAuthoredMip))
+        }
         let model = try json(path)
         try model.rejectActive(["puppet", "mesh", "puppetwarp", "bones", "animationlayers"])
         let material: Object
@@ -450,7 +465,7 @@ final class SceneResources {
         let lit = try bindings.scalar(flags, lighting, litShaders.contains(shader) ? 1 : 0) != 0
         let base: Texture
         if let name = textures.first as? String, !name.isEmpty {
-            base = try image(name)
+            base = try image(name, allowAuthoredMip: allowAuthoredMip)
         } else if solid || litShaders.contains(shader) {
             base = Texture(CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 1, height: 1)))
         } else {
@@ -764,7 +779,8 @@ struct Material {
         let rows = try bindings.scalar(object, "limitrows") == 0
             ? nil : bindings.track(object, "maxrows", .white)
         let ellipsis = try rows != nil && bindings.scalar(object, "limituseellipsis") != 0
-        let freeLabel = name.contains("/") && vertical == "center" &&
+        let isSceneFont = name.contains("/") || name.lowercased().hasPrefix("systemfont_")
+        let freeLabel = isSceneFont && vertical == "center" &&
             !limited && object["blockalign"] as? Bool != true &&
             object["opaquebackground"] as? Bool != true
         // Padding is a transparent border for the effect chain. It does not

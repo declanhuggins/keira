@@ -530,6 +530,30 @@ final class SceneDrawingTests: XCTestCase {
         XCTAssertThrowsError(try Track(.zero, timeline: timeline, width: 1, relative: false))
     }
 
+    func testExportedParallaxResponseToPointerStep() throws {
+        // The marker starts at x=320. A quarter-screen move should settle
+        // at x=160. Sample at 100 ms, before the slower responses settle.
+        let output = CGSize(width: 640, height: 80)
+        let marker: Object = ["image": "red.png", "size": "4 4", "origin": "320 40 0",
+                              "parallaxDepth": "1 1"]
+        let targets: [(Double?, Int)] = [(nil, 216), (0.0, 160), (0.01, 214), (0.1, 216), (0.4, 223), (1.2, 245), (2.0, 274),
+                                         (2.4, 291), (3.0, 320)]
+        for (delay, x) in targets {
+            var general: Object = ["orthogonalprojection": ["width": 640, "height": 80],
+                                   "cameraparallax": true, "cameraparallaxamount": 1,
+                                   "cameraparallaxmouseinfluence": 1]
+            if let delay { general["cameraparallaxdelay"] = delay }
+            let doc: Object = ["camera": ["eye": "0 0 1", "up": "0 1 0"],
+                               "general": general, "objects": [marker]]
+            let file = try write("scene.json", doc)
+            let scene = try SceneComposition(archive: SceneArchive(manifestURL: file))
+            _ = try scene.frame(at: 0, size: output, pointer: nil)
+            let pointer = CGPoint(x: 0.75, y: 0.5)
+            let frame = try scene.frame(at: 0.1, size: output, pointer: pointer)
+            XCTAssertEqual(pixel(frame, x, 40), [255, 0, 0, 255], "delay \(String(describing: delay))")
+        }
+    }
+
     func testExportedParallaxPreservesReverseGainAndSettlesIndependentlyOfFrameRate() throws {
         let marker: Object = ["image": "red.png", "size": "4 4", "origin": "50 40 0"]
         let options: Object = ["orthogonalprojection": ["width": 100, "height": 80],
@@ -542,7 +566,8 @@ final class SceneDrawingTests: XCTestCase {
             let pointer = CGPoint(x: 0, y: 0.5)
             var frame = try scene.frame(at: 0, size: size, pointer: nil)
             for tick in 1...steps {
-                let time = (2 * log(2.0) / 7.5) * Double(tick) / Double(steps)
+                // A delay of 2 has a measured half-life of 202 ms.
+                let time = 0.202 * Double(tick) / Double(steps)
                 frame = try scene.frame(at: time, size: size, pointer: pointer)
             }
             XCTAssertEqual(pixel(frame, 35, 40), [255, 0, 0, 255])
@@ -1220,6 +1245,54 @@ extension SceneDrawingTests {
         XCTAssertEqual(try sample(0.5, mask: "white.png"), 120, accuracy: 2)
     }
 
+    func testChromaticAberrationUsesTopLeftCentersAndAngles() throws {
+        try requireMetal()
+        let resources = SceneResources(try SceneArchive(manifestURL: write("scene.json", [:])))
+        let bounds = CGRect(x: 0, y: 0, width: 200, height: 200)
+        let dot = CIImage(color: .white).cropped(to: CGRect(x: 100, y: 100, width: 1, height: 1))
+        let source = dot.composited(over: CIImage(color: .black).cropped(to: bounds))
+        func frame(_ mode: Int) throws -> CIImage {
+            let props: Object = ["ui_editor_properties_center": "0.5 0.75", "ui_editor_properties_direction": 0,
+                                 "ui_editor_properties_strength": mode == 1 ? 1 : 4,
+                                 "ui_editor_properties_center_falloff": mode == 1 ? 0 : 1]
+            let pass: Object = ["constantshadervalues": props, "combos": ["MODE": mode]]
+            let effect = try SurfaceEffect(kind: .fringe, passes: [pass], bindings: Bindings([:]), resources: resources)
+            return try effect.apply(to: source, time: 0, spectrum: [], pointer: .zero, previousLayers: [:])
+        }
+        XCTAssertGreaterThan(pixel(try frame(0), 100, 98)[0], 225)
+        XCTAssertGreaterThan(pixel(try frame(1), 100, 102)[0], 250)
+        XCTAssertGreaterThan(pixel(try frame(2), 98, 100)[0], 225)
+    }
+
+    func testVHSSplitsChannelsAcrossAnEdgeAndTracksDropoutPolarity() throws {
+        try requireMetal()
+        let neutral = CIImage(color: CIColor(red: 0.5, green: 0.5, blue: 0.5))
+            .cropped(to: CGRect(x: 0, y: 0, width: 16, height: 16))
+        try context.writePNGRepresentation(of: neutral, to: directory.appendingPathComponent("neutral.png"),
+                                           format: .RGBA8, colorSpace: XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)))
+        let resources = SceneResources(try SceneArchive(manifestURL: write("scene.json", [:])))
+        let bounds = CGRect(x: 0, y: 0, width: 1280, height: 32)
+        let left = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 640, height: 32))
+        let image = left.composited(over: CIImage(color: .black).cropped(to: bounds))
+        func render(_ noise: String, split: Double, invert: Bool = true) throws -> CIImage {
+            let values: Object = ["strength": noise == "neutral.png" ? 1.73 : 1,
+                                  "chromatic": split, "distortionstrength": 0, "tracking": 0]
+            let pass: Object = ["constantshadervalues": values, "textures": [NSNull(), noise],
+                                "combos": ["INVERTARTIFACTS": invert ? 1 : 0]]
+            let tape = try SurfaceEffect(kind: .vhs, passes: [pass], bindings: Bindings([:]), resources: resources)
+            return try tape.apply(to: image, time: 0, spectrum: [], pointer: .zero, previousLayers: [:])
+        }
+        let aligned = try render("neutral.png", split: 0)
+        XCTAssertEqual(pixel(aligned, 639, 16), [255, 255, 255, 255])
+        XCTAssertEqual(pixel(aligned, 640, 16), [0, 0, 0, 255])
+        let separated = try render("neutral.png", split: 0.23)
+        XCTAssertLessThan(pixel(separated, 638, 16)[0], 2)
+        XCTAssertGreaterThan(pixel(separated, 638, 16)[1], 253)
+        XCTAssertGreaterThan(pixel(separated, 640, 16)[2], 253)
+        XCTAssertLessThan(pixel(try render("white.png", split: 0), 500, 16)[0], 2)
+        XCTAssertGreaterThan(pixel(try render("white.png", split: 0, invert: false), 500, 16)[0], 253)
+    }
+
     func testPackedFilmGrainUsesRGBIndependentlyOfAlpha() throws {
         try requireMetal()
         let resources = SceneResources(try SceneArchive(manifestURL: write("scene.json", [:])))
@@ -1648,13 +1721,42 @@ extension SceneDrawingTests {
         let url = try write("scene.json", ["objects": [base]])
         let resources = try SceneResources(SceneArchive(manifestURL: url))
         let clock = try resources.font("systemfont_consolas", pointSize: 33, text: nil)
-        XCTAssertEqual(CTFontGetSize(clock.face), SceneGlyphLine.emSize(points: 33), accuracy: 0.01)
+        let sample = NSAttributedString(string: "12:47", attributes: [
+            NSAttributedString.Key(kCTFontAttributeName as String): clock.face
+        ])
+        let clockLine = CTLineCreateWithAttributedString(sample)
+        let width = CTLineGetTypographicBounds(clockLine, nil, nil, nil)
+        XCTAssertEqual(width, 5 * SceneGlyphLine.emSize(points: 33) * 1126 / 2048, accuracy: 0.1)
         XCTAssertTrue(CTFontGetSymbolicTraits(clock.face).contains(.traitMonoSpace))
         XCTAssertNil(clock.data)
+        let calendar = try resources.font("systemfont_cambria", pointSize: 22, text: "13")
+        var digits = Array("13".utf16)
+        var glyphs = [CGGlyph](repeating: 0, count: 2)
+        XCTAssertTrue(CTFontGetGlyphsForCharacters(calendar.face, &digits, &glyphs, 2))
+        var bounds = [CGRect](repeating: .zero, count: 2)
+        CTFontGetBoundingRectsForGlyphs(calendar.face, .horizontal, &glyphs, &bounds, 2)
+        XCTAssertEqual(bounds[0].minY, bounds[1].minY, accuracy: 3)
         let label = try resources.font("systemfont_arial", pointSize: 12, text: "Label")
         XCTAssertEqual(CTFontGetSize(label.face), 50, accuracy: 0.01)
         let raw = try resources.font("Helvetica", pointSize: 12, text: "Label")
         XCTAssertEqual(CTFontGetSize(raw.face), 12, accuracy: 0.01)
+    }
+
+    func testCenteredSystemFontUsesTheSceneLabelBaseline() throws {
+        let url = try write("scene.json", ["objects": [base]])
+        let resources = try SceneResources(SceneArchive(manifestURL: url))
+        let font = try resources.font("systemfont_arial", pointSize: 22, text: "RIVER")
+        let sample = NSAttributedString(string: "RIVER", attributes: [
+            NSAttributedString.Key(kCTFontAttributeName as String): font.face
+        ])
+        let line = CTLineCreateWithAttributedString(sample)
+        let label = try XCTUnwrap(SceneGlyphLine(line, text: "RIVER", font: font.face, alignment: "center"))
+        let material = try Material.text(
+            ["text": "RIVER", "font": "systemfont_arial", "pointsize": 22, "verticalalign": "center"],
+            bindings: Bindings([:]), resources: resources, hidden: true
+        )
+        let image = try XCTUnwrap(material.caption).image()
+        XCTAssertEqual(image.extent.size, label.size)
     }
 
     func testSceneGlyphsUsePointUnitsKerningAndTheLastVisibleEdge() throws {

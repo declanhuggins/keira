@@ -419,6 +419,16 @@ final class WebWallpaperRendererTests: XCTestCase {
                 <html><head><style>code { font-family: Georgia; }</style></head>
                 <body id="keira-test">isolated<pre>00000000</pre><code>example</code><script>
                 window.localFacesAtLayout = Array.from(document.fonts, face => face.family);
+                window.numeralWidths = ['condensed', 'normal'].map(stretch => {
+                  const probe = document.createElement('span');
+                  probe.style.cssText = 'position:absolute;white-space:nowrap;font:700 80px/1 Bahnschrift';
+                  probe.style.fontStretch = stretch;
+                  probe.textContent = '0231:456789';
+                  document.body.append(probe);
+                  const width = probe.offsetWidth;
+                  probe.remove();
+                  return width;
+                });
                 window.wallpaperPropertyListener = {
                   setPaused(value) { document.body.dataset.paused = String(value); }
                 };
@@ -471,6 +481,13 @@ final class WebWallpaperRendererTests: XCTestCase {
             let faces = try await webView.evaluateJavaScript("window.localFacesAtLayout") as? [String]
             XCTAssertTrue(faces?.contains("Bahnschrift") == true)
             XCTAssertTrue(faces?.contains("Consolas") == true)
+            let measurements = try await webView.evaluateJavaScript("window.numeralWidths") as? [Int]
+            let widths = try XCTUnwrap(measurements)
+            XCTAssertEqual(widths.count, 2)
+            if let condensed = widths.first, let normal = widths.last {
+                XCTAssertGreaterThan(condensed, 0)
+                XCTAssertLessThan(condensed, normal)
+            }
             let result = try await webView.evaluateJavaScript(
                 "[globalThis.__keiraNetworkIsolation, typeof RTCPeerConnection, typeof webkitRTCPeerConnection, typeof WebTransport, typeof Worker, typeof SharedWorker, globalThis.__keiraAnimationFrameController?.framesPerSecond].join(',')"
             ) as? String

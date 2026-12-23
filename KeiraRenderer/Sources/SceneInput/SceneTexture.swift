@@ -268,7 +268,8 @@ enum SceneTexture {
            max(width, height) <= maximumDimension, let image = images.first {
             let next = levels[0][1]
             let spare = min(additionalMipLimit, available - image.bytesPerRow * image.height)
-            if next.width * 2 == width, next.height * 2 == height, next.width * next.height * 4 <= spare,
+            if next.width == max(1, width / 2), next.height == max(1, height / 2),
+               next.width * next.height * 4 <= spare,
                next.decodedSize == nil, isRaster(next.bytes),
                let decoded = try? raster(next.bytes, budget: spare, embedded: true),
                decoded.frames.isEmpty, let half = decoded.images.first,

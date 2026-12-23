@@ -31,6 +31,7 @@ private struct ParticleEmission {
     let schedule: ParticleSchedule?
     private(set) var liveCount: Track?
     let playback: Track?
+    var clockScale: Double
 
     init(_ overrides: Object, bindings: Bindings) throws {
         speed = try bindings.scalar(overrides, "speed", 1)
@@ -38,6 +39,18 @@ private struct ParticleEmission {
             playback = try bindings.track(overrides, "rate", .white)
         } else {
             playback = nil
+        }
+        // "rate" in the desktop property namespace is the built-in playback
+        // percentage. Only a direct link to that key has this meaning.
+        let setting = overrides["rate"] as? Object
+        let link = setting?["user"]
+        let descriptor = link as? Object
+        let key = link as? String ?? descriptor?["name"] as? String
+        let builtIn = key == "rate" && descriptor?["condition"] == nil && setting?["condition"] == nil
+        if playback != nil {
+            clockScale = 1
+        } else {
+            clockScale = try builtIn ? 100 : max(0, bindings.scalar(overrides, "rate", 1))
         }
         if let setting = overrides["count"] as? Object, let animation = setting["animation"] as? Object {
             try setting.rejectActive(["script"])
@@ -146,9 +159,9 @@ struct SpriteSystem {
             guard style == "sprite", try renderers[1].text("name").lowercased() == "spritetrail" else {
                 throw SceneDrawingError.unsupported("combined particle renderers")
             }
-            trail = try SpriteTrail(renderers[1], bindings: bindings)
+            trail = try SpriteTrail(renderers[1], bindings: bindings, exported: exported)
         } else {
-            trail = try style == "spritetrail" ? SpriteTrail(renderer, bindings: bindings) : nil
+            trail = try style == "spritetrail" ? SpriteTrail(renderer, bindings: bindings, exported: exported) : nil
         }
         guard trail != nil || ["sprite", "spriterenderer", "renderersprite", "rope", "ropetrail"].contains(style) else {
             throw SceneDrawingError.unsupported("particle renderer \(style)")
@@ -178,7 +191,10 @@ struct SpriteSystem {
         let hasPicker = appearance["colorn"] != nil
         colorTrack = try bindings.track(appearance, hasPicker ? "colorn" : "color", .white, count: 3)
         guard (0...1000).contains(sizeTrack.at(0).x) else { throw SceneDrawingError.budget("particle size") }
-        let controls = try inheritedEmission ?? ParticleEmission(overrides, bindings: bindings)
+        var controls = try inheritedEmission ?? ParticleEmission(overrides, bindings: bindings)
+        // Independent exported children share the parent's playback rate.
+        // Loose child definitions retain their local fixed-rate clock.
+        if !exported, inheritedEmission != nil { controls.clockScale = 1 }
         childScope = stream?.childScope ?? 0
         let stream = try stream ?? ParticleStream.standalone(layer, bindings: bindings)
         let opacityTimeline = opacityTrack.usesSceneTimeline ? opacityTrack : nil
@@ -283,15 +299,20 @@ private struct SpriteEmitter {
         return Vector(raw.x / scale, raw.y / scale, raw.z / scale, 1)
     }
 
+    private static func shifted(_ rgb: Vector, by offset: Vector) -> Vector {
+        let hsv = rgb.rgbToHSV() + offset
+        return Vector(hsv.x, hsv.y.clamped(to: 0...1), hsv.z.clamped(to: 0...1), 0).hsvToRGB()
+    }
+
     private struct Change {
         private(set) var start: Vector
         private(set) var end: Vector
         let first: Double
         let last: Double
 
-        init(_ item: Object, bindings: Bindings) throws {
+        init(_ item: Object, bindings: Bindings, exported: Bool) throws {
             start = try bindings.vector(item, "startvalue", .white)
-            end = try bindings.vector(item, "endvalue", .white)
+            end = try bindings.vector(item, "endvalue", exported ? .zero : .white)
             first = try bindings.scalar(item, "starttime").clamped(to: 0...1)
             last = try bindings.scalar(item, "endtime", 1).clamped(to: first...1)
         }
@@ -306,13 +327,9 @@ private struct SpriteEmitter {
         // difference. Their RGB interpolation then runs over particle age.
         func recolored(from swatch: Vector, to picker: Vector) -> Self {
             let offset = picker.rgbToHSV() - swatch.rgbToHSV()
-            func shifted(_ rgb: Vector) -> Vector {
-                let hsv = rgb.rgbToHSV() + offset
-                return Vector(hsv.x, hsv.y.clamped(to: 0...1), hsv.z.clamped(to: 0...1), 0).hsvToRGB()
-            }
             var result = self
-            result.start = shifted(start)
-            result.end = shifted(end)
+            result.start = SpriteEmitter.shifted(start, by: offset)
+            result.end = SpriteEmitter.shifted(end, by: offset)
             return result
         }
     }
@@ -379,7 +396,9 @@ private struct SpriteEmitter {
     private let offset: Vector
     private let anchor: ParticleAnchor?
     private let directions: Vector
-    private let singleAxis: Bool
+    private let axisCount: Int
+    private let volumeSphere: Bool
+    private let exported: Bool
     private let distance: Range
     private let radialSpeed: Range
     private let clockScale: Double
@@ -393,6 +412,7 @@ private struct SpriteEmitter {
     private let speedMultiplier: Double
     private let lifetimeMultiplier: Double
     private var fixedSwatch: Vector?
+    private var pickerGradient: Range?
     private var tintAtSpawn = false
     private let editorAngles: Bool
     private var lifetime = Range(Vector(repeating: 1))
@@ -438,6 +458,7 @@ private struct SpriteEmitter {
         default: throw SceneDrawingError.unsupported("particle emitter \(name)")
         }
         let flags = Int(exactly: try bindings.scalar(spec, "flags")) ?? 0
+        self.exported = exported
         worldGravity = flags & 1 != 0
         usesPerspective = flags & 4 != 0
         // Older exported presets omit emitter IDs, including presets that
@@ -449,8 +470,11 @@ private struct SpriteEmitter {
         anchor = try anchorID == 0 ? nil : ParticleAnchor(id: anchorID, points: spec.particleControlPoints(),
                                                          bindings: bindings)
         offset = try bindings.vector(emission, emission["offset"] == nil ? "origin" : "offset")
-        directions = try bindings.vector(emission, "directions", .white)
-        singleAxis = [directions.x, directions.y, directions.z].count(where: { $0 != 0 }) == 1
+        // Exported sphere emitters default to a disk, including when
+        // perspective is enabled. Depth requires an explicit Z weight.
+        let exportedSphere = exported && name == "sphererandom"
+        directions = try bindings.vector(emission, "directions", exportedSphere ? Vector(1, 1, 0, 0) : .white)
+        axisCount = [directions.x, directions.y, directions.z].count(where: { $0 != 0 })
         // Legacy projects may use arbitrary signed magnitudes. Only
         // direction matters; they must never scale the spawn radius.
         let rawSign = try bindings.vector(emission, "sign")
@@ -471,6 +495,7 @@ private struct SpriteEmitter {
         // their origin. Explicit minima preserve asymmetric ranges.
         distance = !sphere && emission.present("distancemin") == nil
             ? Range(low: -span.high, high: span.high, exponent: span.exponent) : span
+        volumeSphere = exportedSphere && cone == 0 && span.exponent == 1 && span.low.x >= 0 && span.high.x >= span.low.x
         radialSpeed = try Range(emission, bindings: bindings, prefix: "speed")
         seed = stream.seed(emitter: index)
         speedMultiplier = controls.speed
@@ -478,19 +503,8 @@ private struct SpriteEmitter {
         schedule = controls.schedule
         liveCount = controls.liveCount.map(ParticleCountHistory.init)
         lifetimeMultiplier = try bindings.scalar(overrides, "lifetime", 1)
-        // "rate" in the desktop property namespace is the built-in playback
-        // percentage. Only a direct link to that key has this meaning.
-        let setting = overrides["rate"] as? Object
-        let link = setting?["user"]
-        let descriptor = link as? Object
-        let key = link as? String ?? descriptor?["name"] as? String
-        let builtIn = key == "rate" && descriptor?["condition"] == nil && setting?["condition"] == nil
         playback = controls.playback
-        if controls.playback != nil {
-            clockScale = 1
-        } else {
-            clockScale = try builtIn ? 100 : max(0, bindings.scalar(overrides, "rate", 1))
-        }
+        clockScale = controls.clockScale
         rate = try bindings.scalar(emission, "rate", 10) * count
         // A continuous emitter can stop adding visible puffs while the old
         // ones finish their own fades. A single burst still fades as a unit.
@@ -520,11 +534,14 @@ private struct SpriteEmitter {
                 // picker and tints the sprite a second time, even without an
                 // alpha override. Keep the gradient's variation around that
                 // swatch rather than multiplying by the old hue.
+                pickerGradient = nil
                 tintAtSpawn = hasPicker && low != high && (exported || overrides.present("alpha") != nil)
                 if tintAtSpawn, exported {
-                    let spread = (high - low) * 0.5
                     fixedSwatch = nil
-                    color = Range(low: .white - spread, high: .white + spread, exponent: bounds.exponent)
+                    pickerGradient = Range(low: low, high: high, exponent: bounds.exponent)
+                    // Cache the interpolation weight so changing the picker
+                    // also recolors an already recorded ballistic burst.
+                    color = Range(low: .zero, high: .white, exponent: bounds.exponent)
                 } else if tintAtSpawn, (overrides["alpha"] as? Object)?.present("animation") != nil {
                     fixedSwatch = nil
                     color = Range(.white)
@@ -566,7 +583,9 @@ private struct SpriteEmitter {
             switch name {
             case "movement":
                 guard gravity == nil else { continue }
-                gravity = try bindings.vector(item, "gravity")
+                // On desktop, instance speed scales the displacement from
+                // gravity just as it scales the initial launch velocity.
+                gravity = try bindings.vector(item, "gravity") * (exported ? speedMultiplier : 1)
                 drag = try bindings.scalar(item, "drag")
             case "remapvalue":
                 remaps.append(try ParticleRemap(item, bindings: bindings))
@@ -582,9 +601,9 @@ private struct SpriteEmitter {
             case "alphafade":
                 fadeIn = try bindings.scalar(item, "fadeintime", 0.5).clamped(to: 0...1)
                 fadeOut = try bindings.scalar(item, "fadeouttime", 0.5).clamped(to: 0...1)
-            case "sizechange": sizeChange = try Change(item, bindings: bindings)
-            case "colorchange": colorChange = try Change(item, bindings: bindings)
-            case "alphachange": alphaChange = try Change(item, bindings: bindings)
+            case "sizechange": sizeChange = try Change(item, bindings: bindings, exported: exported)
+            case "colorchange": colorChange = try Change(item, bindings: bindings, exported: exported)
+            case "alphachange": alphaChange = try Change(item, bindings: bindings, exported: exported)
             case "angularmovement":
                 angularDrag = try bindings.scalar(item, "drag")
                 angularForce = try bindings.vector(item, "force").z
@@ -610,7 +629,7 @@ private struct SpriteEmitter {
             && scaledWarmup * rate < 1 && warmup * rate >= 1
         let prepopulate = playback == nil && schedule == nil && liveCount == nil && birthOpacity == nil
             && burst == 0 && duration == 0 && emissionDelay == 0 && clockScale > 0
-            && ((exported && gusts.isEmpty) || missingGeneration)
+            && (exported || missingGeneration)
         delay = emissionDelay - (prepopulate ? warmup : scaledWarmup)
         if !remaps.isEmpty && gravity == nil { throw SceneDrawingError.unsupported("remap without movement") }
         let maxCount = try bindings.scalar(spec, "maxcount", 1000)
@@ -682,7 +701,7 @@ private struct SpriteEmitter {
     /// skip the scheduler and random draws, even after seeking backwards.
     private func drawBurst(_ launches: [ParticleBursts.Launch], elapsed: Double, travel: ParticleTravel,
                            acceleration: Vector, transform: CGAffineTransform, spriteScale: Double,
-                           sizeMultiplier: Double, opacityMultiplier: Double, colorMultiplier: Vector,
+                           sizeMultiplier: Double, opacityMultiplier: Double, colorMultiplier: Vector, colorOffset: Vector,
                            colorChange: Change?, trail: SpriteTrail?, source: SpriteBatch.Source, batch: SpriteBatch) throws -> Bool {
         let force = SIMD2(acceleration.x, acceleration.y)
         let displacement = force * travel.acceleration
@@ -712,7 +731,7 @@ private struct SpriteEmitter {
             let scale = diameter * spriteScale / source.size.x
             guard let matrix = placement(center: center, tangent: tangent, mid: source.center,
                                          scale: scale, angle: angle, trail: trail) else { continue }
-            let tint = item.color * colorMultiplier * (colorChange?.at(progress) ?? .white)
+            let tint = (item.color * colorMultiplier + colorOffset) * (colorChange?.at(progress) ?? .white)
             if try batch.append(source, matrix, tint, alpha) { drawn = true }
         }
         return drawn
@@ -784,11 +803,25 @@ private struct SpriteEmitter {
         let extent = source.extent
         let ropeSink = rope == nil ? nil : batch?.append ?? sink
         let opacityMultiplier = appearance.opacity
-        let sizeMultiplier = appearance.size
+        var sizeMultiplier = appearance.size
         guard sizeMultiplier.isFinite, sizeMultiplier <= 1000 else { throw SceneDrawingError.budget("particle size") }
         if !events.enabled && (sizeMultiplier <= 0 || (birthOpacity == nil && opacityMultiplier <= 0)) { return false }
+        // Desktop applies instance size to both the initial diameter and
+        // the size-change range, even before the ramp begins.
+        if exported, sizeChange != nil, sizeMultiplier > 0 { sizeMultiplier *= appearance.size }
         var colorMultiplier = appearance.tint
-        if tintAtSpawn { colorMultiplier *= colorMultiplier }
+        var colorOffset = Vector.zero
+        if let pickerGradient {
+            // The picker replaces the RGB midpoint. Shift both endpoints
+            // by the corresponding HSV difference before interpolation,
+            // then apply the ordinary instance tint once more.
+            let midpoint = (pickerGradient.low + pickerGradient.high) * 0.5
+            let shift = appearance.tint.rgbToHSV() - midpoint.rgbToHSV()
+            let low = Self.shifted(pickerGradient.low, by: shift)
+            let high = Self.shifted(pickerGradient.high, by: shift)
+            colorOffset = low * colorMultiplier * appearance.brightness
+            colorMultiplier *= high - low
+        } else if tintAtSpawn { colorMultiplier *= colorMultiplier }
         if let fixedSwatch {
             // Preserve the authored 8-bit swatch while the picker matches it.
             let differs = (0..<3).contains { abs(fixedSwatch[$0] - colorMultiplier[$0]) > 1.0 / 255 }
@@ -861,7 +894,7 @@ private struct SpriteEmitter {
             return try drawBurst(items, elapsed: elapsed, travel: burstTravel, acceleration: gravity + wind,
                                  transform: transform, spriteScale: spriteScale, sizeMultiplier: sizeMultiplier,
                                  opacityMultiplier: opacityMultiplier, colorMultiplier: colorMultiplier,
-                                 colorChange: colorChange, trail: trail, source: page, batch: batch)
+                                 colorOffset: colorOffset, colorChange: colorChange, trail: trail, source: page, batch: batch)
         }
         if let prior = cache?.samples(for: identity, instance: instance) { return try renderBurst(prior) }
         let record = cache != nil && elapsed < min(lifetime.low.x, lifetime.high.x) * lifetimeMultiplier
@@ -910,11 +943,26 @@ private struct SpriteEmitter {
             position = distance.sample(&random)
             let heading: Vector
             if sphere {
+                if volumeSphere, distance.high.x > distance.low.x {
+                    // Desktop emitters project a uniform unit ball onto
+                    // the enabled axes, then scale that radius between the
+                    // authored bounds. Invert the projected radius CDFs
+                    // without changing any later random samples.
+                    let width = distance.high.x - distance.low.x
+                    let t = ((position.x - distance.low.x) / width).clamped(to: 0...1)
+                    let radius: Double
+                    switch axisCount {
+                    case 1: radius = 2 * sin(asin(t) / 3)
+                    case 2: radius = sqrt(1 - pow(1 - t, 2.0 / 3))
+                    default: radius = cbrt(t)
+                    }
+                    position.x = distance.low.x + width * radius
+                }
                 // The cone narrows around positive X. Preserve the sampled
                 // heading even at zero radius so a point emitter can spray.
                 let draw = random.next()
                 var direction: Vector
-                if singleAxis {
+                if axisCount == 1 {
                     // A line has only two headings. Projecting a disk onto
                     // it shrinks the sampled radius, even below distancemin.
                     let side = draw < 0.5 ? -1.0 : 1.0
@@ -923,17 +971,27 @@ private struct SpriteEmitter {
                     let angle = cone == 0 ? 2 * .pi * draw : .pi * (2 * draw - 1) * (1 - cone)
                     direction = Vector(cos(angle), sin(angle), 0, 0)
                 }
-                if !singleAxis, (world != nil || lens != nil || mote != nil) && directions.z != 0 {
+                if axisCount > 1, (volumeSphere || world != nil || lens != nil || mote != nil) && directions.z != 0 {
                     // A full sphere has uniform polar height. A two-axis
                     // emitter stays on its authored disk.
                     if directions.x != 0 && directions.y != 0 {
                         // Adding depth to a 2D layer must not reshuffle its
                         // sampled size, color and velocity initializers.
-                        let height = 2 * (lens == nil ? random.next() : motion.next()) - 1
+                        let height: Double
+                        if lens != nil {
+                            height = 2 * motion.next() - 1
+                        } else if world != nil || mote != nil {
+                            height = 2 * random.next() - 1
+                        } else {
+                            // A flat camera still sees the XY projection
+                            // of an explicitly three-dimensional launch.
+                            var polar = ParticleRandom(state: key ^ 0x9E3779B97F4A7C15)
+                            height = 2 * polar.next() - 1
+                        }
                         let ring = sqrt(max(0, 1 - height * height))
                         direction = Vector(direction.x * ring, direction.y * ring, height, 0)
                         let inner = distance.low.x, outer = distance.high.x
-                        if outer > inner, inner >= 0 {
+                        if !volumeSphere, outer > inner, inner >= 0 {
                             let t = (position.x - inner) / (outer - inner)
                             position.x = cbrt(inner * inner * inner * (1 - t) + outer * outer * outer * t)
                         }
@@ -1071,7 +1129,7 @@ private struct SpriteEmitter {
             let gain = birthOpacity?.at(max(0, time - elapsedAge / clockScale)).x ?? opacityMultiplier
             var alpha = opacity.scalar(&random) * gain * modulation.alpha * (alphaChange?.at(progress).x ?? 1)
             alpha *= fade(at: progress)
-            let tint = color.sampleColor(&random) * colorMultiplier * (colorChange?.at(progress) ?? .white)
+            let tint = (color.sampleColor(&random) * colorMultiplier + colorOffset) * (colorChange?.at(progress) ?? .white)
             if let rope {
                 let width = diameter * spriteScale
                 if let length = rope.history {
@@ -1111,7 +1169,9 @@ private struct SpriteEmitter {
                                                    transform: transform, output: output) else { continue }
                 center = visible.placement
                 tangent = visible.velocity
-                alpha *= visible.opacity
+                // Exported particles retain coverage as they approach
+                // the eye. Projection still clips at the near plane.
+                if !exported { alpha *= visible.opacity }
             } else {
                 center = CGAffineTransform(a: transform.a, b: transform.b, c: transform.c, d: transform.d,
                     tx: transform.tx + (transform.a * position.x + transform.c * position.y),

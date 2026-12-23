@@ -9,6 +9,25 @@ import XCTest
 final class SceneLayerSamplingTests: XCTestCase {
     private let context = CIContext(options: [.workingColorSpace: NSNull(), .cacheIntermediates: false])
 
+    func testDepthParallaxProjectsEachScreenDirectionIntoLayerUV() {
+        let point = CGPoint(x: 0.625, y: 0.625)
+        func project(_ transform: CGAffineTransform) -> CGPoint {
+            SceneComposition.depthPointer(point, transform: transform, size: CGSize(width: 320, height: 180))
+        }
+        let offset = CGAffineTransform(translationX: 460, y: 220)
+        XCTAssertEqual(project(offset.scaledBy(x: 2, y: 2)), point)
+        XCTAssertEqual(project(offset.scaledBy(x: -3, y: 3)), CGPoint(x: 0.375, y: 0.625))
+        XCTAssertEqual(project(offset.scaledBy(x: 0, y: 1)), point)
+
+        // Values inferred from displacement at five constant depth levels.
+        let rotated = project(offset.rotated(by: 0.4).scaledBy(x: 3, y: 3))
+        XCTAssertEqual(rotated.x, 0.6287, accuracy: 0.001)
+        XCTAssertEqual(rotated.y, 0.5469, accuracy: 0.001)
+        let stretched = project(offset.rotated(by: 0.2).scaledBy(x: 3, y: 2))
+        XCTAssertEqual(stretched.x, 0.619, accuracy: 0.001)
+        XCTAssertEqual(stretched.y, 0.565, accuracy: 0.001)
+    }
+
     /// Alternating two-pixel bands distinguish a trilinear sample from either
     /// bilinear filtering at the original resolution or a single mip.
     private func stripes() -> CIImage {

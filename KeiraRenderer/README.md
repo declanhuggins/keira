@@ -116,13 +116,15 @@ Clouds sample two independently scrolling fields with separate repeat
 scales. The second sample turns a quarter turn. Coverage controls the
 color ramp and the optional alpha output. Smoothness selects a mip level
 of the supplied or local cloud texture. Scenes without a cloud texture
-use procedural noise. Film grain
-reads packed noise channels independently of transparency. Layer bloom
-preserves the source silhouette, with approximate falloff for the
-multilevel filter.
+use procedural noise. Film grain reads packed noise channels independently
+of transparency. VHS uses the same scrolling fields for grain, plus
+tracking, channel offsets and dropout streaks. The timing of individual
+streaks is approximate. Layer bloom preserves the source silhouette, with
+approximate falloff for the multilevel filter.
 
-Minified still images in packed scenes can use authored PNG mip levels
-when the estimated texture budget has room. Optional levels share a
+Minified still images in packed scenes can use an authored half-size PNG
+to preserve translucent detail. Flat layers without effects can request
+this level when loading artwork. Optional levels share a
 32 MiB allowance inside the decoded texture budget. Loose scenes skip
 the reservation. Fractional placement preserves linear interpolation
 at the image boundary and clips padding outside the projected quad.

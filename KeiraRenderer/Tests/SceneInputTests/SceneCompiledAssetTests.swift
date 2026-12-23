@@ -105,6 +105,20 @@ final class SceneCompiledAssetTests: XCTestCase {
         XCTAssertEqual(mip.width, 32)
         let bytes = try XCTUnwrap(mip.dataProvider?.data) as Data
         XCTAssertEqual(Int(bytes[3]), 64, accuracy: 1)
+
+        // An odd level rounds down on each successive mip. Keep the
+        // unrounded dimensions for positioning the layer on the canvas.
+        var odd = Data("TEXV0005\0TEXI0001\0".utf8) + words(0, 2, 128, 128, 65, 65, 0)
+        odd += Data("TEXB0003\0".utf8) + words(1, 13, 2)
+        odd += try level(65, alpha: 0.75)
+        odd += try level(32, alpha: 0.25)
+        try directory.write("odd.tex", odd)
+        guard case let .texture(frames) = try archive.visual(at: "odd", additionalMipLimit: half) else {
+            return XCTFail("Expected a still")
+        }
+        XCTAssertEqual(frames.logicalSize, CGSize(width: 65, height: 65))
+        XCTAssertEqual(frames.halfSizeImage?.width, 32)
+        XCTAssertEqual(frames.halfSizeImage?.height, 32)
     }
 
     func testPackageBudgetPreflightAndThumbnailPreserveAlphaAndLogicalSize() throws {
