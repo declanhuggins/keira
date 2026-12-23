@@ -136,6 +136,34 @@ final class SceneImageMaterialTests: XCTestCase {
         XCTAssertGreaterThan(try sample(0.1)[0], plain[0])
     }
 
+    func testRayThresholdsUsePointLitImageBeforeCasting() throws {
+        try requireMeshOutput()
+        let color = CIColor(red: 49.0 / 255, green: 49.0 / 255, blue: 49.0 / 255)
+        let art = CIImage(color: color).cropped(to: CGRect(origin: .zero, size: size))
+        try context.writePNGRepresentation(of: art, to: directory.appendingPathComponent("gray.png"), format: .RGBA8,
+                                           colorSpace: XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)))
+        let point: Object = ["light": "lpoint", "origin": "12 12 10.575", "radius": 31.25, "intensity": 6.83]
+        func surface(_ effects: [Object]) throws -> SceneComposition {
+            try scene("genericimage4", maps: ["gray.png"], flags: ["LIGHTING": 1, "REFLECTION": 1],
+                      parameters: [:], lights: [point], effects: effects, ambient: "0.3 0.3 0.3")
+        }
+        let plain = try surface([])
+        let center = try pixel(plain), edge = try pixel(plain, x: 1)
+        // A uniform 49-gray panel falls on opposite sides of the gate
+        // after illumination. Only red receives the extracted highlight.
+        for name in ["shine", "godrays"] {
+            let gate: Object = ["constantshadervalues": ["raythreshold": 0.23, "noiseamount": 0]]
+            let cast: Object = ["constantshadervalues": ["color": "1 0 0", "raylength": 0,
+                                                         "rayintensity": name == "shine" ? 0.1375 : 0.55]]
+            let blur: Object = ["constantshadervalues": ["blurscale": "0 0"]]
+            let image = try surface([["file": "effects/\(name)/effect.json", "passes": [gate, cast, blur, blur, [:]]]])
+            let result = try pixel(image)
+            XCTAssertGreaterThan(Int(result[0]), Int(center[0]) + 20, name)
+            XCTAssertEqual(Int(result[1]), Int(center[1]), accuracy: 2, name)
+            XCTAssertEqual(Int(try pixel(image, x: 1)[0]), Int(edge[0]), accuracy: 2, name)
+        }
+    }
+
     func testPackedEmissionCompetesWithDirectLightAndPreservesAmbient() throws {
         try requireMeshOutput()
         func sample(_ emission: Double, lit: Bool, ambient: String = "0.15 0.15 0.15") throws -> Int {
@@ -728,6 +756,24 @@ final class SceneImageMaterialTests: XCTestCase {
         XCTAssertEqual(try pixel(sway, at: .pi / 2, x: 10), [0, 0, 255, 255])
         let noAsset = try movement("foliagesway", settings, ["white.png"])
         XCTAssertEqual(try pixel(noAsset, at: .pi / 2, x: 10), [0, 0, 255, 255])
+    }
+
+    func testFoliageAndPulseSampleNoiseChannelsIndependentlyOfAlpha() throws {
+        let field = CIImage(color: CIColor(red: 1, green: 1, blue: 1, alpha: 0.25))
+            .cropped(to: CGRect(origin: .zero, size: size))
+        try context.writePNGRepresentation(of: field, to: directory.appendingPathComponent("field.png"),
+                                           format: .RGBA8, colorSpace: XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)))
+        let settings: Object = ["speeduv": 1, "strength": 0.95, "phase": 0.5, "ratio": 0.03]
+        let sway = try movement("foliagesway", settings, ["white.png", "field.png"])
+        let opaque = try movement("foliagesway", settings, ["white.png", "white.png"])
+        for x in 6...17 {
+            XCTAssertEqual(try pixel(sway, x: CGFloat(x)), try pixel(opaque, x: CGFloat(x)))
+        }
+        let values: Object = ["amount": 0, "noiseamount": 0.5, "power": 1]
+        let combos: Object = ["PULSEALPHA": 1, "PULSECOLOR": 0]
+        let pulse = try movement("pulse", values, ["field.png"], combos: combos)
+        let reference = try movement("pulse", values, ["white.png"], combos: combos)
+        XCTAssertEqual(try pixel(pulse, x: 6), try pixel(reference, x: 6))
     }
 
     func testReflectionRotatesAfterFlippingAndDefaultsToAdditiveLight() throws {

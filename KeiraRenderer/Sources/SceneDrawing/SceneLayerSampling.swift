@@ -176,7 +176,8 @@ final class SceneLayerSampling {
 
     func place(_ source: CIImage, by transform: CGAffineTransform, croppedTo output: CGRect,
                pageSize: CGSize? = nil) -> CIImage {
-        func direct() -> CIImage { source.placed(by: transform, croppedTo: output) }
+        var clip = output
+        func direct() -> CIImage { source.placed(by: transform, croppedTo: clip) }
         let size = source.extent.size
         guard source.extent.origin == .zero, source.extent == source.extent.integral,
               (2...16_384).contains(size.width), (2...16_384).contains(size.height),
@@ -194,6 +195,16 @@ final class SceneLayerSampling {
         let upper = blend > 0.00001 ? lower + 1 : lower
         guard upper > 0 else { return direct() }
 
+        // Clamp sampling at the edge without extending the quad. Compute
+        // covered pixel centers before adding any padding to the page.
+        if transform.b == 0, transform.c == 0 {
+            let quad = source.extent.applying(transform)
+            let x = ceil(quad.minX - 0.5), y = ceil(quad.minY - 0.5)
+            let width = ceil(quad.maxX - 0.5) - x, height = ceil(quad.maxY - 0.5) - y
+            clip = output.intersection(CGRect(x: x, y: y, width: width, height: height))
+            guard !clip.isEmpty else { return .empty() }
+        }
+
         // A logical crop of an aligned atlas page keeps the page's mip
         // grid. Extend only to the next sampling cell, clamping the missing
         // borders. TEX pixels start at the top left, Core Image at the bottom.
@@ -210,14 +221,14 @@ final class SceneLayerSampling {
                 let y = size.height - height
                 let padded = source.clampedToExtent().cropped(to: CGRect(x: 0, y: y, width: width, height: height))
                     .transformed(by: CGAffineTransform(translationX: 0, y: -y))
-                return place(padded, by: transform.translatedBy(x: 0, y: y), croppedTo: output)
+                return place(padded, by: transform.translatedBy(x: 0, y: y), croppedTo: clip)
             }
         }
 
         // Budget the full pyramid before creating nodes, even if Core Image
         // could prune some tiles. On exhaustion the normal sampler remains
         // available without changing the scene's acceptance or geometry.
-        var pixels: CGFloat = upper == lower ? 0 : output.integral.width * output.integral.height
+        var pixels: CGFloat = upper == lower ? 0 : clip.integral.width * clip.integral.height
         var dimensions = size
         for _ in 0..<upper {
             dimensions = Self.nextSize(dimensions)
@@ -241,15 +252,20 @@ final class SceneLayerSampling {
         }
         func project(_ image: CIImage) -> CIImage {
             let tx = transform.scaledBy(x: size.width / image.extent.width, y: size.height / image.extent.height)
-            let clamp = tx.b == 0 && tx.c == 0 && (abs(tx.a) > 1 || abs(tx.d) > 1)
+            // When an axis-aligned mip starts between pixels, rendering the
+            // integral clip into a Metal texture can snap its first texel
+            // to the clip origin. Keep the fractional edge inside the source
+            // through the final affine sample, even at slight minification.
+            let fractional = tx.tx != tx.tx.rounded() || tx.ty != tx.ty.rounded()
+            let clamp = tx.b == 0 && tx.c == 0 && (fractional || abs(tx.a) > 1 || abs(tx.d) > 1)
             let input = clamp ? image.clampedToExtent().cropped(to: image.extent.insetBy(dx: -1, dy: -1)) : image
-            return input.transformed(by: tx, highQualityDownsample: false).cropped(to: output)
+            return input.transformed(by: tx, highQualityDownsample: false).cropped(to: clip)
         }
         let first = project(fine)
         guard lower != upper else { return first }
         return first.applyingFilter("CIDissolveTransition", parameters: [
             kCIInputTargetImageKey: project(levelImage), kCIInputTimeKey: blend
-        ]).cropped(to: output)
+        ]).cropped(to: clip)
     }
 
     private static func nextSize(_ current: CGSize) -> CGSize {

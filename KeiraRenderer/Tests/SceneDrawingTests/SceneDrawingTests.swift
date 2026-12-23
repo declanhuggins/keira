@@ -49,6 +49,17 @@ final class SceneDrawingTests: XCTestCase {
         return sample
     }
 
+    func testFractionalUnitPlacementInterpolatesLineWithoutExpandingQuad() throws {
+        let bounds = CGRect(x: 0, y: 0, width: 8, height: 8)
+        let line = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 2, width: 8, height: 1))
+        let source = line.composited(over: CIImage(color: .black).cropped(to: bounds))
+            .insertingIntermediate(cache: false)
+        let shifted = source.placed(by: .init(translationX: 0.25, y: 0.75), croppedTo: bounds.insetBy(dx: -1, dy: -1))
+        XCTAssertEqual(shifted.extent, bounds.offsetBy(dx: 0, dy: 1))
+        XCTAssertEqual(Int(pixel(shifted, 4, 2)[0]), 64, accuracy: 2)
+        XCTAssertEqual(Int(pixel(shifted, 4, 3)[0]), 191, accuracy: 2)
+    }
+
     func testModelMaterialLayerOrderTintAndAtomicUpdates() throws {
         try write("model.json", ["material": "material.json"])
         try write("material.json", ["passes": [["textures": ["white.png"], "shader": "genericimage2",
@@ -369,24 +380,40 @@ final class SceneDrawingTests: XCTestCase {
     }
 
     func testShimmerHonorsDelayMapMaskGradientAndStyle() throws {
-        func sample(_ time: Double, mask: String = "white.png", offset: Any = NSNull(),
-                    gradient: Any = NSNull(), style: Int = 0) throws -> [UInt8] {
-            let controls: Object = ["amount": 1, "speed": 1, "delay": 1, "granularity": 0.4,
-                                    "direction": 0, "timescale": 0.25]
+        let colorSpace = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let background = CIImage(color: .blue).cropped(to: CGRect(origin: .zero, size: size))
+        try context.writePNGRepresentation(of: background, to: directory.appendingPathComponent("full-size.png"),
+                                           format: .RGBA8, colorSpace: colorSpace)
+        let stripe = CIImage(color: .white).cropped(to: CGRect(x: 62, y: 0, width: 8, height: 4))
+        let field = stripe.composited(over: CIImage(color: .black)
+            .cropped(to: CGRect(x: 0, y: 0, width: 100, height: 4)))
+        try context.writePNGRepresentation(of: field, to: directory.appendingPathComponent("stripe.png"),
+                                           format: .RGBA8, colorSpace: colorSpace)
+        func sample(_ time: Double, x: Int = 50, y: Int = 40, mask: String = "white.png",
+                    offset: Any = NSNull(), gradient: Any = "stripe.png", style: Int = 0) throws -> [UInt8] {
+            let controls: Object = ["amount": 1, "speed": 0.5, "delay": 2, "granularity": 1,
+                                    "direction": Double.pi / 2, "timescale": 0.25, "width": 0.5]
             let pass: Object = ["constantshadervalues": controls, "combos": ["MODE": style, "BLENDMODE": 9],
                                 "textures": [NSNull(), mask, offset, gradient]]
             var layer = base
+            layer["image"] = "full-size.png"
             layer["effects"] = [["file": "effects/shimmer/effect.json", "passes": [pass]] as Object]
             let scene = try composition([layer])
-            return pixel(try scene.frame(at: time, size: size, pointer: nil), 50, 40)
+            return pixel(try scene.frame(at: time, size: size, pointer: nil), x, y)
         }
-        XCTAssertGreaterThan(try sample(0.5)[0], 230)
-        XCTAssertEqual(try sample(0.5, mask: "blue.png")[0], 0)
-        XCTAssertLessThan(try sample(0.25)[0], 32)
-        XCTAssertGreaterThan(try sample(0.25, offset: "white.png")[0], 230)
-        XCTAssertGreaterThan(try sample(0.25, style: 1)[0], 230)
+        // At a quarter turn, a stripe travels left by half a layer width per second.
+        XCTAssertGreaterThan(try sample(0.31)[0], 230)
+        XCTAssertGreaterThan(try sample(0.31, y: 15)[0], 230)
+        XCTAssertEqual(try sample(0.81)[0], 0)
+        XCTAssertGreaterThan(try sample(0.81, x: 25)[0], 230)
+        XCTAssertEqual(try sample(0.31, mask: "blue.png")[0], 0)
+        XCTAssertEqual(try sample(0.06)[0], 0)
+        XCTAssertGreaterThan(try sample(0.06, offset: "white.png")[0], 230)
+        XCTAssertGreaterThan(try sample(0.63, style: 1)[0], 230)
         XCTAssertEqual(try sample(0.25, gradient: "red.png"), [255, 0, 255, 255])
-        XCTAssertEqual(try sample(1.5, gradient: "white.png"), [0, 0, 255, 255])
+        XCTAssertEqual(try sample(2.31), [0, 0, 255, 255])
+        XCTAssertGreaterThan(try sample(4.31)[0], 230)
+        XCTAssertGreaterThan(try sample(0.31, gradient: NSNull())[0], 230)
     }
 
     func testEditorShakeMovesArtworkWithoutInstalledUtilityTextures() throws {
@@ -408,6 +435,30 @@ final class SceneDrawingTests: XCTestCase {
             return line
         }
         XCTAssertNotEqual(try scan(0), try scan(.pi / 2))
+    }
+
+    func testAudioShakeReplacesClockAndAppliesDirectionalOffsetOnce() throws {
+        try requireMetal()
+        let resources = SceneResources(try SceneArchive(manifestURL: write("scene.json", ["objects": [base]])))
+        let stripe = CIImage(color: .red).cropped(to: CGRect(x: 25, y: 0, width: 50, height: 80))
+        let art = stripe.composited(over: CIImage(color: .blue)).cropped(to: CGRect(origin: .zero, size: size))
+        func red(_ x: Int, time: Double, left: Float, right: Float, direction: Int = 0) throws -> UInt8 {
+            let controls: Object = ["strength": 0.3, "speed": 1, "audiobounds": "0 1",
+                                    "frequencymin": 1, "frequencymax": 1, "audioamount": 1]
+            let pass: Object = ["textures": [NSNull(), "util/white"] as [Any],
+                                "constantshadervalues": controls, "combos": ["AUDIOPROCESSING": 1, "DIRECTION": direction]]
+            var levels = [Float](repeating: 0, count: 128)
+            levels[4] = left
+            levels[68] = right
+            let effect = try SurfaceEffect(kind: .shake, passes: [pass], bindings: Bindings([:]), resources: resources)
+            let output = try effect.apply(to: art, time: time, spectrum: levels, pointer: .zero, previousLayers: [:])
+            return pixel(output, x, 40)[0]
+        }
+        XCTAssertEqual(try red(21, time: .pi / 2, left: 0, right: 1), 0)
+        XCTAssertEqual(try red(21, time: 0, left: 0.5, right: 0), 255)
+        XCTAssertEqual(try red(18, time: 0, left: 0.5, right: 0), 0)
+        XCTAssertEqual(try red(21, time: 0, left: 1, right: 0, direction: 1), 0)
+        XCTAssertEqual(try red(78, time: 0, left: 1, right: 0, direction: 2), 255)
     }
 
     func testAnimatedShakeTracksAndExtendedHandlesAreSeekable() throws {
@@ -627,6 +678,22 @@ extension SceneDrawingTests {
         XCTAssertThrowsError(try MoteProgram.material(pass, resources: resources, bindings: bindings))
         pass["textures"] = ["white.png", "red.png"]
         XCTAssertThrowsError(try MoteProgram.material(pass, resources: resources, bindings: bindings))
+    }
+
+    func testTranslucentParticleOverbrightSaturatesBeforeOpacity() throws {
+        try write("sprite.json", ["passes": [["shader": "genericparticle", "textures": ["white.png"],
+              "blending": "translucent", "constantshadervalues": ["ui_editor_properties_overbright": 5]]]])
+        try write("particle.json", [
+            "material": "sprite.json", "maxcount": 1, "emitter": [["name": "boxrandom", "rate": 4]],
+            "initializer": [["name": "sizerandom", "min": 16] as Object,
+                            ["name": "alpharandom", "min": 0.25] as Object]
+        ])
+        let scene = try composition([base, ["particle": "particle.json", "origin": "30 50 0"]])
+        let image = try scene.frame(at: 0.25, size: size, pointer: nil)
+        let value = pixel(image, 30, 50)
+        XCTAssertEqual(Int(value[0]), 64, accuracy: 2)
+        XCTAssertEqual(Int(value[1]), 64, accuracy: 2)
+        XCTAssertEqual(value[2], 255)
     }
 
     func testMappedParticleTintUpdatesAndRejectsDuplicateAliases() throws {
@@ -865,6 +932,32 @@ extension SceneDrawingTests {
         XCTAssertEqual(try sample(["ui_editor_properties_pulse_bounds": "0 0", "bounds": "1 1"]), 255)
         XCTAssertEqual(try sample(["bounds": "0 0"], flags: ["PULSEALPHA": 0, "PULSECOLOR": 1]), 255)
         XCTAssertEqual(try sample(["bounds": "0 0"], flags: ["PULSEALPHA": 0]), 255)
+    }
+
+    func testRippleSamplesTheOriginalGridAtTheDisplacedPosition() throws {
+        try requireMetal()
+        let black: [UInt8] = [0, 0, 0, 255], white: [UInt8] = [255, 255, 255, 255]
+        let bytes = Data(Array(repeating: black + white + white + black, count: 50 * 160).joined())
+        let rgb = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let stripes = CIImage(bitmapData: bytes, bytesPerRow: 800, size: CGSize(width: 200, height: 160),
+                              format: .RGBA8, colorSpace: rgb)
+        try context.writePNGRepresentation(of: stripes, to: directory.appendingPathComponent("pairs.png"),
+                                           format: .RGBA8, colorSpace: rgb)
+        let slope = CIImage(color: CIColor(red: 1, green: 0.5, blue: 0.5))
+            .cropped(to: CGRect(x: 0, y: 0, width: 16, height: 16))
+        try context.writePNGRepresentation(of: slope, to: directory.appendingPathComponent("slope.png"),
+                                           format: .RGBA8, colorSpace: rgb)
+        // At 2:1 each undistorted pair averages to gray. Sampling half a
+        // source texel to the right resolves alternating white and black.
+        let pass: Object = ["textures": [NSNull(), "white.png", "slope.png"],
+                            "constantshadervalues": ["ripplestrength": 0.05]]
+        let effect: Object = ["file": "effects/waterripple/effect.json", "passes": [pass]]
+        let layer: Object = ["image": "pairs.png", "size": "200 160", "scale": "0.5 0.5 1",
+                             "origin": "50 40 0", "effects": [effect]]
+        let graph = try composition([layer])
+        let output = try graph.frame(at: 0, size: size, pointer: nil)
+        XCTAssertEqual(Int(pixel(output, 50, 40)[0]), 255, accuracy: 2)
+        XCTAssertEqual(Int(pixel(output, 51, 40)[0]), 0, accuracy: 2)
     }
 
     func testReducedRippleFiltersFineDetailsBeforeDisplacingTheSurface() throws {
@@ -1163,15 +1256,19 @@ extension SceneDrawingTests {
         }
         func red(_ clouds: SurfaceEffect, _ t: Double) throws -> Int {
             let image = try clouds.apply(to: backdrop, time: t, spectrum: [], pointer: .zero, previousLayers: [:])
-            return Int(pixel(image, 16, 30)[0])
+            // Stay a texel away from the linear repeat seam in both fields.
+            return Int(pixel(image, 16, 26)[0])
         }
         let clouds = try effect(0)
         XCTAssertFalse(clouds.isStatic)
         XCTAssertEqual(try red(clouds, 0), 255, accuracy: 1)
         XCTAssertEqual(try red(clouds, 1), 0, accuracy: 1)
-        XCTAssertEqual(try red(effect(0, scale: "1 1 0.5 1"), 1), 255, accuracy: 1)
+        // The second field turns a quarter turn. Its vertical scale controls
+        // which side of the strip we sample as the field scrolls.
+        XCTAssertEqual(try red(effect(0, scale: "1 1 1 0.75"), 1), 255, accuracy: 1)
+        XCTAssertEqual(try red(effect(0, scale: "1 1 0.5 1"), 1), 0, accuracy: 1)
         XCTAssertEqual(try red(effect(4), 0), 32, accuracy: 3)
-        XCTAssertEqual(try red(clouds, 2), 255, accuracy: 1)
+        XCTAssertEqual(try red(clouds, 2.5), 255, accuracy: 1)
 
         // Half a vertical repeat must show the top of the field. Reflecting
         // just the velocity selects the opposite half even at time zero.
@@ -1206,6 +1303,10 @@ extension SceneDrawingTests {
         XCTAssertEqual(Int(try sample(["feather": 0.1])[0]), 64, accuracy: 2)
         XCTAssertEqual(Int(try sample(["threshold": 0.5])[0]), 0)
         XCTAssertEqual(Int(try sample([:], ["SHADING": 0])[0]), 128, accuracy: 3)
+        let colors: Object = ["alpha": 0.5, "colorstart": "1 0 0", "colorend": "0 0 1"]
+        let tint = try sample(colors, ["SHADING": 0])
+        XCTAssertEqual(Int(tint[0]), 16, accuracy: 2)
+        XCTAssertEqual(Int(tint[2]), 48, accuracy: 2)
         XCTAssertEqual(Int(try sample([:], ["WRITEALPHA": 1])[3]), 128, accuracy: 3)
     }
 

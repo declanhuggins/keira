@@ -69,7 +69,7 @@ final class VideoWallpaperRendererTests: XCTestCase {
         let tags = try XCTUnwrap(CMFormatDescriptionGetExtensions(corrected) as? [String: Any])
         XCTAssertEqual(tags[rangeKey] as? Bool, true)
         XCTAssertEqual(tags[transferKey] as? String, kCMFormatDescriptionTransferFunction_sRGB as String)
-        XCTAssertEqual(tags[matrixKey] as? String, kCVImageBufferYCbCrMatrix_ITU_R_601_4 as String)
+        XCTAssertEqual(tags[matrixKey] as? String, kCVImageBufferYCbCrMatrix_ITU_R_709_2 as String)
 
         let tagged = try Self.videoDescription(
             width: 1920, height: 1080,
@@ -80,6 +80,18 @@ final class VideoWallpaperRendererTests: XCTestCase {
         let correctedHD = try XCTUnwrap(VideoWallpaperColorPolicy.sdrDescription(for: untaggedHD))
         let hdTags = try XCTUnwrap(CMFormatDescriptionGetExtensions(correctedHD) as? [String: Any])
         XCTAssertEqual(hdTags[matrixKey] as? String, kCVImageBufferYCbCrMatrix_ITU_R_709_2 as String)
+    }
+
+    func testUntaggedMatrixFollowsCodedHeightAtTheSDLimit() throws {
+        let key = kCMFormatDescriptionExtension_YCbCrMatrix as String
+        for (width, height, matrix) in [(1282, 480, kCVImageBufferYCbCrMatrix_ITU_R_601_4),
+                                        (406, 576, kCVImageBufferYCbCrMatrix_ITU_R_601_4),
+                                        (408, 578, kCVImageBufferYCbCrMatrix_ITU_R_709_2)] {
+            let source = try Self.videoDescription(width: Int32(width), height: Int32(height), extensions: [:])
+            let output = try XCTUnwrap(VideoWallpaperColorPolicy.sdrDescription(for: source))
+            let tags = try XCTUnwrap(CMFormatDescriptionGetExtensions(output) as? [String: Any])
+            XCTAssertEqual(tags[key] as? String, matrix as String)
+        }
     }
 
     func testBroadcastAVCRetainsCodedMatrixAndRangeForDesktopPresentation() throws {

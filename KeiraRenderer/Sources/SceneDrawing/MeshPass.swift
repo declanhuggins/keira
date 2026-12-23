@@ -388,7 +388,7 @@ final class MeshPass {
     func render(_ draws: [MeshDraw], size: CGSize, lights: [MeshLight], background: CIImage,
                 ambient: Vector, focalLength: Double, sampling: SceneLayerSampling = SceneLayerSampling(),
                 camera: SceneWorldCamera.View? = nil, time: Double = 0, spectrum: [Float] = [],
-                sky: Vector = .zero, displayBlending: Bool = false) throws -> CIImage {
+                sky: Vector = .zero, displayBlending: Bool = false, imageViewport: CGSize? = nil) throws -> CIImage {
         guard size.width.rounded() == size.width, size.height.rounded() == size.height,
               let buffer = stream.commandBuffer() else { throw SceneDrawingError.invalid("3D viewport") }
         if uploadGeneration != stream.generation {
@@ -567,7 +567,7 @@ final class MeshPass {
             return result
         }
         func projectedSize(_ draw: MeshDraw) -> CGSize? {
-            guard camera == nil, imagePlanes.indices.contains(draw.index), let span = imagePlanes[draw.index],
+            guard imageViewport == nil, camera == nil, imagePlanes.indices.contains(draw.index), let span = imagePlanes[draw.index],
                   draw.posedVertices == nil else { return nil }
             let (x, y, _, origin) = draw.transform.columns
             if draw.perspective && (x.z != 0 || y.z != 0) { return nil }
@@ -654,6 +654,13 @@ final class MeshPass {
                                   draw.imageLighting.rawValue, draw.tileNormals ? 1 : 0),
                 flags: SIMD4(draw.normalEncoding, draw.emissive == nil ? 0 : 1, 0, Float(draw.reflection))
             )
+            if let imageViewport {
+                // Local image effects need the light evaluated in scene space
+                // while retaining the original artwork's entire UV domain.
+                uniforms.eye.x = Float(imageViewport.width / 2)
+                uniforms.eye.y = Float(imageViewport.height / 2)
+                uniforms.viewport.w = -1
+            }
             if reflected, let y = mirrorPlane {
                 var flip = simd_float4x4(diagonal: SIMD4<Float>(1, -1, 1, 1))
                 flip.columns.3.y = 2 * y
@@ -884,7 +891,7 @@ final class MeshPass {
             world.xy -= light.xy * world.z / light.z;
             world.z = 0;
         }
-        float2 normalized = world.xy * 2.0 / p.viewport.xy - 1.0;
+        float2 normalized = p.viewport.w < 0 ? v.uv.xy * 2.0 - 1.0 : world.xy * 2.0 / p.viewport.xy - 1.0;
         float3 a = p.model[0].xyz, b = p.model[1].xyz, c = p.model[2].xyz;
         float3x3 normalMatrix(cross(b,c), cross(c,a), cross(a,b));
         float3 n = normalize(normalMatrix * v.normal.xyz) * sign(dot(a, cross(b,c)));

@@ -119,6 +119,35 @@ final class SceneLayerSamplingTests: XCTestCase {
         XCTAssertEqual(before - sampling.available, 12 * 12 + 6 * 6)
     }
 
+    func testFractionalMipPlacementRetainsSubpixelEdgeInMetalTexture() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Requires Metal") }
+        let source = CIImage(color: .white).cropped(to: CGRect(x: 64, y: 0, width: 73, height: 56))
+            .composited(over: CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: 137, height: 56)))
+        let transform = CGAffineTransform(translationX: 64.75, y: 10).scaledBy(x: 0.25, y: 0.25)
+        let clip = source.extent.applying(transform).integral
+        let result = SceneLayerSampling().place(source, by: transform, croppedTo: clip,
+                                                pageSize: CGSize(width: 160, height: 64))
+        XCTAssertEqual(result.extent, CGRect(x: 65, y: 10, width: 34, height: 14))
+        let format = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: Int(clip.width),
+                                                            height: Int(clip.height), mipmapped: false)
+        format.usage = [.shaderRead, .shaderWrite, .renderTarget]
+        format.storageMode = .shared
+        let texture = try XCTUnwrap(device.makeTexture(descriptor: format))
+        let buffer = try XCTUnwrap(device.makeCommandQueue()?.makeCommandBuffer())
+        let gpu = CIContext(mtlDevice: device, options: [.workingColorSpace: NSNull()])
+        gpu.render(result, to: texture, commandBuffer: buffer, bounds: clip, colorSpace: CGColorSpaceCreateDeviceRGB())
+        buffer.commit()
+        buffer.waitUntilCompleted()
+        XCTAssertEqual(buffer.status, .completed)
+        var sample = SIMD4<UInt8>.zero
+        // The first pixel center, 64.5, falls outside the translated quad.
+        texture.getBytes(&sample, bytesPerRow: 4, from: MTLRegionMake2D(0, 7, 1, 1), mipmapLevel: 0)
+        XCTAssertEqual(sample.w, 0)
+        texture.getBytes(&sample, bytesPerRow: 4, from: MTLRegionMake2D(16, 7, 1, 1), mipmapLevel: 0)
+        // The edge falls at x=16.75 relative to the integral clip.
+        XCTAssertEqual(Int(sample.x), 64, accuracy: 2)
+    }
+
     func testNoScratchForNativeScaleOrOversizedPyramid() {
         let sampling = SceneLayerSampling()
         let before = sampling.available
@@ -248,6 +277,7 @@ final class SceneLayerSamplingTests: XCTestCase {
         XCTAssertEqual(pixel(image, x: 1, y: 2), [255, 0, 0, 255])
         XCTAssertEqual(pixel(image, x: 1, y: 1), [0, 0, 255, 255])
         XCTAssertEqual(pixel(image, x: 2, y: 2), [0, 0, 255, 255])
+        XCTAssertEqual(pixel(image, x: 3, y: 2)[3], 0)
         XCTAssertEqual(budget - sampling.available, 4 * 4)
     }
 

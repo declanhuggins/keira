@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 import CoreImage
+import SceneInput
 
 /// Explicit, fixed image operations shared by stock and packaged effects.
 /// Sampler roles are determined by the operation, never by an authored graph.
@@ -107,6 +108,10 @@ struct WorkshopFilter {
         }
 
         referenceID = sourceID
+        if kind == .nitro, textures[1] == nil, sourceID == nil {
+            do { textures[1] = try resources.image("util/clouds_256") }
+            catch SceneInputError.missing { } // Preserve procedural noise for standalone scenes.
+        }
         let swapped = [.nitro, .contrastbasedsharpness, .dotmatrixmobilefix, .depthmap].contains(kind)
         mask = textures[swapped ? 2 : 1]
         map = textures[swapped ? 1 : 2]
@@ -156,7 +161,7 @@ struct WorkshopFilter {
         } else {
             lens = nil
         }
-        if usesProjectedNoise { _ = try resources.surfaceRenderer() }
+        if usesProjectedNoise || (kind == .nitro && map != nil) { _ = try resources.surfaceRenderer() }
     }
 
     func apply(to input: CIImage, time: Double, pointer: CGPoint, pointerActive: Bool = true,
@@ -177,9 +182,13 @@ struct WorkshopFilter {
         if let lens {
             return try lens.workshopLens(input, frame: frame, flags: flags, mask: mask)
         }
-        if kind == .nitro, let renderer, renderer.texture(for: input) != nil, let noise, map == nil,
-           referenceID == nil, box.origin == .zero, box == box.integral {
-            return try renderer.nitro(input, noise: noise, mask: mask, frame: frame, writeAlpha: (flags["WRITEALPHA"] ?? 0) > 0)
+        if kind == .nitro, let renderer, let noise = map?.frame(at: time) ?? noise,
+           referenceID == nil, box.origin == .zero, box == box.integral,
+           map != nil || renderer.texture(for: input) != nil {
+            return try renderer.nitro(input, noise: noise, mask: mask, frame: frame,
+                                      writeAlpha: (flags["WRITEALPHA"] ?? 0) > 0,
+                                      blend: map == nil ? nil : flags["BLENDMODE"] ?? 22,
+                                      animated: map?.isAnimated == true)
         }
         let result: CIImage
         if let referenceID, previousLayers[referenceID] == nil {

@@ -3,6 +3,22 @@ import XCTest
 @testable import SceneDrawing
 
 final class PulseAudioTests: XCTestCase {
+    func testPulseExportRevisionsKeepIndependentPhaseAndNoiseTiming() {
+        let early = PulseTiming(pair: "d2d7d09e42add3b9045c8ef182ad53e142bac594f89f79acbc3915ed76ad641c")
+        let middle = PulseTiming(pair: "ac951018eece7dd0306eb317e97a8e98f9ecb16b229fba47442ef682c156e316")
+        let current = PulseTiming(pair: nil)
+        XCTAssertEqual(early.defaultNoiseSpeed, 0.1)
+        XCTAssertEqual(middle.defaultNoiseSpeed, 0.5)
+        XCTAssertEqual(early.phaseOffset, .pi / 2)
+        XCTAssertEqual(middle.phaseOffset, early.phaseOffset)
+        XCTAssertEqual(current.phaseOffset, 0)
+        XCTAssertEqual(PulseTiming(pair: "unknown"), current)
+        XCTAssertEqual(early.noiseVelocity(speed: 0.05).x, 0.05)
+        XCTAssertEqual(early.noiseVelocity(speed: 0.05).y, -0.01665, accuracy: 0.000001)
+        XCTAssertEqual(middle.noiseVelocity(speed: 0.05), current.noiseVelocity(speed: 0.05))
+        XCTAssertEqual(current.noiseVelocity(speed: 0.05).x, 0.05 / 12, accuracy: 0.000001)
+    }
+
     func testInclusiveSixteenBandRangeAndChannelSelection() throws {
         var spectrum = [Float](repeating: 0, count: 128)
         spectrum[11] = 1

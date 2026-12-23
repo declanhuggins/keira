@@ -284,8 +284,8 @@ private struct SpriteEmitter {
     }
 
     private struct Change {
-        let start: Vector
-        let end: Vector
+        private(set) var start: Vector
+        private(set) var end: Vector
         let first: Double
         let last: Double
 
@@ -300,6 +300,20 @@ private struct SpriteEmitter {
             if age < first { return start }
             if age >= last { return end }
             return start + (end - start) * ((age - first) / (last - first))
+        }
+
+        // The desktop picker shifts the two endpoints by the same HSV
+        // difference. Their RGB interpolation then runs over particle age.
+        func recolored(from swatch: Vector, to picker: Vector) -> Self {
+            let offset = picker.rgbToHSV() - swatch.rgbToHSV()
+            func shifted(_ rgb: Vector) -> Vector {
+                let hsv = rgb.rgbToHSV() + offset
+                return Vector(hsv.x, hsv.y.clamped(to: 0...1), hsv.z.clamped(to: 0...1), 0).hsvToRGB()
+            }
+            var result = self
+            result.start = shifted(start)
+            result.end = shifted(end)
+            return result
         }
     }
     private struct Range {
@@ -397,6 +411,7 @@ private struct SpriteEmitter {
     private var fadeOut = 1.0
     private var sizeChange: Change?
     private var colorChange: Change?
+    private let colorBasis: Vector?
     private var alphaChange: Change?
     private var angularDrag = 0.0
     private var angularForce: Double?
@@ -501,12 +516,16 @@ private struct SpriteEmitter {
             case "colorrandom":
                 let bounds = try Range(item, bindings: bindings, fallback: .white)
                 let low = Self.pickerRGB(bounds.low), high = Self.pickerRGB(bounds.high)
-                // An explicit opacity override applies the color picker both
-                // to the spawn color and to the rendered sprite. Static
-                // opacity preserves the underlying random range. Animated
-                // opacity replaces it, but still consumes the random draw.
-                tintAtSpawn = hasPicker && low != high && overrides.present("alpha") != nil
-                if tintAtSpawn, (overrides["alpha"] as? Object)?.present("animation") != nil {
+                // A desktop color override moves the spawn swatch to the
+                // picker and tints the sprite a second time, even without an
+                // alpha override. Keep the gradient's variation around that
+                // swatch rather than multiplying by the old hue.
+                tintAtSpawn = hasPicker && low != high && (exported || overrides.present("alpha") != nil)
+                if tintAtSpawn, exported {
+                    let spread = (high - low) * 0.5
+                    fixedSwatch = nil
+                    color = Range(low: .white - spread, high: .white + spread, exponent: bounds.exponent)
+                } else if tintAtSpawn, (overrides["alpha"] as? Object)?.present("animation") != nil {
                     fixedSwatch = nil
                     color = Range(.white)
                 } else if hasPicker && low == high {
@@ -572,11 +591,10 @@ private struct SpriteEmitter {
             default: throw SceneDrawingError.unsupported("particle operator \(name)")
             }
         }
-        // Isolated scalar gusts cover a reference distance over the mean
-        // authored lifetime. Sprite probes give 1.8 s of travel with a
-        // 0.5 s floor. Layer lifetime changes duration independently.
-        // An impulse added to another velocity stays in scene units/s.
-        if velocity.low == .zero, velocity.high == .zero, radialSpeed.low == .zero,
+        colorBasis = exported && hasPicker && !tintAtSpawn ? fixedSwatch ?? colorChange?.start : nil
+        // Exported launch speeds are in scene units per second, including
+        // scalar gusts. Retain the lifetime conversion for loose emitters.
+        if !exported, velocity.low == .zero, velocity.high == .zero, radialSpeed.low == .zero,
            radialSpeed.high == .zero, sequence == nil {
             gustTravelScale = 1.8 / max(0.5, (lifetime.low.x + lifetime.high.x) * 0.5)
         } else {
@@ -584,15 +602,15 @@ private struct SpriteEmitter {
         }
         let maxAge = max(lifetime.low.x, lifetime.high.x) * lifetimeMultiplier
         maximumLifetime = maxAge
-        // Slow continuous effects can be pre-populated for an entire
-        // lifetime. If scaling that pre-roll would suppress even the first
-        // birth, simulate the authored start time before starting playback.
-        // Short fades, timed bursts and animated clocks retain their phase.
+        // Desktop continuous emitters run the authored pre-roll before the
+        // playback rate takes effect. Scaling both clocks can erase a whole
+        // generation of slow particles, including a beam already fading in.
         let scaledWarmup = playback == nil ? warmup * clockScale : 0
+        let missingGeneration = warmup >= min(lifetime.low.x, lifetime.high.x) * lifetimeMultiplier
+            && scaledWarmup * rate < 1 && warmup * rate >= 1
         let prepopulate = playback == nil && schedule == nil && liveCount == nil && birthOpacity == nil
             && burst == 0 && duration == 0 && emissionDelay == 0 && clockScale > 0
-            && warmup >= min(lifetime.low.x, lifetime.high.x) * lifetimeMultiplier
-            && scaledWarmup * rate < 1 && warmup * rate >= 1
+            && ((exported && gusts.isEmpty) || missingGeneration)
         delay = emissionDelay - (prepopulate ? warmup : scaledWarmup)
         if !remaps.isEmpty && gravity == nil { throw SceneDrawingError.unsupported("remap without movement") }
         let maxCount = try bindings.scalar(spec, "maxcount", 1000)
@@ -665,7 +683,7 @@ private struct SpriteEmitter {
     private func drawBurst(_ launches: [ParticleBursts.Launch], elapsed: Double, travel: ParticleTravel,
                            acceleration: Vector, transform: CGAffineTransform, spriteScale: Double,
                            sizeMultiplier: Double, opacityMultiplier: Double, colorMultiplier: Vector,
-                           trail: SpriteTrail?, source: SpriteBatch.Source, batch: SpriteBatch) throws -> Bool {
+                           colorChange: Change?, trail: SpriteTrail?, source: SpriteBatch.Source, batch: SpriteBatch) throws -> Bool {
         let force = SIMD2(acceleration.x, acceleration.y)
         let displacement = force * travel.acceleration
         let velocity = force * travel.velocity
@@ -777,6 +795,8 @@ private struct SpriteEmitter {
             colorMultiplier = differs ? colorMultiplier * colorMultiplier : fixedSwatch
         }
         colorMultiplier *= appearance.brightness
+        let colorChange = colorBasis.flatMap { self.colorChange?.recolored(from: $0, to: appearance.tint) }
+            ?? self.colorChange
         // Cursor ropes reconstruct the position at birth using their private history.
         let origin = rope?.cursor == nil ? offset + (anchor?.position(pointer, points) ?? .zero) : offset
         var drawn = false
@@ -841,7 +861,7 @@ private struct SpriteEmitter {
             return try drawBurst(items, elapsed: elapsed, travel: burstTravel, acceleration: gravity + wind,
                                  transform: transform, spriteScale: spriteScale, sizeMultiplier: sizeMultiplier,
                                  opacityMultiplier: opacityMultiplier, colorMultiplier: colorMultiplier,
-                                 trail: trail, source: page, batch: batch)
+                                 colorChange: colorChange, trail: trail, source: page, batch: batch)
         }
         if let prior = cache?.samples(for: identity, instance: instance) { return try renderBurst(prior) }
         let record = cache != nil && elapsed < min(lifetime.low.x, lifetime.high.x) * lifetimeMultiplier

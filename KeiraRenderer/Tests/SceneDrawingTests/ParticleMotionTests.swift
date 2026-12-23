@@ -206,6 +206,32 @@ final class ParticleMotionTests: XCTestCase {
         XCTAssertEqual(red(try render(mixed, at: 1), 60, 20), 255)
     }
 
+    func testExportedGustSpeedIsIndependentOfLifetime() throws {
+        let gust: Object = ["name": "turbulentvelocityrandom", "scale": 0, "speedmin": 20, "speedmax": 20]
+        for duration in [3, 5] {
+            let life: Object = ["name": "lifetimerandom", "min": duration, "max": duration]
+            let plume = try scene(initializers: [life, gust], operators: [["name": "movement"]], exported: true)
+            let frame = try render(plume, at: 1)
+            XCTAssertEqual(red(frame, 50, 20), 255)
+            XCTAssertEqual(red(frame, 50, 31), 0)
+        }
+    }
+
+    func testExportedPickerShiftsColorChangeBeforeTinting() throws {
+        let change: Object = ["name": "colorchange", "startvalue": "1 0.75 0", "endvalue": "1 0 0", "endtime": 0.6]
+        let graph = try scene(operators: [change], material: "white.png",
+                              overrides: ["colorn": "0.8 0.6 0.1"], exported: true)
+        // The initial color moves to the picker and the final hue moves
+        // by the same amount, retaining the picker's saturation and value.
+        for (time, green) in [(0.0, 92), (1.2, 54), (2.5, 15)] {
+            let frame = try render(graph, at: time)
+            let offset = (40 * 100 + 50) * 4
+            XCTAssertEqual(Int(frame[offset]), 163, accuracy: 2)
+            XCTAssertEqual(Int(frame[offset + 1]), green, accuracy: 2)
+            XCTAssertEqual(Int(frame[offset + 2]), 3, accuracy: 2)
+        }
+    }
+
     func testZeroRadiusConeKeepsHeadingAndSign() throws {
         let beam: Object = ["name": "sphererandom", "rate": 0, "instantaneous": 1, "cone": 1, "speedmin": 15]
         let positive = try scene(operators: [["name": "movement"]], emitter: beam)
@@ -276,6 +302,27 @@ final class ParticleMotionTests: XCTestCase {
                                    emitter: ["name": "boxrandom", "rate": 1, "distancemax": "0 0 0"],
                                    overrides: ["alpha": alpha], warmup: 2)
         XCTAssertEqual(red(try render(prewarmed, at: 0), 70, 40), 255, accuracy: 1)
+    }
+
+    func testDesktopPreRollRunsBeforePlaybackRate() throws {
+        let graph = try scene(initializers: [["name": "velocityrandom", "min": "10 0 0"]],
+                              operators: [["name": "movement"]],
+                              emitter: ["name": "sphererandom", "rate": 0.5, "distancemax": 0],
+                              overrides: ["rate": 0.25], exported: true, warmup: 3)
+        // The first birth is already one second old. The next two scene
+        // seconds advance the particle by only half a simulation second.
+        XCTAssertEqual(red(try render(graph, at: 0), 60, 40), 255)
+        XCTAssertEqual(red(try render(graph, at: 2), 65, 40), 255)
+    }
+
+    func testDesktopPickerReplacesColoredRangeEvenWithoutAlphaOverride() throws {
+        let range: Object = ["name": "colorrandom", "min": "159 96 32", "max": "160 96 32"]
+        let graph = try scene(initializers: [range], material: "white.png",
+                              overrides: ["colorn": "0.75 0.75 0.75"], exported: true)
+        let frame = try render(graph, at: 0)
+        for channel in 0..<3 {
+            XCTAssertEqual(Int(frame[(40 * 100 + 50) * 4 + channel]), 143, accuracy: 2)
+        }
     }
 
     func testAnimatedOpacityPickerReplacesRandomSpawnTint() throws {

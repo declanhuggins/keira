@@ -37,11 +37,28 @@ final class IrisAndCoverageTests: XCTestCase {
             let image = try iris.apply(to: source, time: time, spectrum: [], pointer: .zero, previousLayers: [:])
             return [8, 32, 56].map { y in (114...142).first { pixel(image, x: $0, y: y)[0] > 127 } ?? -1 }
         }
-        XCTAssertEqual(try edge(0), [128, 128, 128])
-        let moved = try edge(1)
-        XCTAssertTrue((121...126).contains(moved[0]))
-        XCTAssertEqual(Set(moved).count, 1)
-        XCTAssertEqual(try edge(0), [128, 128, 128])
+        // At 256 pixels wide the opening offset is 2.15 pixels. The next
+        // gaze, including the noise term, moves the edge by 5.83 pixels.
+        XCTAssertEqual(try edge(0), [126, 126, 126])
+        XCTAssertEqual(try edge(1), [122, 122, 122])
+        XCTAssertEqual(try edge(0), [126, 126, 126])
+    }
+
+    func testTwirlUsesTopOriginAndGrowsWithDistanceInsideFeather() throws {
+        let source = CIImage(color: .white).cropped(to: CGRect(x: 128, y: 0, width: 128, height: 64))
+            .composited(over: CIImage(color: .black).cropped(to: rect))
+        let values: Object = ["center": "0.5 0.25", "phase": 0.25, "size": 0.5, "amount": 0.8]
+        let effect = try SurfaceEffect(kind: .twirl, passes: [["constantshadervalues": values]],
+                                       bindings: Bindings([:]), resources: resources())
+        func edges(_ time: Double) throws -> [Int] {
+            let image = try effect.apply(to: source, time: time, spectrum: [], pointer: .zero, previousLayers: [:])
+            return [48, 40, 32, 4].map { y in (112...144).first { pixel(image, x: $0, y: y)[0] > 127 } ?? -1 }
+        }
+        // The pivot is at y=48. A quarter turn of phase starts the
+        // oscillation at full strength, with the outer rows untouched.
+        XCTAssertEqual(try edges(0), [128, 129, 135, 128])
+        XCTAssertEqual(try edges(.pi / 2), [128, 128, 128, 128])
+        XCTAssertEqual(try edges(.pi), [128, 127, 121, 128])
     }
 
     func testAdditiveReflectionLimitsHighlightsBeforeApplyingOpacity() throws {

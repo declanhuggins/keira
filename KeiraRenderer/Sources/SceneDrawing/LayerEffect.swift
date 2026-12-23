@@ -42,8 +42,13 @@ struct LayerEffect {
         !programs.isEmpty || trail != nil || fluid != nil
     }
     var generatesAudioBars: Bool { audioBars != nil }
+    var usesQuarterBlur: Bool { coarseBlur != nil }
+    var paintMaskSize: CGSize? {
+        operation == .opacity || operation == .tint ? mask?.first.extent.size : nil
+    }
     var usesWaterCaustics: Bool { surface?.isWaterCaustics == true }
     func castsShine(at time: Double) -> Bool { surface?.isStockShine == true && visible.at(time).x != 0 }
+    func castsRays(at time: Double) -> Bool { surface?.isStockRay == true && visible.at(time).x != 0 }
 
     /// A full-texel Gaussian on both axes before Shine already smooths
     /// glyph coverage. A second mip reduction smears narrow strokes into
@@ -58,6 +63,10 @@ struct LayerEffect {
     }
     var isSinglePaintedWave: Bool { following.isEmpty && surface?.isPaintedWave == true }
     var usesCursorRipple: Bool { filter?.ripple != nil }
+    func shadesTextOpacity(at time: Double) -> Bool {
+        filter?.kind == .nitro && filter?.map != nil && visible.at(time).x != 0
+    }
+    var usesXRay: Bool { surface?.isXRay == true }
     func clearsSilentBars(at time: Double) -> Bool {
         audioBars?.hasBaseline(at: time) == false && visible.at(time).x != 0
     }
@@ -90,7 +99,8 @@ struct LayerEffect {
 
     var fragmentCount: Int {
         let native = surface != nil || fluid != nil || coarseBlur != nil || verticalBlurScale != nil || usesCursorRipple
-        return programs.count + (native || usesProjectedNoise ? 1 : 0)
+        let nitro = filter?.kind == .nitro && filter?.map != nil
+        return programs.count + (native || usesProjectedNoise || nitro ? 1 : 0)
     }
 
     /// Two consecutive unconditional Metal passes keep just the second

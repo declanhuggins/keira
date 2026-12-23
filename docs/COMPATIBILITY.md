@@ -24,7 +24,8 @@
 - Desktop video startup prepares a source-resolution still independently of
   motion, including paused startup after sign-in. Desktop playback and its
   startup poster use an in-memory sRGB description for local H.264 video
-  with no color tags or a recognized SDR BT.601 or BT.709 matrix. Coded
+  with no color tags or a recognized SDR BT.601 or BT.709 matrix. Untagged
+  movies use BT.601 through 576 coded rows and BT.709 above that. Coded
   matrices and video range are preserved. HDR, wide-gamut, custom gamma
   and ICC-tagged sources retain their native descriptions. Source files
   are unchanged. Default Apple Aerial selection
@@ -36,7 +37,7 @@
   those ExtensionKit processes as desktop wallpaper, so Keira does not load,
   execute, catalogue, or present the `.appex` screen saver bundles. Generic
   executable Application wallpapers remain blocked.
-- Web projects run as local HTML, CSS, and JavaScript. Default preformatted code uses Windows console cell widths when possible. Author font declarations take priority. The bridge delivers authored property metadata and defaults on load, then sends changed values, including the author's slider bounds and combo options for changed controls.
+- Web projects run as local HTML, CSS, and JavaScript. Default preformatted code uses Windows console cell widths when possible. For missing Bahnschrift and Consolas faces, the host offers local Avenir Next Condensed and Menlo substitutes. Glyph shapes and wrapping can differ. Author font declarations take priority. The bridge delivers authored property metadata and defaults on load, then sends changed values, including the author's slider bounds and combo options for changed controls.
 - `project.json`, preview media, user-property definitions, the local Workshop directory structure, and known PKGV0001–PKGV0024 container tables can be read without launching Wallpaper Engine.
 - macOS desktop windows, a shared or independently assigned Image/Video/Web wallpaper across connected displays, display-local pause/stop policies, and hardware-aware video playback are implemented independently of the Scene renderer. Scene playback uses one first-party helper per assigned display.
 - macOS 26+ can host Keira media through the private wallpaper extension after

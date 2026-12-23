@@ -105,6 +105,29 @@ final class SceneLightTests: XCTestCase {
         XCTAssertEqual(pixel(painted, 0, 0), pixel(still, 0, 0))
     }
 
+    func testStockGodRayIntervalsIncludeTheZeroWeightEndpoint() throws {
+        // One bright texel on the 64-wide half-resolution surface. Cast
+        // horizontally with a stride of two texels. Adjacent texels see
+        // no light, so even a small accumulated step error is visible.
+        let stripe = CIImage(color: .white).cropped(to: CGRect(x: 10, y: 0, width: 2, height: 96))
+            .composited(over: CIImage(color: .black).cropped(to: bounds))
+        for (quality, count) in [30, 50].enumerated() {
+            let intervals = count - 1
+            let values: Object = ["raythreshold": 0.5, "raylength": Double(intervals) / 16,
+                                  "rayintensity": 10, "direction": Double.pi / 2, "blurscale": "0 0"]
+            let rays = try render(.godrays, stripe, values,
+                                  combos: ["CASTER": 1, "BLENDMODE": 0, "NOISE": 0, "SAMPLES": quality],
+                                  stock: true)
+            let step = intervals / 2
+            let falloff = 1 - Double(step) / Double(intervals)
+            // Upsampling puts 3/4 of this texel in each central output pixel.
+            let expected = 255 * 0.75 * falloff * 30 / Double(count)
+            let x = 10 + 4 * step
+            XCTAssertEqual(Double(pixel(rays, x, 48)[3]), expected, accuracy: 2)
+            XCTAssertEqual(Double(pixel(rays, x + 1, 48)[3]), expected, accuracy: 2)
+        }
+    }
+
     func testGodRayDirectionAndCenterUseAuthorCoordinates() throws {
         let emitter = CIImage(color: .white).cropped(to: CGRect(x: 58, y: 42, width: 12, height: 12))
             .composited(over: CIImage(color: .black).cropped(to: bounds))
@@ -240,6 +263,24 @@ final class SceneLightTests: XCTestCase {
         // A 24 x 32 offset has a radius of 40 pixels before edge feathering.
         XCTAssertEqual(Int(pixel(corner, 88, 64)[0]), 149, accuracy: 4)
         XCTAssertEqual(pixel(corner, 119, 64)[0], 0)
+    }
+
+    func testTexturedCornerUsesSquareFalloffAndSeparateGradientSampler() throws {
+        let input = CIImage(color: .clear).cropped(to: bounds)
+        let settings: Object = ["rayfeather": "0.01 0.01", "noiseamount": 0, "rayradius": 0,
+                                "colorastart": "0 0 0", "colorend": "0 0 0"]
+        func corner(_ ramp: String) throws -> CIImage {
+            try render(.shafts, input, settings,
+                       combos: ["DIRECTDRAW": 1, "RAYMODE": 2, "RAYCORNER": 1, "RENDERING": 1],
+                       textures: [NSNull(), "white.png", ramp])
+        }
+        let white = try corner("white.png")
+        // Equal distance from the top and at most that far from the right.
+        // The normalized distance is smoothstep(0, 1, 31.5/96), with
+        // remaining coverage applied to both the emission and its alpha.
+        XCTAssertEqual(Int(pixel(white, 88, 64)[0]), 143, accuracy: 3)
+        XCTAssertEqual(Int(pixel(white, 96, 64)[0]), 143, accuracy: 3)
+        XCTAssertEqual(pixel(try corner("black.png"), 88, 64)[0], 0)
     }
 
     func testLinearShaftSmoothnessSoftensTheLightBoundary() throws {

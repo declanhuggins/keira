@@ -372,14 +372,17 @@ Position tracks default to absolute values and preserve the base position on
 unkeyed axes. An explicit `relative` flag enables offsets. Particles and
 lights attached to a puppet inherit the evaluated bone transform.
 
-The instance playback rate advances both particle pre-roll and elapsed scene
-time. Zero stops the clock before any initial burst. For a slow continuous
-emitter with a fixed clock and no burst, delay or duration, Keira estimates
-initial population using the full authored pre-roll when it covers the
-shortest particle lifetime and scaling it would eliminate all initial
-births. Playback after startup keeps the authored rate. An alpha oscillator
-with an omitted maximum rises to full opacity, even with a custom minimum.
-A direct instance rate link to the reserved
+The instance playback rate advances elapsed particle time. Zero stops the
+clock before any initial burst. Continuous emitters with fixed playback,
+emission, count and spawn opacity can run their full authored pre-roll
+before playback scaling. This applies to exported emitters without a gust,
+burst, delay or duration. Continuous gusts and loose scenes normally scale
+their pre-roll by the playback rate. They use the full pre-roll if it
+covers the shortest particle lifetime and scaling would eliminate all
+initial births. Timed bursts and animated clocks keep their scaled pre-roll.
+
+An alpha oscillator with an omitted maximum rises to full opacity, even
+with a custom minimum. A direct instance rate link to the reserved
 property `rate` reads the desktop playback percentage (100 at normal speed).
 Keira applies its own playback speed to scene time. The emitter's separate
 rate defaults to 10 births per second. The first continuous birth occurs
@@ -410,13 +413,19 @@ Static opacity and explicit zero still apply. This pre-roll behavior is
 an approximation based on short-lived plumes in the Windows reference.
 
 For non-rope turbulent velocity, missing axes default to local Y and Z.
-The legacy scalar path estimates travel using the 1.8-second reference
-lifetime and the mean authored lifetime. Vector and angular overrides
-keep their direct speed. An impulse added to an existing random velocity
-also uses authored speed. Prewarmed particles sample noise at birth.
+Exported scenes use the authored launch speed in scene units per second
+independently of lifetime. Loose scenes retain the 1.8-second reference
+lifetime for isolated scalar gusts. Prewarmed particles sample noise at birth.
 Continuous turbulence converts field travel from scene units to noise
 coordinates using the spatial scale during both prewarming and live playback.
-Turbulence noise and the scalar travel factor remain approximations.
+Turbulence noise and the loose-scene scalar travel factor remain approximations.
+
+An exported particle color picker shifts both endpoints of a color change
+by the same HSV offset from the fixed spawn swatch or opening color.
+The emitter interpolates the resulting RGB values over particle age and
+applies the instance tint to the sprite. For a random spawn color range,
+the emitter approximates its spread around the picker and tints the sprite
+again at draw time.
 
 Particle sprites and event children pass half extents to the vertex stream.
 Emitter launch speed includes the system instance speed and, for event children,
@@ -735,14 +744,37 @@ dimensions for pixel offsets. A gradient blend can reference another layer
 through the validated scene graph. Blur and Cursor Ripple also accept a
 reference to their own input in the corresponding stock sampler slot.
 
+Iris tracks share one gaze offset per layer. Each beat combines a common
+movement with separate horizontal and vertical phases, including at time
+zero. Twirl takes a top-origin center, an ellipse orientation in radians
+and a phase in turns. Its default angular displacement grows with distance
+from the center and fades through the feather band. Foliage Sway and Pulse
+read independent noise channels before opacity can affect interpolation.
+
+Depth Parallax uses the smoothed camera position with mouse influence and
+camera shake. An absent depth texture places the artwork at the far plane.
+The opacity mask controls the distance along the viewing ray, so even a
+masked background retains the camera translation. Flat artwork preserves
+fractional placement through the final mip sample.
+
 [Spin](https://docs.wallpaperengine.io/en/scene/effects/effect/spin.html)
 uses radians per second for speed and fractions of a turn for phase. The
-ellipse angle changes the orientation of the rotation area. Color Pulse
-starts at the low end of a cosine cycle and applies its thresholds before
-gain. A stock audio Pulse replaces the oscillator with a selected range
-of the 16 stereo bands. The host supplies a silent signal when audio is
+ellipse angle changes the orientation of the rotation area. Current Color
+Pulse exports start at the low end of a cosine cycle. Earlier shader pairs
+start at the rising midpoint and the oldest use a faster noise texture.
+The renderer identifies these versions by digest and runs fixed Metal code.
+Audio Pulse and audio Shake replace the oscillator with an inclusive range
+of the 16 stereo bands. Shake applies the response to the signed offset
+after squaring the authored amplitude. The host supplies a silent signal when audio is
 unavailable. Supported Simple Audio Bars retain their authored minimum
 height even without samples. Centered stereo bars draw each side separately.
+
+X-ray uses the pointer projected onto the effect layer. Its size is the
+diameter in units of the layer width. A flat fill with a painted opacity
+or tint mask keeps the mask's spatial resolution within the layer budget.
+SDR video textures use the same sRGB working input as ordinary artwork
+before grading and bloom. Explicit HDR, wide-gamut, ICC and custom gamma
+metadata retain the decoder's color interpretation.
 
 [Color Key](https://docs.wallpaperengine.io/en/scene/effects/effect/colorkey.html)
 compares straight RGB channels. Write alpha specifies the fraction of
@@ -767,8 +799,10 @@ applies the selected blur kernel. Additive rays blend the clamped highlight
 through their coverage. Packed emission on lit generic images sets a
 minimum light level. Two-channel image normals reconstruct the facing axis.
 The loose single-pass version uses the source matte. God Rays supports
-30 or 50 samples along the casting direction. Noise animation and the
-brightness of overlapping rays still need comparison across more scenes.
+30 or 50 samples along the casting direction. Both stock ray effects
+include a zero-weight endpoint, so a 30-sample cast spans 29 intervals.
+Noise animation and the brightness of overlapping rays still need
+comparison across more scenes.
 
 On lit image planes the layer and material opacity enter the five-pass
 Shine threshold together. Small inputs keep native texels within the
@@ -791,6 +825,10 @@ is an approximation and its patterns can differ from the original.
 For Full Composition layers, Water Ripple and Water Waves sample their
 masks in the original projection, even when Fill crops the sides or
 top and bottom. Parallax moves the painted scene under those masks.
+On a still image, a Water Ripple normal map displaces the sample before
+downscaling. The renderer uses the finest source grid that fits the
+shared warp budget. Filtering pairs of source texels before computing
+this offset can erase the highlights on moving water.
 
 An image layer's paint opacity applies to the image itself. Children follow
 its transforms, visibility and enclosing group fades. A faded record shadow,
@@ -829,7 +867,9 @@ budget so small foreground details can keep a finer working grid.
 [Cloud Motion](https://docs.wallpaperengine.io/en/scene/effects/effect/cloudmotion.html),
 caustics and parallel light shafts preserve the data channels of packed noise
 fields. Water Flow supports older phase layouts. The Water Overlay wave
-timing, Glitter pattern and Shimmer profiles are approximations. Depth Shimmer
+timing and Glitter pattern are approximations. Shimmer scrolls a gradient
+along the authored direction, with its repeat interval set by scale and delay.
+Depth Shimmer
 requires a depth texture. The fixed fluid solver accepts one point or one
 line emitter with bounded settings. General framebuffer graphs remain
 unsupported. The [effect catalog](https://docs.wallpaperengine.io/en/scene/effects/overview.html)

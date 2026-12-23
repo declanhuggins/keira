@@ -1061,6 +1061,42 @@ final class WebWallpaperRenderer: NSObject, WallpaperRenderer {
         // Keep the declared font size and line height. Only replace the UA
         // code font, at zero specificity and before author styles.
         if (typeof document !== 'undefined' && document.addEventListener) {
+          // Kinetic text often measures its line boxes while parsing. Install
+          // local substitutes before those measurements. Later author faces
+          // take priority, and no font URL needs network or file access.
+          if (typeof MutationObserver === 'function') {
+            const installFaces = () => {
+              if (!document.head) return;
+              observer.disconnect();
+              const faces = document.createElement('style');
+              faces.textContent = `
+                @font-face {
+                  font-family: Bahnschrift;
+                  font-weight: 600 900;
+                  font-stretch: condensed;
+                  src: local("Bahnschrift"), local("AvenirNextCondensed-DemiBold");
+                }
+                @font-face {
+                  font-family: Bahnschrift;
+                  font-weight: 100 500;
+                  font-stretch: condensed;
+                  src: local("Bahnschrift"), local("AvenirNextCondensed-Regular");
+                }
+                @font-face {
+                  font-family: Consolas;
+                  src: local("Menlo-Regular");
+                  size-adjust: 91.32%;
+                }
+                @font-face {
+                  font-family: Consolas;
+                  src: local("Consolas");
+                }`;
+              document.head.prepend(faces);
+            };
+            const observer = new MutationObserver(installFaces);
+            observer.observe(document, {childList: true, subtree: true});
+            installFaces();
+          }
           document.addEventListener('DOMContentLoaded', () => {
             if (!document.head || !document.querySelector('pre,code,kbd,samp')) return;
             const style = document.createElement('style');

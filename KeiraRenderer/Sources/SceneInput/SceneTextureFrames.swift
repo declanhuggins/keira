@@ -20,6 +20,9 @@ public struct SceneTextureFrames: Sendable {
     /// Original physical mip dimensions for a static image cropped at its
     /// top-left origin. Only the logical pixels are retained in memory.
     public internal(set) var pageSize: CGSize? = nil
+    /// A static TEX can carry different transparency in its authored
+    /// half-resolution image. Keep it separate from animation pages.
+    public internal(set) var halfSizeImage: CGImage? = nil
 
     public struct Frame: Sendable {
         public let imageIndex: Int

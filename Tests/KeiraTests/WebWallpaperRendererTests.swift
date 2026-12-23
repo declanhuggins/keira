@@ -418,6 +418,7 @@ final class WebWallpaperRendererTests: XCTestCase {
                 """
                 <html><head><style>code { font-family: Georgia; }</style></head>
                 <body id="keira-test">isolated<pre>00000000</pre><code>example</code><script>
+                window.localFacesAtLayout = Array.from(document.fonts, face => face.family);
                 window.wallpaperPropertyListener = {
                   setPaused(value) { document.body.dataset.paused = String(value); }
                 };
@@ -467,6 +468,9 @@ final class WebWallpaperRendererTests: XCTestCase {
             ) as? [String]
             XCTAssertTrue(codeFonts?.first?.contains("KeiraMonoFallback") == true)
             XCTAssertEqual(codeFonts?.last, "Georgia")
+            let faces = try await webView.evaluateJavaScript("window.localFacesAtLayout") as? [String]
+            XCTAssertTrue(faces?.contains("Bahnschrift") == true)
+            XCTAssertTrue(faces?.contains("Consolas") == true)
             let result = try await webView.evaluateJavaScript(
                 "[globalThis.__keiraNetworkIsolation, typeof RTCPeerConnection, typeof webkitRTCPeerConnection, typeof WebTransport, typeof Worker, typeof SharedWorker, globalThis.__keiraAnimationFrameController?.framesPerSecond].join(',')"
             ) as? String

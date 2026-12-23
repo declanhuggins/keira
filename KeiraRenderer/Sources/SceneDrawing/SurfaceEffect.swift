@@ -45,6 +45,7 @@ final class SurfaceEffect {
     private let inputs: [Track]
     private let audio: Track?
     private var pulseAudio: PulseAudio?
+    private var pulseTiming = PulseTiming.current
     private var pulseBlend: Float = 9
     private var legacyPulseOpacity = false
     private var writeCloudAlpha: Track?
@@ -189,13 +190,18 @@ final class SurfaceEffect {
             textures[2] = overlay
             textures[1] = try bindings.scalar(combos, "OPACITYMASK", 1) != 0 ? matte : nil
         }
-        let parallelImage = try kind == .shafts && bindings.scalar(combos, "DIRECTDRAW") == 0 &&
-            bindings.scalar(combos, "RAYMODE") == 0
-        if parallelImage {
-            // In the stock image pass slot 1 is the noise field. The
-            // optional painted opacity mask lives in slot 3.
+        if kind == .shafts {
+            // The same three bindings are used by image and direct passes.
+            // Preserve the gradient separately from both noise and opacity.
+            let gradient = try bindings.scalar(combos, "RENDERING") == 1
+            var ramp = gradient ? textures[2] : nil
+            if gradient, ramp == nil {
+                do { ramp = try resources.image("gradient/gradient_iridescent") }
+                catch SceneInputError.missing { } // Use the authored endpoint colors.
+            }
             textures[2] = textures[1]
-            textures[1] = textures.removeValue(forKey: 3)
+            textures[1] = textures[3]
+            textures[3] = ramp
         }
         let usesStockPhase = kind == .foliagesway && (parameters["speeduv"] != nil || parameters["speed"] == nil)
         if textures[2] == nil, usesStockPhase || ray || kind == .shafts {
@@ -249,7 +255,8 @@ final class SurfaceEffect {
                 catch SceneInputError.missing { textures[2] = Texture(WorkshopFilter.noiseImage()) }
             }
         }
-        if kind == .cloudmotion || kind == .glitter || parallelImage, let field = textures[2], !field.isAnimated {
+        if kind == .cloudmotion || kind == .glitter || kind == .shafts || kind == .foliagesway,
+           let field = textures[2], !field.isAnimated {
             textures[2] = Texture(field.first.opaqueField())
         }
         if textures[2] == nil, (kind == .waterripple && !rippleNormalFirst) || kind == .waterflow {
@@ -271,6 +278,10 @@ final class SurfaceEffect {
             textures[2] = fields?.0
             textures[3] = fields?.1
         }
+        if kind == .xray, textures[2] == nil {
+            do { textures[2] = try resources.image("particle/halo_6") }
+            catch SceneInputError.missing { } // Approximate the halo without a shared asset directory.
+        }
         let reversed = rippleNormalFirst || [.filmgrain, .pulse, .xray, .blend, .clouds, .depthparallax, .depthshimmer, .vhs, .sampledGrain, .sampledTint].contains(kind)
         mask = textures[reversed ? 2 : 1]
         directionMask = textures[3]
@@ -289,14 +300,20 @@ final class SurfaceEffect {
                 do { textures[1] = try resources.image("util/noise") }
                 catch SceneInputError.missing { textures[1] = Texture(WorkshopFilter.noiseImage()) }
             }
+            if let field = textures[1], !field.isAnimated {
+                textures[1] = Texture(field.first.opaqueField())
+            }
         }
         map = textures[reversed ? 1 : 2]
         if audioMode > 0 {
             audio = try track("audioamount", 1)
         } else { audio = nil }
-        if kind == .pulse {
+        if kind == .pulse || kind == .shake {
             frequencies = (0, 1)
             if audioMode > 0 {
+                if kind == .shake, parameters["audiobounds"] == nil {
+                    parameters["audiobounds"] = "0 1.2"
+                }
                 pulseAudio = try PulseAudio(mode: audioMode, parameters: parameters, bindings: bindings)
             }
         } else {
@@ -336,13 +353,14 @@ final class SurfaceEffect {
             inputs = try [track("speed", 1), track("strength", 1), track("phasescale", flowStyle == .single ? 1 : 2),
                           track("feather", 0.4)]
         case .pulse:
+            pulseTiming = try PulseTiming(pair: MeshProgram.pair("effects/pulse", resources: resources))
             legacyPulseOpacity = audio == nil && parameters["tinthigh"] == nil && parameters["tintlow"] == nil
                 && combos["PULSEALPHA"] == nil && combos["PULSECOLOR"] == nil
             pulseBlend = Float(try bindings.scalar(combos, "BLENDMODE", 9).clamped(to: 0...32))
             inputs = try [track("speed", 3), track("amount", 1), track("bounds", 0, 1),
                           track("phase", 0), track("power", 1), track("tintlow", 1, 1, 1),
                           track("tinthigh", 1, 1, 1), flag("PULSEALPHA", 0), flag("PULSECOLOR", 1),
-                          pulseNoise, track("noisespeed", 0.5)]
+                          pulseNoise, track("noisespeed", pulseTiming.defaultNoiseSpeed)]
         case .scroll:
             inputs = try [track("speedx", 0), track("speedy", 0), track("repeat", 1, 1)]
         case .spin:
@@ -388,8 +406,9 @@ final class SurfaceEffect {
                           flag("CASTER", 0)]
             rayNoiseSoftness = try track("noisesmoothness", 0.2)
         case .twirl:
-            inputs = try [track("speed", 1), track("amount", 0.4), track("size", 0.5),
-                          track("center", 0.5, 0.5), track("angle", 0), track("phase", 0), track("feather", 0.5)]
+            inputs = try [track("speed", 1), track("amount", 1), track("size", 0.5),
+                          track("center", 0.5, 0.5), track("angle", 0), track("phase", 0), track("feather", 0.002),
+                          track("ratio", 1), flag("ELLIPTICAL", 1), flag("INNER", 0), flag("REPEAT", 1)]
         case .iris:
             inputs = try [track("speed", 1), track("noiseamount", 0.5), track("scale", 1, 1),
                           track("phase", 0), track("rough", 0.2)]
@@ -419,12 +438,15 @@ final class SurfaceEffect {
                           track("blendangle", 0), track("blendoffset", 0, 0), track("blendscale", 1, 1),
                           track("edgecolor", 1, 0.75, 0), flag("BLENDMODE", 0), flag("WRITEALPHA", 0),
                           flag("TRANSFORMUV", 0), flag("TRANSFORMREPEAT", 0)]
-        case .xray, .blend:
+        case .xray:
+            guard map != nil || referenceID != nil else { throw SceneDrawingError.invalid("x-ray overlay") }
+            inputs = try [track("size", 0.2), track("multiply", 1), flag("BLENDMODE", 0)]
+        case .blend:
             guard map != nil || referenceID != nil else { throw SceneDrawingError.invalid("overlay input") }
             inputs = try [track("size", 0.2), track("multiply", 1), track("alpha", 1),
                           track("blendangle", 0), track("blendoffset", 0, 0), track("blendscale", 1, 1),
                           track("ui_editor_particle_element_exponent", 2), flag("BLENDMODE", neutralWhite ? -1 : 0),
-                          flag("WRITEALPHA", kind == .xray ? 1 : 0),
+                          flag("WRITEALPHA", 0),
                           flag("TRANSFORMUV", 0), flag("TRANSFORMREPEAT", 0)]
         case .watercaustics:
             causticStyle = try (flag("MODE", 0), flag("BLENDMODE", 32))
@@ -472,7 +494,8 @@ final class SurfaceEffect {
             inputs = try [track("tolerance", 0.1), track("alpha", 0), track("color", 1, 1, 1),
                           track("fuzziness", 0), flag("INVERT", 0), flag("FLATTEN", 0)]
         case .depthparallax:
-            inputs = try [track("sens", 1), track("scale", 1, 1), track("center", 0.5), flag("QUALITY", 1)]
+            inputs = try [track("sens", 1), track("scale", 1, 1), track("center", 0.3), flag("QUALITY", 1),
+                          track("zoom", 1)]
         case .perspective:
             inputs = try [track("point0", 0, 0), track("point1", 1, 0), track("point2", 1, 1), track("point3", 0, 1)]
         }
@@ -481,10 +504,10 @@ final class SurfaceEffect {
 
     func samplesSource(at scale: CGFloat) -> Bool {
         switch operation {
-        // Water normals can jump across many original texels between
-        // adjacent pixels. At half size and below, filter a full level
-        // before the warp. The reduced source is cached across frames.
-        case .waterripple: scale > 0.5
+        // A normal-driven ripple reads the displaced position on the
+        // original artwork. Reducing it first erases subpixel detail.
+        // Keep the filtered fallback for synthetic waves at small sizes.
+        case .waterripple: map != nil || scale > 0.5
         case .wateroverlay, .cloudmotion, .shake, .waterwaves, .foliagesway, .depthparallax, .twirl, .iris, .scroll: true
         default: false
         }
@@ -500,6 +523,7 @@ final class SurfaceEffect {
     var canFuse: Bool {
         // A displaced coverage matte blends two colors, not two coordinates.
         if operation == .shake && directionMask != nil { return false }
+        if operation == .twirl && mask != nil { return false }
         if operation == .waterripple, !inputs[6].isConstant || inputs[6].at(0).x != 0 { return false }
         return switch operation {
         case .wateroverlay, .cloudmotion, .shake, .waterwaves, .foliagesway, .waterripple, .pulse, .paint,
@@ -516,8 +540,10 @@ final class SurfaceEffect {
             operation == .reflection || operation == .shake
     }
 
+    var isXRay: Bool { operation == .xray }
     var isWaterCaustics: Bool { operation == .watercaustics }
     var isStockShine: Bool { operation == .shine && rayBlurRadius > 0 }
+    var isStockRay: Bool { (operation == .shine || operation == .godrays) && rayBlurRadius > 0 }
     var isPaintedWave: Bool { operation == .waterwaves && mask != nil }
     var isScroll: Bool { operation == .scroll }
 
@@ -572,8 +598,8 @@ final class SurfaceEffect {
             let position = stage.operation == .depthparallax ? (parallaxPointer ?? pointer) : pointer
             try stage.encode(time: time, spectrum: spectrum, pointer: position, previousLayers: previousLayers,
                              images: &images, values: &values)
-            if stage.directLight, stage.shaftStyle?.mode == 2 {
-                // Corner emitters use a square centered on the authored layer.
+            if stage.directLight {
+                // Direct emitters use a square centered on the authored layer.
                 // The transparent backing texture has its own resolution.
                 // Keep points outside the layer so offscreen sources can shine in.
                 let size = artworkSize ?? input.extent.size
@@ -605,6 +631,11 @@ final class SurfaceEffect {
             let size = artworkSize ?? input.extent.size
             values[10].z = Float(size.width)
             values[10].w = Float(size.height)
+            if operation == .blend {
+                let overlay = map?.first.extent.size ?? size
+                values[11].y = Float(overlay.width)
+                values[11].z = Float(overlay.height)
+            }
         }
         return try renderer.apply(images, uniforms: values, grid: grid, target: target, immutableMaps: immutableMaps,
                                   normalizedMaps: normalizedMaps, artwork: artwork, filtered: filtered, sourceTint: sourceTint, normalized: normalized)
@@ -616,8 +647,8 @@ final class SurfaceEffect {
         if let referenceID {
             guard let image = previousLayers[referenceID] else { throw SceneDrawingError.invalid("unavailable effect layer") }
             secondary = image
-        } else if operation == .cloudmotion || operation == .glitter || operation == .filmgrain ||
-                  operation == .clouds || (shaftStyle?.mode == 0 && !directLight),
+        } else if operation == .cloudmotion || operation == .glitter || operation == .filmgrain || operation == .foliagesway ||
+                  operation == .clouds || operation == .pulse || operation == .shafts,
                   let map, map.isAnimated {
             secondary = map.frame(at: time).opaqueField()
         } else { secondary = map?.frame(at: time) }
@@ -638,6 +669,12 @@ final class SurfaceEffect {
             uniforms[i + 1] = SIMD4<Float>(track.at(time))
         }
         if operation == .shimmer { SurfaceShimmer.prepare(&uniforms, time: time) }
+        if operation == .shake, pulseAudio != nil {
+            // Audio replaces the oscillator. Applying it to strength would
+            // square the signal and leave the artwork moving during silence.
+            uniforms[7] = SIMD4(1, modulation, 0, 0)
+            uniforms[0].z = 1
+        }
         if operation == .waterwaves {
             uniforms[5].z = Float(wavePerspective?.at(time).x.clamped(to: 0...0.2) ?? 0)
         }
@@ -650,6 +687,12 @@ final class SurfaceEffect {
             if rayOptions.w == 0 { uniforms[8].x = 0 }
         }
         if operation == .pulse {
+            if !legacyPulseOpacity, pulseAudio == nil {
+                uniforms[4].x += pulseTiming.phaseOffset
+                let velocity = pulseTiming.noiseVelocity(speed: uniforms[11].x)
+                uniforms[11].x = velocity.x
+                uniforms[11].y = velocity.y
+            }
             uniforms[9].y = pulseBlend
             uniforms[9].z = legacyPulseOpacity ? 1 : 0
             uniforms[9].w = pulseAudio == nil ? 0 : 1
@@ -715,6 +758,15 @@ final class SurfaceEffect {
             uniforms[2].x = Float(phase.y)
             uniforms[3].z = 0
         }
+        if operation == .twirl {
+            // The phase is specified in turns. Angle orients the ellipse
+            // independently of the oscillation around its center.
+            let axis = uniforms[9].x == 0 ? 0 : inputs[4].at(time).x
+            let phase = time.truncatingRemainder(dividingBy: 432000) * inputs[0].at(time).x
+                      + inputs[5].at(time).x * 2 * .pi
+            uniforms[5] = SIMD4(Float(cos(axis)), Float(sin(axis)), Float(sin(phase)), 0)
+            if uniforms[9].x == 0 { uniforms[8].x = 1 }
+        }
         if operation == .iris {
             // One gaze offset per layer keeps pupils and catchlights aligned
             // when they share the same phase, even on a seek.
@@ -724,8 +776,10 @@ final class SurfaceEffect {
             let ramp = ((1 - cos(.pi * (t - tick))) * 0.5 - 1 + duration) / duration
             let progress = ramp.clamped(to: 0...1)
             func gaze(_ beat: Double) -> SIMD2<Double> {
-                let amplitude = sin(beat * 1.9)
-                return SIMD2(sin(beat * 2.5), sin(beat * 5)) * amplitude
+                // The beat moves both axes together, with a different
+                // phase on each axis. The opening gaze is off-center.
+                let phase = beat * 2.5
+                return SIMD2(sin(phase + 1), sin(phase + 2)) + sin(beat * 1.9)
             }
             let from = gaze(tick)
             let jitter = SIMD2(sin(t), cos(t)) * inputs[1].at(time).x
@@ -984,7 +1038,7 @@ final class SurfaceRenderer {
             let operation = uniforms[(slot / 3) * 12].x
             let scalar = slot % 3 == 0 && operation != Self.nitroMode && operation != Float(SurfaceEffect.Kind.shake.rawValue)
                 && operation != Float(SurfaceEffect.Kind.waterflow.rawValue)
-            let lod = slot % 3 == 1 && operation == Float(SurfaceEffect.Kind.clouds.rawValue)
+            let lod = slot % 3 == 1 && (operation == Float(SurfaceEffect.Kind.clouds.rawValue) || operation == Self.nitroMode)
                 && uniforms[(slot / 3) * 12 + 7].x > 0 && max(size.width, size.height) > 1
             let key = MapKey(image: ObjectIdentifier(original), limit: factor < 1 ? Int(limit) : 0,
                              scalar: scalar, mipmapped: lod)
@@ -1318,26 +1372,34 @@ final class SurfaceRenderer {
         } else if (mode == 11) {
             shift = u[6].xy;
         } else if (mode == 10) {
-            float2 p = (uv-u[4].xy) / aspect;
-            float falloff = 1 - smoothstep(0.0,max(0.001,u[3].x),length(p));
-            float angle = (u[5].x + strength * sin(t+u[6].x)) * falloff;
-            shift = (float2(p.x*cos(angle)-p.y*sin(angle),p.x*sin(angle)+p.y*cos(angle))-p) * aspect;
+            // Work in image coordinates measured from the top edge. Only
+            // the narrow feather band fades the twist at its outer radius.
+            float radius = u[3].x;
+            if (radius <= 0 || strength == 0 || u[5].z == 0) return screen;
+            float2 top(uv.x, 1 - uv.y);
+            float2 axis = u[5].xy;
+            float2x2 basis(axis, float2(-axis.y, axis.x));
+            float ratio = max(0.00001f, u[8].x);
+            float2 p = basis * ((top - u[4].xy) / aspect);
+            p.x *= ratio;
+            float r = length(p);
+            float feather = max(0.0f, u[7].x);
+            if (r >= radius + feather + 0.00001f || r == 0) return screen;
+            float radialFactor = u[10].x != 0 ? radius / r : r / radius;
+            float angle = strength * u[5].z * radialFactor;
+            float2 q = cos(angle) * p + sin(angle) * float2(-p.y, p.x);
+            q.x /= ratio;
+            float2 sample = u[4].xy + aspect * (transpose(basis) * q);
+            if (u[11].x != 0) sample = fract(sample);
+            shift = (sample - top) * float2(1,-1);
+            weight = 1 - smoothstep(radius - feather, radius + feather + 0.00001f, r);
         } else if (mode == 21) {
             float2 radial = uv - 0.5;
-            if (!(flags & 2)) {
-                // A painted mask without a depth texture is a flat plane.
-                // Keep the radial framing and its masked displacement. There
-                // is no relief for the cursor to move or the ray to trace.
-                if (!(flags & 1) || u[4].x < 0.5f) return uv;
-                float sensitivity = clamp(u[1].x, 0.0f, 10.0f);
-                float zoom = 1.0f / (1.0f + 0.2f * sensitivity);
-                return 0.5f + radial * (zoom + u[2].xy * (0.1f * sensitivity * saturate(sensitivity) * weight));
-            }
-            // The parallax pointer already carries the camera's Y convention.
-            // Its full travel spans half a unit around the optical center.
-            float2 eye = (u[11].xy - 0.5f) * 0.5f;
+            // The camera has already applied mouse influence and shake.
+            float2 eye = u[11].xy - 0.5f;
             if (u[4].x < 0.5) {
-                shift = (eye - radial) * u[2].xy * 0.08 * (2 * map.sample(edge,uv).r - 1);
+                float depth = flags & 2 ? map.sample(edge,uv).r : 0;
+                shift = (eye - radial) * u[2].xy * 0.08 * (2 * depth - 1);
             } else {
                 // Center is a depth plane. A centered eye still sees perspective,
                 // but changing the plane must never translate the whole image.
@@ -1348,8 +1410,12 @@ final class SurfaceRenderer {
                 // Reversed depth moves samples inward. Preserve the camera's
                 // framing instead of cropping the image a second time.
                 float margin = 0.2f * max(0.0f, sensitivity);
-                float2 start = 0.5 + radial / (1 + margin) - axis * lateral * u[3].x;
+                float divisor = max(0.1f, (1 + margin) * (0.5f + 0.5f * u[5].x));
+                float2 start = 0.5 + radial / divisor - axis * lateral * u[3].x;
                 float2 ray = axis * weight * (lateral + radial * (sensitivity * blend));
+                // Missing depth is a black texture. The ray travels all
+                // the way to the far plane, including the camera offset.
+                if (!(flags & 2)) return all(isfinite(start + ray)) ? start + ray : uv;
                 // Walk from the nearest plane to the first crossing. Interpolate
                 // inside the last interval so shallow gradients do not form steps.
                 int steps = u[4].x >= 1.5 ? 64 : 24;
@@ -1436,8 +1502,7 @@ final class SurfaceRenderer {
                 float envelope = u[3].x == u[3].y ? step(u[3].x, wave) : smoothstep(u[3].x, u[3].y, wave);
                 float energy = envelope * clamp(strength,0.0f,64.0f);
                 if ((flags & 2) && u[10].x != 0) {
-                    float drift = u[0].y * u[11].x / 36.0f;
-                    energy += u[10].x * map.sample(tile, float2(3 * drift, drift)).r;
+                    energy += u[10].x * map.sample(tile, u[0].y * u[11].xy).r;
                 }
                 drive = pow(clamp(energy,0.0f,64.0f),clamp(u[5].x,0.0f,16.0f));
             }
@@ -1499,6 +1564,9 @@ final class SurfaceRenderer {
         if (painted && mode == 2) coverage = 0;
         if (painted && mode == 3) coverage = smoothstep(0.0f, 0.25f, mask.sample(edge,uv).r);
         float4 color = warpSample(source,warpUV(uv,extent,values,mask,map,direction),extent,coverage);
+        if (painted && mode == 10) {
+            color = mix(warpSample(source,uv,extent), color, saturate(mask.sample(edge,uv).r));
+        }
         dest.write(all(isfinite(color)) ? clamp(color,0.0f,64.0f) : source.sample(edge,uv),xy);
     }
 
@@ -1673,8 +1741,9 @@ final class SurfaceRenderer {
         } else if (stage == 1) {
             int taps = clamp(int(u[10].z), 1, 50);
             int edges = clamp(int(u[10].w), 1, 16);
-            // The last sample of the stock triangular falloff is zero.
-            if (coloredShine) taps = max(1, taps - 1);
+            // Both five-pass effects include a zero-weight endpoint. The
+            // nonzero weights and sample positions span count - 1 intervals.
+            if (u[11].w > 0) taps = max(1, taps - 1);
             float2 path;
             if (godRays) {
                 // In author coordinates the center is top-origin and the
@@ -1833,6 +1902,9 @@ final class SurfaceRenderer {
             float3 glow = blendRGB(mix(light,base.rgb/base.a,base.a),light,int(u[4].y));
             result.rgb = clamp(base.a * glow,0.0f,max(base.rgb,float3(base.a)));
             weight = u[4].x;
+        } else if (mode == 29 && u[6].w != 0) {
+            result = nitroField(base, map, uv, u, matte.r);
+            weight = 1;
         } else if (mode == 29) {
             result = nitroSample(base, map, uv, u);
             weight = dot(matte.rgb,float3(0.2126,0.7152,0.0722)) * u[5].z;
@@ -1903,24 +1975,41 @@ final class SurfaceRenderer {
         } else if (mode == 27) {
             result = sampledGrain(source, map, u, uv, extent.x / extent.y, base, weight);
             weight = 1;
-        } else if (mode == 15 || mode == 16 || mode == 35) {
+        } else if (mode == 15) {
+            // The reveal sprite spans a fraction of the layer width.
+            // Its premultiplied red channel already includes its alpha.
+            float2 delta = clamp(uv - u[11].xy, -0.5f, 0.5f);
+            delta *= float2(1, aspect.x) / max(0.001f, u[1].x);
+            float reveal = (flags & 1) ? mask.sample(edge, delta + 0.5f).r
+                                       : 1 - smoothstep(0.25f, 0.5f, length(delta));
+            if (flags & 4) reveal *= direction.sample(edge, uv).r;
+            float4 other = map.sample(edge, uv);
+            weight = reveal * strength * other.a;
+            float3 from = base.rgb / max(base.a, 0.000001f);
+            float3 to = other.rgb / max(other.a, 0.000001f);
+            result.rgb = base.a * blendRGB(from, to, int(u[3].x));
+        } else if (mode == 16 || mode == 35) {
             float2 sampleAt = uv;
-            bool transform = mode != 15 && u[10].x != 0;
+            bool transform = u[10].x != 0;
             bool repeatMap = transform && u[11].x != 0;
-            if (mode == 15 || transform) {
-                float2 size = transform ? max(float2(1),u[10].zw) : float2(1);
-                float2 offset = transform ? u[5].xy * float2(1,-1) : u[5].xy;
+            if (transform && mode == 16) {
+                // Blend rotates normalized top-down coordinates before
+                // converting the source footprint to overlay texels.
+                float2 sourceSize = max(float2(1), u[10].zw);
+                float2 overlaySize = max(float2(1), u[11].yz);
+                float2 topLeft = float2(uv.x, 1 - uv.y);
+                float2 local = topLeft - (u[5].xy + 0.5f * overlaySize) / sourceSize;
+                float2 spin = float2(dot(local, float2(v.x, -v.y)), dot(local, v.yx));
+                sampleAt = 0.5f + spin * float2(1, -1) * sourceSize / (overlaySize * max(abs(u[6].xy), float2(0.001f)));
+                if (!repeatMap && any(abs(sampleAt - 0.5f) > 0.5f)) weight = 0;
+            } else if (transform) {
+                float2 size = max(float2(1),u[10].zw);
+                float2 offset = u[5].xy * float2(1,-1);
                 float2 local = ((uv - 0.5) * size - offset) / max(abs(u[6].xy),float2(0.001));
                 sampleAt = float2(dot(local,float2(v.x,-v.y)),dot(local,v.yx)) / size + 0.5;
-                if (transform && !repeatMap && any(abs(sampleAt - 0.5) > 0.5)) weight = 0;
+                if (!repeatMap && any(abs(sampleAt - 0.5) > 0.5)) weight = 0;
             }
-            float4 other = repeatMap ? map.sample(tile,sampleAt) : map.sample(edge,sampleAt);
-            if (mode == 15) {
-                float radius = max(0.001,abs(u[1].x));
-                float d = length((uv - u[11].xy)/aspect) / radius;
-                weight *= 1 - smoothstep(0.0,1.0,pow(saturate(d),clamp(u[7].x,0.01,32.0)));
-            }
-            float4 overlay = mode == 15 ? float4(other.rgb * strength,other.a) : other;
+            float4 overlay = repeatMap ? map.sample(tile,sampleAt) : map.sample(edge,sampleAt);
             if (u[9].x > 0) {
                 result = composite(base, overlay, u[8].x);
             } else {
@@ -2009,7 +2098,7 @@ final class SurfaceRenderer {
                 weight *= saturate(u[10].x);
             }
         } else if (mode == 17 || mode == 18) {
-            float field, value;
+            float field;
             if (mode == 17) {
                 // Two independently scrolling fields. Speed is measured in
                 // layer heights per second, before the two repeat scales.
@@ -2020,6 +2109,8 @@ final class SurfaceRenderer {
                 float2 repeatScale(extent.x / extent.y, -1.0f);
                 float2 fine = (point + t) * u[3].xy * repeatScale;
                 float2 broad = (point + u[1].y * u[0].y) * u[3].zw * repeatScale;
+                // Rotate the second sample a quarter turn about the tile origin.
+                broad = float2(broad.y, -broad.x);
                 float lod = clamp(u[7].x, 0.0f, 5.0f);
                 if (flags & 2) {
                     constexpr sampler sky(coord::normalized, address::repeat, filter::linear, mip_filter::linear);
@@ -2027,11 +2118,10 @@ final class SurfaceRenderer {
                 } else {
                     field = cloudNoise(fine, 0, lod) * cloudNoise(broad, 0, lod);
                 }
-                value = sqrt(saturate(field));
             } else {
                 float2 p = uv * u[3].xy + u[1].xy * u[0].y * 0.1;
-                value = (flags & 2) ? 0.6*map.sample(tile,p).r + 0.4*map.sample(tile,p*1.73 - 0.2*t).r
-                                     : cloudNoise(p, t, 0);
+                float value = (flags & 2) ? 0.6*map.sample(tile,p).r + 0.4*map.sample(tile,p*1.73 - 0.2*t).r
+                                           : cloudNoise(p, t, 0);
                 value *= (1.0-uv.y) + u[8].x*sin(uv.x*12+t);
                 field = saturate(value) * saturate(value);
             }
@@ -2039,15 +2129,26 @@ final class SurfaceRenderer {
             float edgeStart = u[6].x;
             float width = mode == 17 ? fade : max(0.001,u[7].x);
             float amount = smoothstep(edgeStart,edgeStart+width,field);
-            float3 light = mix(u[4].rgb,u[5].rgb,mode == 17 ? saturate(value) : amount);
-            if (mode == 17 && u[11].x != 0) light *= field;
-            result = composite(base, float4(light,1), u[10].x);
-            float opacity = amount*saturate(strength);
-            if (mode == 17 && u[11].y != 0) result = mix(base,result,opacity) * opacity;
-            else weight *= opacity;
+            float opacity = amount * saturate(strength);
+            if (mode == 17) {
+                float3 light = mix(u[5].rgb, u[4].rgb, opacity);
+                if (u[11].x != 0) light *= field;
+                float3 under = base.a > 0 ? base.rgb / base.a : float3(0);
+                float3 over = blendRGB(under, light, int(clamp(u[10].x, 0.0f, 32.0f)));
+                float coverage = opacity * weight;
+                float alpha = u[11].y != 0 ? coverage : base.a;
+                result = float4(mix(under, over, coverage) * alpha, alpha);
+                weight = 1;
+            } else {
+                float3 light = mix(u[4].rgb, u[5].rgb, amount);
+                result = composite(base, float4(light,1), u[10].x);
+                weight *= opacity;
+            }
         } else if (mode == 39 && base.a > 0) {
-            float3 light = shimmer(uv, extent, u, map, direction) * strength;
-            result.rgb = base.a * blendRGB(base.rgb / base.a, light, int(clamp(u[11].x, 0.0f, 32.0f)));
+            // The gradient both colors the light and controls its per-channel coverage.
+            float3 field = shimmer(uv, u, map, direction);
+            float3 light = blendRGB(base.rgb / base.a, field * u[3].rgb, int(clamp(u[11].x, 0.0f, 32.0f)));
+            result.rgb = mix(base.rgb, base.a * light, field * strength);
         }
         if (mode == 23) {
             float2 offset = (uv - u[5].xy) / aspect;
@@ -2077,7 +2178,7 @@ final class SurfaceRenderer {
                 q -= float2(residual.x*dy.y - residual.y*dy.x, dx.x*residual.y-dx.y*residual.x)/det;
             }
             if (valid && all(q >= 0) && all(q <= 1)) {
-                float4 shaft = lightShaft(q,t,u,map);
+                float4 shaft = lightShaft(q,t,u,map,direction);
                 // A direct layer already carries coverage in its RGB. The
                 // image effect illuminates the existing layer inside its matte.
                 result = u[11].w > 0 || base.a == 0

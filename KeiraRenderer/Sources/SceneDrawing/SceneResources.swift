@@ -23,6 +23,7 @@ final class SceneResources {
     private var labelFonts: [String: SceneLabelFont] = [:]
     private var fontBytes = 0
     private var decodedBytes = 0
+    private var remainingMipBytes: Int
     private var jsonBytes = 0
     private var meshes: [String: SceneMesh] = [:]
     private var vertexCount = 0
@@ -51,14 +52,14 @@ final class SceneResources {
     // not consume metadata, texture or script capacity in the live graph.
     func withStagedCaches<T>(_ build: () throws -> T) rethrows -> T {
         let assets = (documents, textures, fonts, meshes, stockCaustics)
-        let quotas = (jsonBytes, decodedBytes, fontBytes, vertexCount)
+        let quotas = (jsonBytes, decodedBytes, fontBytes, vertexCount, remainingMipBytes)
         let scripts = (cachedScriptCounts, activeScriptCounts, scriptInputs)
         activeScriptCounts.removeAll(keepingCapacity: true)
         do {
             return try build()
         } catch {
             (documents, textures, fonts, meshes, stockCaustics) = assets
-            (jsonBytes, decodedBytes, fontBytes, vertexCount) = quotas
+            (jsonBytes, decodedBytes, fontBytes, vertexCount, remainingMipBytes) = quotas
             (cachedScriptCounts, activeScriptCounts, scriptInputs) = scripts
             throw error
         }
@@ -86,6 +87,11 @@ final class SceneResources {
         self.useSavedMaterials = useSavedMaterials
         self.sceneScriptEnabled = sceneScriptEnabled
         textureDivisor = archive.suggestedTextureDivisor(for: Self.textureBudget)
+        // Share the regular decoded budget only when the package's
+        // preflight still selects full resolution with room for mips.
+        let reserve = 32 * 1024 * 1024
+        remainingMipBytes = textureDivisor == 1 && archive.canReserveMipBytes(reserve, within: Self.textureBudget)
+            ? reserve : 0
     }
 
     func font(_ name: String, pointSize: Double, text: String?) throws -> (face: CTFont, data: Data?) {
@@ -223,9 +229,10 @@ final class SceneResources {
             }
         }
         switch try archive.visual(at: path, decodedByteLimit: remaining, preferredDivisor: textureDivisor,
-                                  maximumDimension: maximumDimension) {
+                                  maximumDimension: maximumDimension, additionalMipLimit: remainingMipBytes) {
         case let .texture(frames):
             texture = try Texture(decoded: frames, remaining: &remaining)
+            if let mip = frames.halfSizeImage { remainingMipBytes -= mip.bytesPerRow * mip.height }
         case let .video(bytes):
             // Even a tiny encoded movie reserves a codec session and its own
             // decode buffers in addition to the visible pixel memory budget.
@@ -520,6 +527,8 @@ struct Texture {
     // Keep the same pixels available before stretching a smaller mip to
     // authored coordinates. A lit plane samples them by normalized UV.
     private(set) var decodedStill: CIImage?
+    private(set) var authoredHalf: CIImage?
+    fileprivate var vectorField: CIImage?
     private(set) var repeatsAtEdges = false
     private(set) var nearestSampling = false
     private(set) var pageSize: CGSize?
@@ -588,6 +597,13 @@ struct Texture {
         }
         guard !samples.isEmpty else {
             guard images.count == 1 else { throw SceneDrawingError.invalid("texture array") }
+            if let mip = decoded.halfSizeImage {
+                guard mip.height > 0, mip.bytesPerRow <= remaining / mip.height else {
+                    throw SceneDrawingError.budget("decoded mip memory")
+                }
+                remaining -= mip.bytesPerRow * mip.height
+                authoredHalf = CIImage(cgImage: mip)
+            }
             let size = decoded.logicalSize ?? CGSize(width: base.width, height: base.height)
             pageSize = decoded.pageSize
             if decoded.repeatsAtEdges, let padded = Self.extendingEdges(of: base, remaining: &remaining) {
@@ -999,12 +1015,25 @@ enum Blend {
 }
 
 extension CIImage {
-    /// Match clamp-to-edge sampling for enlarged axis-aligned sprites. A rotated
-    /// rectangle needs its transparent corners outside the transformed quad.
+    /// A fractional origin can snap to the integral clip when Core Image
+    /// renders directly into a texture. Pad the sampler by one texel so the
+    /// affine transform retains the subpixel position even at unit scale.
+    /// Rotated sprites need transparent corners outside the transformed quad.
     func placed(by transform: CGAffineTransform, croppedTo bounds: CGRect) -> CIImage {
-        let enlarge = transform.b == 0 && transform.c == 0 && (abs(transform.a) > 1 || abs(transform.d) > 1)
-        let source = enlarge ? clampedToExtent().cropped(to: extent.insetBy(dx: -1, dy: -1)) : self
-        return source.transformed(by: transform).cropped(to: bounds)
+        let aligned = transform.b == 0 && transform.c == 0
+        let fractional = transform.tx != transform.tx.rounded() || transform.ty != transform.ty.rounded()
+        let unit = abs(transform.a) == 1 && abs(transform.d) == 1
+        let clamp = aligned && (abs(transform.a) > 1 || abs(transform.d) > 1 || (unit && fractional))
+        let source = clamp ? clampedToExtent().cropped(to: extent.insetBy(dx: -1, dy: -1)) : self
+        var clip = bounds
+        if clamp && unit {
+            // Keep the padding outside the quad's covered pixel centers.
+            var quad = extent.applying(transform)
+            quad.origin = CGPoint(x: ceil(quad.minX - 0.5), y: ceil(quad.minY - 0.5))
+            clip = clip.intersection(quad)
+            guard !clip.isEmpty else { return .empty() }
+        }
+        return source.transformed(by: transform).cropped(to: clip)
     }
 
     func tint(_ color: Vector, alpha: Double) -> CIImage {

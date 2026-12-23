@@ -55,6 +55,10 @@ Camera shake scales with the shorter canvas dimension and follows the
 authored speed and roughness. Image lighting uses the surface position
 before the camera moves. Lit generic images use authored RGB values for
 diffuse and specular lighting, then return to the linear mesh target.
+On flat SDR `genericimage4` layers with just a color texture, Shine and
+God Rays extract highlights from the lit artwork. The local lighting
+pass uses spare mesh capacity and keeps the light in scene coordinates.
+Reflective materials and packed control maps retain mesh-stage lighting.
 An RGB image embedded in a TEX keeps its channel values even if it carries
 an ICC profile. Standalone images retain their normal color conversion.
 
@@ -109,11 +113,26 @@ Use the [matched frame comparison](../docs/WEBSITE_SCENE_PREVIEWS.md#measuring-v
 to check the output against a reference.
 
 Clouds sample two independently scrolling fields with separate repeat
-scales. Smoothness selects a mip level of the supplied or local cloud
-texture. Scenes without a cloud texture use procedural noise. Film grain
+scales. The second sample turns a quarter turn. Coverage controls the
+color ramp and the optional alpha output. Smoothness selects a mip level
+of the supplied or local cloud texture. Scenes without a cloud texture
+use procedural noise. Film grain
 reads packed noise channels independently of transparency. Layer bloom
 preserves the source silhouette, with approximate falloff for the
 multilevel filter.
+
+Minified still images in packed scenes can use authored PNG mip levels
+when the estimated texture budget has room. Optional levels share a
+32 MiB allowance inside the decoded texture budget. Loose scenes skip
+the reservation. Fractional placement preserves linear interpolation
+at the image boundary and clips padding outside the projected quad.
+
+Light shafts use separate noise, gradient and opacity textures. Corner
+shafts spread to the opposite edges of a square. Direct quads apply beam
+coverage to both color and alpha. Nitro uses two scrolling cloud samples
+to light a narrow band between its thresholds, with separate opacity
+handling for text. Standalone scenes without the stock textures still
+use procedural approximations.
 
 Custom materials can link a projection-only vertex shader that packs,
 scales or scrolls the primary texture coordinates. This includes editor
@@ -151,9 +170,11 @@ the parent rectangle before filtering, tinting and fading the group. With
 opacity can still anchor visible children. A hidden parent hides the group.
 A scene with animated coverage may begin with a blank frame.
 
-A particle instance rate scales simulation time, including warmup. Slow
-continuous emitters can use the full authored warmup when it covers a
-particle lifetime and scaling it would suppress every initial birth.
+A particle instance rate scales simulation time. Simple continuous
+emitters in desktop exports run their authored warmup before that rate
+takes effect. Timed bursts, turbulent launches and animated clocks
+generally scale warmup with playback. Slow continuous emitters can use
+the full warmup when scaling would suppress an entire generation.
 A zero clock suppresses the initial burst as well as subsequent births. Emitter
 frequency defaults to 10 Hz. Count scales the frequency independently of
 the instantaneous burst. The first periodic birth follows one interval.
@@ -163,7 +184,10 @@ Scripted counts use up to 512 samples per emitter to preserve birth times
 across changes. Older samples combine in pairs, which can shift the ages
 of long-lived particles. Empty control point slots retain their indices.
 Each random particle color uses one interpolation factor across all three
-channels. Grayscale endpoints therefore yield grayscale particles.
+channels. A desktop color picker recenters the random gradient on the
+selected tint. On SDR surfaces, translucent particles saturate overbright
+colors before opacity blending. Independent random launches can still
+differ in position and brightness between recordings.
 
 Large local MP3 and FLAC tracks and selected self-contained MP4 textures
 can use pinned file ranges. The renderer checks container metadata before

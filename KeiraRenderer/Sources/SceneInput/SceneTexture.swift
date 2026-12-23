@@ -37,7 +37,7 @@ enum SceneTexture {
     }
 
     static func decode(_ bytes: Data, budget: Int, preferredDivisor: Int = 1,
-                       maximumDimension: Int = 16_384) throws -> SceneVisual {
+                       maximumDimension: Int = 16_384, additionalMipLimit: Int = 0) throws -> SceneVisual {
         if isRaster(bytes) {
             let frames = try raster(bytes, budget: budget)
             return try .texture(limited(frames, to: maximumDimension))
@@ -256,10 +256,26 @@ enum SceneTexture {
         // An authored mip changes the decoded pixels, not the page pivot.
         // The header envelope may be larger than the physical first mip.
         let padded = frames.isEmpty && (width != originals[0].width || height != originals[0].height)
-        let result = SceneTextureFrames(images: images, frames: frames, texFormat: format,
+        var result = SceneTextureFrames(images: images, frames: frames, texFormat: format,
                                         repeatsAtEdges: wraps, nearestSampling: flags & 1 != 0,
                                         logicalSize: frames.first?.displaySize ?? CGSize(width: width, height: height),
                                         pageSize: padded ? originals[0].size : nil)
+        // A generated box reduction loses authored coverage. Only keep
+        // the next unpadded level of a static, linearly filtered PNG when
+        // both images fit. An unusable optional mip leaves the base intact.
+        if additionalMipLimit > 0, level == 0, count > 1, depth == nil, frames.isEmpty,
+           format == 0, formatHint == 13, !padded, !wraps, !result.nearestSampling,
+           max(width, height) <= maximumDimension, let image = images.first {
+            let next = levels[0][1]
+            let spare = min(additionalMipLimit, available - image.bytesPerRow * image.height)
+            if next.width * 2 == width, next.height * 2 == height, next.width * next.height * 4 <= spare,
+               next.decodedSize == nil, isRaster(next.bytes),
+               let decoded = try? raster(next.bytes, budget: spare, embedded: true),
+               decoded.frames.isEmpty, let half = decoded.images.first,
+               half.width == next.width, half.height == next.height, half.bytesPerRow <= spare / half.height {
+                result.halfSizeImage = half
+            }
+        }
         return try .texture(depth == nil ? limited(result, to: maximumDimension) : result)
     }
 

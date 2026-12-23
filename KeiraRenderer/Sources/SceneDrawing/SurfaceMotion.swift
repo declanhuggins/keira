@@ -44,6 +44,12 @@ enum SurfaceMotion {
 
     static let source = """
     float shakeProgress(float t, float phase, constant float4 *u) {
+        if (u[7].x != 0) {
+            float audio = u[7].y;
+            if (u[5].x == 1) return 1 - audio;
+            if (u[5].x == 2) return -audio;
+            return audio;
+        }
         // The two friction controls are exponents for the falling and
         // rising halves of the same displacement, not per-axis phases.
         float width = u[4].y - u[4].x;

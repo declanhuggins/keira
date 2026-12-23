@@ -214,6 +214,20 @@ extension SceneCanvasTests {
         XCTAssertEqual(try render(nil), [128, 128, 128, 128])
         XCTAssertEqual(try render(white, write: true), [255, 255, 255, 255])
     }
+
+    func testStockNitroLeavesBothSidesOfTheThresholdBandUnchanged() throws {
+        let renderer = try makeRenderer()
+        let input = CIImage(color: CIColor(red: 0.5, green: 0, blue: 0, alpha: 0.5)).cropped(to: rect)
+        let frame = WorkshopFrame(rect: rect, values: ["bounds": Vector(0.3, 0.25, 0, 0)],
+                                  time: 1, pointer: .zero)
+        for color in [CIColor.black, .white] {
+            let image = try renderer.renderFrame {
+                try renderer.nitro(input, noise: CIImage(color: color).cropped(to: rect), mask: nil,
+                                   frame: frame, writeAlpha: false, blend: 22)
+            }
+            XCTAssertEqual(Array(samples(image, renderer).prefix(4)), [64, 0, 0, 128])
+        }
+    }
 }
 
 extension SceneCanvasTests {
