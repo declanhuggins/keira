@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 @MainActor
@@ -80,15 +81,44 @@ final class SteamWorkshopSubscriptionMenuState {
     }
   }
 
-  func toggle(publishedFileID: String, default defaultValue: Bool, library: WallpaperStore,
-              project: WallpaperProject? = nil, item: SteamWorkshopItem? = nil) {
-    guard !changingItemIDs.contains(publishedFileID) else { return }
+  // A SwiftUI menu disappears as soon as its button is chosen. Attach the
+  // confirmation to the window so menu and inspector actions share one sheet.
+  static func unsubscribeAlert(title: String) -> NSAlert {
+    let alert = NSAlert()
+    alert.messageText = "Unsubscribe from “\(title)”?"
+    alert.informativeText = "This changes the Steam account linked to your API key. Steam may remove the downloaded files."
+    alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+    let unsubscribe = alert.addButton(withTitle: "Unsubscribe")
+    unsubscribe.hasDestructiveAction = true
+    unsubscribe.keyEquivalent = ""
+    return alert
+  }
+
+  func requestSubscription(_ subscribe: Bool, publishedFileID: String, library: WallpaperStore,
+                           project: WallpaperProject? = nil, item: SteamWorkshopItem? = nil) {
+    guard self === Self.shared, !changingItemIDs.contains(publishedFileID) else { return }
+    if subscribe {
+      setSubscription(true, publishedFileID: publishedFileID, library: library, project: project, item: item)
+      return
+    }
+    guard let window = NSApp.keyWindow ?? NSApp.mainWindow, window.attachedSheet == nil else { return }
+    let alert = Self.unsubscribeAlert(title: project?.title ?? item?.title ?? publishedFileID)
+    alert.beginSheetModal(for: window) { response in
+      guard response == .alertSecondButtonReturn else { return }
+      self.setSubscription(false, publishedFileID: publishedFileID, library: library, project: project, item: item)
+    }
+  }
+
+  private func setSubscription(_ shouldSubscribe: Bool, publishedFileID: String, library: WallpaperStore,
+                               project: WallpaperProject?, item: SteamWorkshopItem?) {
+    // A stale confirmation must never switch accounts or reverse the requested action.
+    guard self === Self.shared, !changingItemIDs.contains(publishedFileID),
+          overrides[publishedFileID] != shouldSubscribe else { return }
     guard let apiKey = SteamWorkshopCredentials.shared.apiKey else {
       errors[publishedFileID] = "Add a Steam Web API key in Settings → Steam Workshop first."
       return
     }
 
-    let shouldSubscribe = !isSubscribed(to: publishedFileID, default: defaultValue)
     let revision = SteamWorkshopCredentials.shared.keyRevision
     let request = shouldSubscribe ? item.map {
       library.workshopAcquisition.begin($0, instant: library.settings.appliesWallpaperOnSelection, subscribed: true)
@@ -136,11 +166,10 @@ struct SteamWorkshopSubscriptionMenuButton: View {
     )
     let isChanging = state.changingItemIDs.contains(publishedFileID)
 
-    Button(isChanging ? "Updating Subscription…" : isSubscribed ? "Unsubscribe" : "Subscribe") {
-      state.toggle(
-        publishedFileID: publishedFileID,
-        default: isLocallySubscribed, library: library, project: project
-      )
+    let session = state
+    Button(isChanging ? "Updating Subscription…" : isSubscribed ? "Unsubscribe…" : "Subscribe",
+           role: isSubscribed ? .destructive : nil) {
+      session.requestSubscription(!isSubscribed, publishedFileID: publishedFileID, library: library, project: project)
     }
     .disabled(isChanging || SteamWorkshopCredentials.shared.apiKey == nil)
 
@@ -187,10 +216,11 @@ struct WorkshopSubscriptionButton: View {
     let subscribed = state.isSubscribed(to: publishedFileID, default: localStatus ?? false)
     let busy = state.changingItemIDs.contains(publishedFileID)
     let checking = localStatus == nil && state.overrides[publishedFileID] == nil
-    let title = busy ? "Updating…" : checking ? "Checking…" : subscribed ? "Unsubscribe" : "Subscribe"
+    let title = busy ? "Updating…" : checking ? "Checking…" : subscribed ? "Unsubscribe…" : "Subscribe"
+    let session = state
     let button = Button {
-      state.toggle(publishedFileID: publishedFileID, default: subscribed,
-                   library: library, project: project, item: item)
+      session.requestSubscription(!subscribed, publishedFileID: publishedFileID,
+                                  library: library, project: project, item: item)
     } label: {
       Text(title).lineLimit(1).minimumScaleFactor(0.82).frame(maxWidth: .infinity)
     }

@@ -48,7 +48,7 @@ struct WallpaperAutomationView: View {
             }
             Section("Spaces") {
                 LabeledContent("Assignments this session", value: "\(automation.spaceCount)")
-                Button("Forget This Space") { automation.clearCurrentSpace() }.disabled(automation.spaceCount == 0)
+                Button("Forget This Space") { automation.clearCurrentSpace() }.disabled(automation.activeSpaceID == nil)
                 Text("Keira switches the active wallpaper when you change desktops. Assignments last until Keira quits.").font(.callout)
             }
             Section("Shortcuts and Focus") {

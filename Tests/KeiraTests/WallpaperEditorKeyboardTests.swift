@@ -23,6 +23,26 @@ final class WallpaperEditorKeyboardTests: XCTestCase {
         XCTAssertNil(EditorLayerCommand(try key(8, "c", [.command, .option]), responder: nil))
     }
 
+    func testUnsavedChangesLeaveDiscardOffTheReturnKey() {
+        let alert = EditorSession.replacementAlert(title: "Save changes?", saveAction: "Save")
+        XCTAssertEqual(alert.buttons.map(\.title), ["Save", "Cancel", "Don’t Save"])
+        XCTAssertEqual(alert.buttons[1].keyEquivalent, "\u{1b}")
+        XCTAssertTrue(alert.buttons[2].hasDestructiveAction)
+        XCTAssertEqual(alert.buttons[2].keyEquivalent, "")
+    }
+
+    func testLayerCommandsRequireSelectionAndRespectLocks() {
+        let session = EditorSession()
+        XCTAssertTrue(session.canDuplicateLayer)
+        XCTAssertTrue(session.canDeleteLayer)
+        session.edit("Lock") { $0.locked = true }
+        XCTAssertFalse(session.canDeleteLayer)
+        XCTAssertTrue(session.canDuplicateLayer)
+        session.selectedID = nil
+        XCTAssertFalse(session.canDuplicateLayer)
+        XCTAssertFalse(session.canDeleteLayer)
+    }
+
     func testDraftClipboardSnapshotIsLocalAndUndoable() throws {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
@@ -116,6 +136,8 @@ final class WallpaperEditorKeyboardTests: XCTestCase {
             let original = try XCTUnwrap(packed.selected)
             packed.toggleLock(original.id)
             XCTAssertTrue(packed.selectionLocked)
+            XCTAssertFalse(editor.canDeleteLayer)
+            XCTAssertTrue(editor.canDuplicateLayer)
             XCTAssertFalse(editor.dirty)
             XCTAssertFalse(editor.undo.canUndo)
             editor.performLayerCommand(.duplicate)

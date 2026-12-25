@@ -8,6 +8,13 @@ extension WallpaperStore {
         }
     }
 
+    func hasDisplayProfile(named rawName: String, excluding id: UUID? = nil) -> Bool {
+        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return settings.displayProfiles.contains {
+            $0.id != id && $0.name.compare(name, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame
+        }
+    }
+
     func displayAssignment(for displayIdentifier: String) -> DisplayContentAssignment? {
         settings.displayAssignments[displayIdentifier]
     }
@@ -52,9 +59,7 @@ extension WallpaperStore {
             presentNotice(UserNotice(message: "Give the display profile a name.", style: .warning))
             return nil
         }
-        guard !settings.displayProfiles.contains(where: {
-            $0.name.compare(name, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame
-        }) else {
+        guard !hasDisplayProfile(named: name) else {
             presentNotice(UserNotice(message: "A display profile with that name already exists.", style: .warning))
             return nil
         }
@@ -79,12 +84,7 @@ extension WallpaperStore {
     func renameDisplayProfile(id: UUID, to rawName: String) -> Bool {
         let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty,
-              !settings.displayProfiles.contains(where: {
-                  $0.id != id && $0.name.compare(
-                      name,
-                      options: [.caseInsensitive, .diacriticInsensitive]
-                  ) == .orderedSame
-              }),
+              !hasDisplayProfile(named: name, excluding: id),
               let index = settings.displayProfiles.firstIndex(where: { $0.id == id })
         else { return false }
         settings.displayProfiles[index].name = name

@@ -116,8 +116,10 @@ executable's `LC_BUILD_VERSION`, separately from the macOS 14 deployment target.
 This lets AppKit select modern system styling on macOS 27; stamping the SDK as
 14 instead makes the system choose compatibility chrome.
 The expanded library uses native toolbar items for sorting, playback actions,
-Settings, pane controls and search. Titlebar accessories track the sidebar
-edge, host the shared backdrop and provide compact navigation. They must
+pane controls and search. Open Settings from the Keira menu (⌘,) or Quick
+Settings in the menu bar extra. Scene focus routes Find to the active window.
+Titlebar accessories track the sidebar edge, host the shared backdrop and
+provide compact navigation. They must
 never replace, reparent, restyle, or retarget the standard window buttons. Closing a workspace leaves the menu-bar app and wallpaper
 runtime running. Window resizing, compact/full restoration, and Settings resize
 constraints remain owned by their existing window controllers.

@@ -381,7 +381,8 @@ final class TitlebarControlsInstallerTests: XCTestCase {
         XCTAssertEqual(leading.view.frame.width, 36)
         XCTAssertEqual(
             trailing.view.frame.width,
-            900 - 126
+            window.frame.width - LibraryShellMetrics.sidebarButtonLeadingEdge
+                - leading.view.frame.width - LibraryShellMetrics.unifiedToolbarTrailingInset
         )
         XCTAssertEqual(window.contentLayoutRect, originalContentLayoutRect)
 
@@ -626,6 +627,7 @@ final class TitlebarControlsInstallerTests: XCTestCase {
 
         let minimumLeadingEdge = LibraryShellMetrics.sidebarButtonLeadingEdge
             + LibraryShellMetrics.unifiedToolbarControlDiameter
+            + LibraryShellMetrics.unifiedToolbarTrailingInset
         XCTAssertEqual(
             trailing.view.frame.width,
             window.frame.width - minimumLeadingEdge

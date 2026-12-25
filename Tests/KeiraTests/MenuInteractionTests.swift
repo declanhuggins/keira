@@ -105,6 +105,54 @@ final class MenuInteractionTests: XCTestCase {
         }
     }
 
+    func testAutomaticPauseOffersForcePlayOnlyWhenPermitted() {
+        let automatic = MenuPlaybackControl.automatic
+        XCTAssertEqual(automatic.primaryAction(canForcePlay: true), .forcePlay)
+        XCTAssertEqual(automatic.primaryAction(canForcePlay: true).title, "Force Play")
+        XCTAssertEqual(automatic.primaryAction(canForcePlay: true).symbol, "play.fill")
+        XCTAssertEqual(automatic.primaryAction(canForcePlay: false).title, "Keep Paused")
+        for control: MenuPlaybackControl in [.idle, .stopped, .starting, .playing, .manual] {
+            XCTAssertEqual(control.primaryAction(canForcePlay: true), .control(control))
+        }
+    }
+
+    @MainActor
+    func testIdleMenuMuteCannotChangePlaybackDefaults() throws {
+        try withMenuStore { store, _, _ in
+            store.settings.muteAudio = true
+            XCTAssertNil(store.appliedProjectID)
+            XCTAssertFalse(store.menuMuteBinding.wrappedValue)
+            store.menuMuteBinding.wrappedValue = false
+            XCTAssertTrue(store.settings.muteAudio)
+        }
+    }
+
+    @MainActor
+    func testSingleUnsubscribeWarnsAboutFilesAndHasSafeKeyboardDefaults() {
+        let alert = SteamWorkshopSubscriptionMenuState.unsubscribeAlert(title: "City Lights")
+        XCTAssertTrue(alert.messageText.contains("City Lights"))
+        XCTAssertTrue(alert.informativeText.contains("downloaded files"))
+        XCTAssertEqual(alert.buttons.map(\.title), ["Cancel", "Unsubscribe"])
+        XCTAssertEqual(alert.buttons.first?.keyEquivalent, "\u{1b}")
+        XCTAssertEqual(alert.buttons.last?.keyEquivalent, "")
+        XCTAssertEqual(alert.buttons.last?.hasDestructiveAction, true)
+    }
+
+    @MainActor
+    func testProfileNameFeedbackUsesTheSaveAndRenameRules() throws {
+        try withMenuStore { store, _, _ in
+            let desk = try XCTUnwrap(store.saveDisplayProfile(named: "Büro"))
+            let other = try XCTUnwrap(store.saveDisplayProfile(named: "Travel"))
+            XCTAssertTrue(store.hasDisplayProfile(named: "  BURO "))
+            XCTAssertFalse(store.hasDisplayProfile(named: "  BURO ", excluding: desk))
+            XCTAssertTrue(store.hasDisplayProfile(named: "  BURO ", excluding: other))
+            XCTAssertNil(store.saveDisplayProfile(named: "  BURO "))
+            XCTAssertFalse(store.renameDisplayProfile(id: other, to: "  BURO "))
+            XCTAssertTrue(store.renameDisplayProfile(id: desk, to: "  BURO "))
+            XCTAssertEqual(store.displayProfiles.map(\.name), ["BURO", "Travel"])
+        }
+    }
+
     func testPauseControlDistinguishesRulesFromUserIntent() {
         func control(_ action: PlaybackPolicyAction, manual: Bool = false) -> MenuPlaybackControl {
             MenuPlaybackControl(hasWallpaper: true, loading: false, manuallyPaused: manual, action: action)

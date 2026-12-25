@@ -13,16 +13,15 @@ enum WallpaperGridKeyboardRouting {
     }
 
     @MainActor
-    static func acceptsCompactNavigation(firstResponder: NSResponder?) -> Bool {
+    static func acceptsNavigation(firstResponder: NSResponder?) -> Bool {
         // The inspector can contain a field editor, selectable text, sliders
         // and pickers that use the same keys for editing their own values.
-        switch firstResponder {
-        case is NSText, is NSTextField, is NSSlider, is NSStepper,
-             is NSSegmentedControl, is NSPopUpButton, is NSColorWell, is NSTableView:
-            return false
-        default:
-            return true
+        var view = firstResponder as? NSView
+        while let current = view {
+            if current is NSText || current is NSControl || current is NSCollectionView { return false }
+            view = current.superview
         }
+        return true
     }
 
     static func selectionCommand(
@@ -139,7 +138,9 @@ struct WallpaperGridKeyboardMonitor: NSViewRepresentable {
         }
 
         private func handle(_ event: NSEvent) -> Bool {
-            guard let window = monitoredView?.window, event.window === window else { return false }
+            guard let monitoredView, !monitoredView.isHiddenOrHasHiddenAncestor,
+                  let window = monitoredView.window, event.window === window, window.isKeyWindow,
+                  window.attachedSheet == nil, NSApp.modalWindow == nil else { return false }
 
             // A sidebar filter can take focus without changing the selection target.
             // Field editors and sheets keep their own Command shortcuts.
@@ -147,8 +148,7 @@ struct WallpaperGridKeyboardMonitor: NSViewRepresentable {
                let command = WallpaperGridKeyboardRouting.selectionCommand(
                    characters: event.charactersIgnoringModifiers, modifierFlags: event.modifierFlags
                ) {
-                guard window.isKeyWindow, window.attachedSheet == nil,
-                      !(window.firstResponder is NSText), !(window.firstResponder is NSTextField)
+                guard !(window.firstResponder is NSText), !(window.firstResponder is NSTextField)
                 else { return false }
                 if !event.isARepeat { changeSelection(command) }
                 return true
@@ -163,11 +163,8 @@ struct WallpaperGridKeyboardMonitor: NSViewRepresentable {
                   )
             else { return false }
 
-            if scope == .compact {
-                guard window.isKeyWindow, window.attachedSheet == nil,
-                      WallpaperGridKeyboardRouting.acceptsCompactNavigation(firstResponder: window.firstResponder)
-                else { return false }
-            }
+            guard WallpaperGridKeyboardRouting.acceptsNavigation(firstResponder: window.firstResponder)
+            else { return false }
 
             switch action {
             case .move(let direction):

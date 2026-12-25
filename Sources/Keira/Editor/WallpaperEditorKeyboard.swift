@@ -62,6 +62,16 @@ struct EditorLayerClipboard {
 
 @MainActor
 extension EditorSession {
+    var canDuplicateLayer: Bool {
+        if let packed { return packed.canInsert && packed.selected != nil }
+        return web == nil && capacity && selected != nil
+    }
+
+    var canDeleteLayer: Bool {
+        if let packed { return packed.canRemove }
+        return web == nil && selected?.locked == false
+    }
+
     func performLayerCommand(_ command: EditorLayerCommand, pasteboard: NSPasteboard = .general) {
         guard web == nil, !busy, !interactive else { return }
         do {
@@ -69,8 +79,10 @@ extension EditorSession {
             case .undo: if undo.canUndo { undo.undo() }
             case .redo: if undo.canRedo { undo.redo() }
             case .delete:
+                guard canDeleteLayer else { return }
                 if let packed { packed.remove() } else { deleteLayer() }
             case .duplicate:
+                guard canDuplicateLayer else { return }
                 if let packed {
                     if let layer = packed.selected { packed.insert(duplicate: layer) }
                 } else { duplicate() }

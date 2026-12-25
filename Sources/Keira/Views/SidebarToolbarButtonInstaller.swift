@@ -667,10 +667,13 @@ struct KeiraTitlebarControlsInstaller<TrailingControls: View>: NSViewRepresentab
         installedWindow?.frame.width
         ?? window?.frame.width
         ?? (trailingWidth + LibraryShellMetrics.trafficLightReservedWidth)
+      // AppKit keeps a gap between accessories even after the sidebar collapses.
+      // Reserve it when the leading shell reaches the toggle's minimum width.
       let minimumLeadingEdge =
         showsSidebarButton
         ? LibraryShellMetrics.sidebarButtonLeadingEdge
           + LibraryShellMetrics.unifiedToolbarControlDiameter
+          + LibraryShellMetrics.unifiedToolbarTrailingInset
         : LibraryShellMetrics.trafficLightReservedWidth
       let resolvedTrailingWidth: CGFloat
       let rawSurfaceLeadingEdge: CGFloat?

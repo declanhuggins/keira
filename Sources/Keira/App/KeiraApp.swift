@@ -15,6 +15,12 @@ private struct ToolbarSearchPresentationKey: FocusedValueKey {
     typealias Value = Binding<Bool>
 }
 
+struct SettingsCommands: FocusedValueKey {
+    typealias Value = SettingsCommands
+    let sidebar: Binding<Bool>
+    let find: () -> Void
+}
+
 struct LibraryCommands: FocusedValueKey {
     typealias Value = LibraryCommands
     let discovery: SteamWorkshopDiscoveryStore?
@@ -27,9 +33,17 @@ struct LibraryCommands: FocusedValueKey {
     let collections: Binding<Bool>
     let navigate: (LibraryDestination) -> Void
     let openWorkshopItem: () -> Void
+    let newCollection: () -> Void
+    let browseCollections: () -> Void
+    let moveWallpaper: (Int) -> Void
 }
 
 extension FocusedValues {
+    var settingsCommands: SettingsCommands? {
+        get { self[SettingsCommands.self] }
+        set { self[SettingsCommands.self] = newValue }
+    }
+
     var libraryCommands: LibraryCommands? {
         get { self[LibraryCommands.self] }
         set { self[LibraryCommands.self] = newValue }
@@ -216,6 +230,7 @@ private struct KeiraWorkspaceCommands: Commands {
     let navigation: MenuNavigation
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
+    @FocusedValue(\.settingsCommands) private var settings
     @FocusedValue(\.libraryCommands) private var focusedLibrary
     private var editor: EditorSession? { EditorCommandFocus.shared.session }
     private var library: LibraryCommands? { editor == nil ? focusedLibrary : nil }
@@ -231,6 +246,12 @@ private struct KeiraWorkspaceCommands: Commands {
             presenter.prepareToPresentWorkspace()
             openSettings()
         }
+    }
+
+    private func canMoveWallpaper(_ offset: Int) -> Bool {
+        guard let library else { return false }
+        if let discovery = library.discovery { return discovery.neighbor(offset) != nil }
+        return offset < 0 ? store.canSelectPreviousVisibleProject : store.canSelectNextVisibleProject
     }
 
     @FocusedBinding(\.toolbarSearchIsPresented) private var toolbarSearchIsPresented
@@ -254,8 +275,11 @@ private struct KeiraWorkspaceCommands: Commands {
             if let editor {
                 EditorFileCommands(session: editor)
             } else {
-                Button("Wallpaper Editor…") { WallpaperEditorWindowController.shared.show(store: store) }
+                Button("Open Wallpaper Editor") { WallpaperEditorWindowController.shared.show(store: store) }
                     .keyboardShortcut("e", modifiers: [.command, .shift])
+                Button("New Collection…") { library?.newCollection() }
+                    .keyboardShortcut("n", modifiers: [.command, .shift])
+                    .disabled(!browsingLibrary || !store.playlistsAreEditable)
                 Divider()
                 Button("Import Wallpapers…") { store.importWallpaperProjects() }
                     .keyboardShortcut("i", modifiers: [.command, .shift])
@@ -272,20 +296,47 @@ private struct KeiraWorkspaceCommands: Commands {
             }
         }
         CommandGroup(after: .textEditing) {
-            Button(library?.discovery == nil ? "Find in Library" : "Find in Discover") {
-                toolbarSearchIsPresented = true
+            if let settings {
+                Button("Find in Settings", action: settings.find).keyboardShortcut("f")
+            } else if let editor {
+                EditorLayerActions(session: editor)
+            } else {
+                Button(library?.discovery == nil ? "Find in Library" : "Find in Discover") {
+                    toolbarSearchIsPresented = true
+                }
+                .keyboardShortcut("f")
+                .disabled(library == nil || toolbarSearchIsPresented == nil || library?.compact.wrappedValue == true)
             }
-            .keyboardShortcut("f")
-            .disabled(library == nil || toolbarSearchIsPresented == nil || library?.compact.wrappedValue == true)
-            if browsingLibrary {
+            if browsingLibrary, library?.compact.wrappedValue == false {
+                Divider()
+                Button("Select All Wallpapers") { store.changeLibrarySelection(.selectAll) }
+                    .disabled(store.visibleProjects.isEmpty)
                 Button("Deselect All Wallpapers") { store.changeLibrarySelection(.deselectAll) }
                     .disabled(store.selectedProjectIDs.isEmpty)
             }
         }
         CommandGroup(before: .toolbar) {
-            if let editor, editor.packed == nil, editor.web == nil {
-                Toggle("Show Inspector", isOn: Bindable(editor).showsInspector)
-                Toggle("Show Timeline", isOn: Bindable(editor).showsTimeline)
+            if let editor, let packed = editor.packed {
+                Button(packed.preview.paused ? "Play Preview" : "Pause Preview") {
+                    packed.preview.togglePlayback()
+                }.disabled(editor.busy || packed.preview.view == nil)
+                Divider()
+            } else if let editor, editor.web == nil {
+                Button(editor.showsInspector ? "Hide Inspector" : "Show Inspector") {
+                    editor.showsInspector.toggle()
+                }.keyboardShortcut("i", modifiers: [.command, .option])
+                Button(editor.showsTimeline ? "Hide Timeline" : "Show Timeline") {
+                    editor.showsTimeline.toggle()
+                }
+                Divider()
+                Button(editor.playing ? "Pause Preview" : "Play Preview") { editor.togglePlayback() }
+                Toggle("Simulate Audio", isOn: Bindable(editor).simulateAudio)
+                Divider()
+            } else if let settings {
+                Button(settings.sidebar.wrappedValue ? "Hide Sidebar" : "Show Sidebar") {
+                    settings.sidebar.wrappedValue.toggle()
+                }.keyboardShortcut("s", modifiers: [.control, .command])
+                Divider()
             } else if let library {
                 LibraryViewCommands(store: store, library: library)
             }
@@ -314,15 +365,16 @@ private struct KeiraWorkspaceCommands: Commands {
                 }
             }
             Divider()
-            Button("Previous Wallpaper") { store.selectPreviousVisibleProject() }
+            Button("Previous Wallpaper") { library?.moveWallpaper(-1) }
                 .keyboardShortcut(.leftArrow, modifiers: [.command, .option])
-                .disabled(!browsingLibrary || !store.canSelectPreviousVisibleProject)
-            Button("Next Wallpaper") { store.selectNextVisibleProject() }
+                .disabled(!canMoveWallpaper(-1))
+            Button("Next Wallpaper") { library?.moveWallpaper(1) }
                 .keyboardShortcut(.rightArrow, modifiers: [.command, .option])
-                .disabled(!browsingLibrary || !store.canSelectNextVisibleProject)
+                .disabled(!canMoveWallpaper(1))
             Toggle("Apply on Single Click", isOn: Bindable(store.settings).appliesWallpaperOnSelection)
             Divider()
             PlaybackMenuActions(store: store)
+            PlaybackOverrideActions(store: store)
             Menu("Collections") {
                 if store.activeRotationName != nil {
                     Button("Next in Collection") { store.advanceActivePlaylist() }
@@ -333,6 +385,7 @@ private struct KeiraWorkspaceCommands: Commands {
             Divider()
             Button("Automation Settings…") { showSettings(.automation) }
             Button("Playback Settings…") { showSettings(.playback) }
+            Button("Application Rules…") { showSettings(.applicationRules) }
         }
         CommandGroup(before: .windowList) {
             Button("Show Keira Library") {
@@ -360,23 +413,39 @@ private struct LibraryViewCommands: View {
     let library: LibraryCommands
 
     var body: some View {
-        Button("Library") { library.navigate(.library); store.libraryFilter = .all }.keyboardShortcut("1")
+        Button("All Wallpapers") {
+            library.navigate(.library)
+            store.libraryFilter = .all
+        }.keyboardShortcut("1")
         if store.settings.enablesWorkshopDiscovery {
-            Button("Discover") { library.navigate(.discover) }.keyboardShortcut("2")
+            Button("Discover Wallpapers") { library.navigate(.discover) }.keyboardShortcut("2")
+            Button("Discover Collections", action: library.browseCollections)
         }
         Button("Favorites") {
             library.navigate(.library)
             store.libraryFilter = .favorites
         }.keyboardShortcut("3")
+        Button("Hidden") {
+            library.navigate(.library)
+            store.libraryFilter = .hidden
+        }
         Divider()
         let compact = library.compact.wrappedValue
+        if let discovery = library.discovery {
+            Button("Back", action: discovery.goBack)
+                .keyboardShortcut("[")
+                .disabled(compact || !discovery.canGoBack)
+            Button("Forward", action: discovery.goForward)
+                .keyboardShortcut("]")
+                .disabled(compact || !discovery.canGoForward)
+            Divider()
+        }
         Button(compact ? "Show Full Browser" : "Show Compact Browser") {
             library.compact.wrappedValue.toggle()
         }
         .keyboardShortcut("b", modifiers: [.command, .shift])
         .disabled(!library.canToggleCompact)
-        let sidebar = library.discovery == nil ? "Sidebar" : "Discover Filters"
-        Button((library.sidebar.wrappedValue ? "Hide " : "Show ") + sidebar) {
+        Button(library.sidebar.wrappedValue ? "Hide Sidebar" : "Show Sidebar") {
             library.sidebar.wrappedValue.toggle()
         }
         .keyboardShortcut("s", modifiers: [.control, .command])
@@ -399,10 +468,38 @@ private struct LibraryViewCommands: View {
                 LibrarySortMenuItems(store: store)
             }
         }
-        Button("Refresh Library") { store.refresh(showNotice: true) }
-            .keyboardShortcut("r")
-            .disabled(store.isRefreshing)
+        if let discovery = library.discovery {
+            Button("Refresh Discover") { discovery.requestRefresh() }
+                .keyboardShortcut("r")
+                .disabled(discovery.isLoading || compact)
+        } else {
+            Button("Refresh Library") { store.refresh(showNotice: true) }
+                .keyboardShortcut("r")
+                .disabled(store.isRefreshing)
+        }
         Divider()
+    }
+}
+
+private struct EditorLayerActions: View {
+    let session: EditorSession
+
+    var body: some View {
+        if session.web == nil {
+            Group {
+                if let packed = session.packed {
+                    PackedAddLayerMenu(state: packed).disabled(packed.soloID != nil)
+                } else {
+                    EditorAddLayerMenu(session: session)
+                }
+                Button("Duplicate Layer") { session.performLayerCommand(.duplicate) }
+                    .keyboardShortcut("d")
+                    .disabled(!session.canDuplicateLayer)
+                Button("Delete Layer", role: .destructive) { session.performLayerCommand(.delete) }
+                    .disabled(!session.canDeleteLayer)
+            }
+            .disabled(session.busy || session.interactive)
+        }
     }
 }
 

@@ -360,6 +360,7 @@ struct LibraryEmptyStateButtons: View {
 }
 
 struct LibraryGridView: View {
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @AppStorage(LibraryGridMetrics.zoomKey) private var preferredWidth = Double(LibraryGridMetrics.idealCellWidth)
   @Bindable var store: WallpaperStore
   let isLayoutTransitioning: Bool
@@ -542,7 +543,8 @@ struct LibraryGridView: View {
               scrollProxy: scrollProxy
             )
           },
-          apply: { store.applySelectedWallpaper() },
+          apply: store.selectedProjectIDs.count <= 1 && store.selectedProject?.canApply == true
+            ? { store.applySelectedWallpaper() } : nil,
           changeSelection: { command in
             hasKeyboardNavigationFocus = true
             store.changeLibrarySelection(command)
@@ -560,7 +562,7 @@ struct LibraryGridView: View {
         guard hasKeyboardNavigationFocus,
           let selectedProjectID
         else { return }
-        withAnimation(.easeOut(duration: 0.12)) {
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) {
           scrollProxy.scrollTo(selectedProjectID, anchor: .center)
         }
       }
@@ -629,7 +631,7 @@ struct LibraryGridView: View {
 
     let destination = store.visibleProjects[destinationIndex]
     store.select(project: destination)
-    withAnimation(.easeOut(duration: 0.12)) {
+    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) {
       scrollProxy.scrollTo(destination.id, anchor: .center)
     }
   }
@@ -1191,6 +1193,7 @@ private struct WallpaperCard: View, Equatable {
           cardSurface(preview: preview, size: displaySize)
         }
         .buttonStyle(WallpaperCardButtonStyle())
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
         .frame(width: displaySize.width, height: displaySize.height)
 
         if isFavorite || presentsHoverEffects || isSelected {

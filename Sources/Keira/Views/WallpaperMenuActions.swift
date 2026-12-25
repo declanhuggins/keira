@@ -139,13 +139,14 @@ struct WallpaperAutomationMenu: View {
           WallpaperAutomation.shared.set(trigger, to: project.id)
           let needsLocation = (trigger == .sunrise || trigger == .sunset) && WallpaperAutomation.shared.rules.latitude == nil
           store.presentNotice(UserNotice(message: needsLocation
-            ? "Enter coordinates in Settings → Automation to enable solar changes."
+            ? "Set a location in Settings → Automation to use sunrise and sunset."
             : "Assigned to \(trigger.title).", style: .info))
         }
       }
       Divider()
       Button("Assign to This Space Until Quit") { WallpaperAutomation.shared.assignCurrentSpace(project) }
       Button("Forget This Space") { WallpaperAutomation.shared.clearCurrentSpace() }
+        .disabled(WallpaperAutomation.shared.activeSpaceID == nil)
     }.disabled(!store.allowsAutomation(project))
   }
 }

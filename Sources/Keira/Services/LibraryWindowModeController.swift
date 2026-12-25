@@ -750,7 +750,7 @@ struct LibraryWindowModeReporter: NSViewRepresentable {
         growthEdge: growthEdge
       )
 
-      guard animated else {
+      guard animated, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
         window.setFrame(targetFrame, display: true)
         completion?()
         return
