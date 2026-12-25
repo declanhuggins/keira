@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+<defs><linearGradient id="slab" gradientUnits="userSpaceOnUse" x1="215" y1="164" x2="719" y2="279"><stop offset="0.000" stop-color="#F4FAFF"/><stop offset="0.500" stop-color="#ADC4EA"/><stop offset="1.000" stop-color="#7183B1"/></linearGradient></defs>
+<path fill="url(#slab)" d="M116 222L178 179 514 144 725 126 868 147 913 193 874 235 670 252 271 281 145 270Z"/>
+<path fill="#EEF7FF" d="M116 222L178 179 514 144 725 126 868 147 599 161 209 205Z"/>
+<path fill="#53649A" d="M145 270L224 242 619 218 913 193 874 235 670 252 271 281Z"/>
+<path fill="#B1C7EE" d="M145 270L224 242 116 222Z"/>
+<path fill="#869DCC" d="M619 218L868 147 913 193Z"/>
+<path fill="#8BA4FC" d="M271 281L481 245 874 235 670 252Z"/>
+</svg>

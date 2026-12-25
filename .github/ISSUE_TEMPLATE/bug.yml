@@ -1,0 +1,32 @@
+name: Report a bug
+description: Something went wrong in Keira for Mac or on the website.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        If only one wallpaper is affected, use the [wallpaper compatibility form](https://github.com/declanhuggins/keira/issues/new?template=wallpaper.yml).
+
+        **Treat every report as public.** Keep wallpaper files private. Remove personal paths, Steam credentials, pairing codes, QR codes and tokens from anything you share. [Report security vulnerabilities privately](https://github.com/declanhuggins/keira/blob/main/SECURITY.md).
+  - type: textarea
+    id: behavior
+    attributes:
+      label: What happened?
+      description: Tell us what you expected and what you saw instead.
+      placeholder: When I reconnect my monitor, both screens show the same wallpaper. I expected my saved display profile to return.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we reproduce it?
+      description: If it happens intermittently, describe what you were doing just before it happened.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Your setup
+      description: Include your operating system and Keira version (Keira → About Keira on Mac). For website issues, include the page and browser. For development builds, include the commit and build configuration.
+    validations:
+      required: true

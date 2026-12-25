@@ -1,0 +1,68 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	objectVersion = 77;
+	objects = {
+		KEIRA_PROJECT = {
+			isa = PBXProject;
+			buildConfigurationList = PROJECT_OPTIONS;
+			compatibilityVersion = "Xcode 16.0";
+			developmentRegion = en;
+			knownRegions = (en, Base);
+			mainGroup = ROOT;
+			productRefGroup = PRODUCTS;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (PROVIDER);
+		};
+		ROOT = {
+			isa = PBXGroup;
+			children = (PROVIDER_FILES, SHARED_FILTERS, CONFIG, LICENSE_FILE, PRODUCTS);
+			sourceTree = "<group>";
+		};
+		CONFIG = {isa = PBXFileReference; path = Provider.xcconfig; lastKnownFileType = text.xcconfig; sourceTree = "<group>"; };
+		LICENSE_FILE = {isa = PBXFileReference; path = ../LICENSE; lastKnownFileType = text; sourceTree = "<group>"; };
+		LICENSE_RESOURCE = {isa = PBXBuildFile; fileRef = LICENSE_FILE; };
+		PROVIDER_FILES = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Sources;
+			exceptions = (PLIST_EXCLUSION);
+			sourceTree = "<group>";
+		};
+		PLIST_EXCLUSION = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			target = PROVIDER;
+			membershipExceptions = (Info.plist);
+		};
+		SHARED_FILTERS = {isa = PBXFileSystemSynchronizedRootGroup; path = ../Sources/Keira/Filters; sourceTree = "<group>"; };
+		PRODUCTS = {isa = PBXGroup; children = (EXTENSION); name = Products; sourceTree = "<group>"; };
+		EXTENSION = {
+			isa = PBXFileReference;
+			explicitFileType = "wrapper.extensionkit-extension";
+			path = KeiraWallpaperExtension.appex;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		PROVIDER = {
+			isa = PBXNativeTarget;
+			name = KeiraWallpaperExtension;
+			productName = KeiraWallpaperExtension;
+			productType = "com.apple.product-type.extensionkit-extension";
+			productReference = EXTENSION;
+			fileSystemSynchronizedGroups = (PROVIDER_FILES, SHARED_FILTERS);
+			buildConfigurationList = TARGET_OPTIONS;
+			buildPhases = (COMPILE, LINK, BUNDLE);
+			dependencies = ();
+			buildRules = ();
+		};
+		COMPILE = {isa = PBXSourcesBuildPhase; files = (); };
+		LINK = {isa = PBXFrameworksBuildPhase; files = (); };
+		BUNDLE = {isa = PBXResourcesBuildPhase; files = (LICENSE_RESOURCE); };
+		PROJECT_OPTIONS = {isa = XCConfigurationList; buildConfigurations = (PROJECT_DEBUG, PROJECT_RELEASE); defaultConfigurationName = Release; };
+		PROJECT_DEBUG = {isa = XCBuildConfiguration; name = Debug; buildSettings = {SWIFT_OPTIMIZATION_LEVEL = "-Onone"; ONLY_ACTIVE_ARCH = YES; }; };
+		PROJECT_RELEASE = {isa = XCBuildConfiguration; name = Release; buildSettings = {SWIFT_COMPILATION_MODE = wholemodule; SWIFT_OPTIMIZATION_LEVEL = "-O"; }; };
+		TARGET_OPTIONS = {isa = XCConfigurationList; buildConfigurations = (TARGET_DEBUG, TARGET_RELEASE); defaultConfigurationName = Release; };
+		TARGET_DEBUG = {isa = XCBuildConfiguration; name = Debug; baseConfigurationReference = CONFIG; buildSettings = {}; };
+		TARGET_RELEASE = {isa = XCBuildConfiguration; name = Release; baseConfigurationReference = CONFIG; buildSettings = {}; };
+	};
+	rootObject = KEIRA_PROJECT;
+}

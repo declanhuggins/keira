@@ -1,0 +1,39 @@
+{
+  "contentrating": "Everyone",
+  "description": "Soft bands of color drift across a dark sky. Adjust the motion, intensity and accent color.",
+  "file": "index.html",
+  "general": {
+    "properties": {
+      "accent": {
+        "order": 2,
+        "text": "Accent color",
+        "type": "color",
+        "value": "0.20 0.58 1.00"
+      },
+      "intensity": {
+        "max": 1,
+        "min": 0.1,
+        "order": 1,
+        "precision": 2,
+        "step": 0.05,
+        "text": "Intensity",
+        "type": "slider",
+        "value": 0.72
+      },
+      "speed": {
+        "max": 1,
+        "min": 0,
+        "order": 0,
+        "precision": 2,
+        "step": 0.05,
+        "text": "Motion",
+        "type": "slider",
+        "value": 0.35
+      }
+    }
+  },
+  "title": "Keira Aurora",
+  "type": "web",
+  "version": 1
+}
+

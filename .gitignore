@@ -1,0 +1,25 @@
+.DS_Store
+.build/
+dist/
+.swiftpm/
+DerivedData/
+NativeWallpaperExtension/build/
+NativeWallpaperExtension/dist/
+*.xcuserstate
+
+node_modules/
+
+# Local tooling, signing material, and export staging
+/.codex/
+/AGENTS.md
+__pycache__/
+*.pyc
+*.p12
+*.p8
+*.mobileprovision
+*.provisionprofile
+*.keychain-db
+.env
+.env.*
+xcuserdata/
+script/*.tmp
