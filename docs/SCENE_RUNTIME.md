@@ -11,7 +11,7 @@ SceneScript; and react to properties, audio, input and playback policy.
 Keira separates four claims:
 
 1. **Acquisition** obtains the user's original Workshop project directory.
-2. **Container support** safely inspects known PKGV0001–PKGV0024 packages.
+2. **Container support** safely inspects known PKGV0001–PKGV0025 packages.
 3. **Rendering** is isolated in a separate process and
    executed by the bundled `KeiraSceneRenderer.app` helper.
 4. **Compatibility** remains experimental and is not official Wallpaper Engine
@@ -827,6 +827,31 @@ of the 16 stereo bands. Shake applies the response to the signed offset
 after squaring the authored amplitude. The host supplies a silent signal when audio is
 unavailable. Supported Simple Audio Bars retain their authored minimum
 height even without samples. Centered stereo bars draw each side separately.
+
+Timeline channels may have strictly ordered keys before frame zero
+when at least one key is at or after zero. The lead-in affects the first
+visible sample. An image that references a missing, unused puppet may
+render its local material if the descriptor has no other geometry and
+the layer has no animation bindings. Invalid rigs still fail validation.
+
+Flat images with depth testing and writing disabled can share a mesh
+pass across a transform hierarchy when earlier depth values cannot reach
+a later draw. Dense scenes also account for effects released when a mesh
+batch finishes. Geometry, draw passes, live effects and pixel allocations
+remain bounded. A shifted child particle index is accepted only for
+neutral control points without overrides.
+
+The localized audio bar layout also works when an exporter substitutes
+underscores for both filenames. Keira matches the complete parameter set
+and resolution flag. Procedural Noise can use a local coverage mask in
+sampler 1 alongside a validated layer reference in sampler 3.
+
+For the recognized coastal shader set, fixed programs animate clouds,
+water, reflections and droplets using the original canvas coordinates. Keira
+composites the eye textures and reads the clock atlas locally. When saved
+bindings are allowed, the matching oversized rig controller uses its saved
+pose. The custom bone animation remains unsupported. The
+controller and shader sources are matched by digest and never executed.
 
 X-ray uses the pointer projected onto the effect layer. Its size is the
 diameter in units of the layer width. A flat fill with a painted opacity

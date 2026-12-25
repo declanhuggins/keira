@@ -183,6 +183,12 @@ struct SpriteSystem {
         }
         let instance = layer["instanceoverride"] as? Object ?? [:]
         let overrides = try bindings.scalar(instance, "enabled", 1) == 0 ? [:] : instance
+        if !ancestors.isEmpty, let start = layer["controlpointstartindex"] as? Int, start != 0 {
+            try spec.requireNeutralParticlePoints(bindings, startingAt: 0)
+            guard !overrides.keys.contains(where: { $0.hasPrefix("controlpoint") }) else {
+                throw SceneDrawingError.unsupported("child control point overrides")
+            }
+        }
         let appearance = ancestors.isEmpty ? overrides : [:]
         sizeTrack = try bindings.track(appearance, "size", .white)
         opacityTrack = try bindings.track(appearance, "alpha", .white)
@@ -217,6 +223,15 @@ struct SpriteSystem {
         var total = parentCount * (rope?.steps ?? (drawsHead ? 2 : 1))
         for item in try spec.objects("children", limit: 8) {
             guard try bindings.scalar(item, "enabled", 1) != 0 else { continue }
+            if let raw = item.present("controlpointstartindex") {
+                guard let start = raw as? Int, (0...31).contains(start) else {
+                    throw SceneDrawingError.invalid("child control point index")
+                }
+                if start != 0 { try spec.requireNeutralParticlePoints(bindings, startingAt: start) }
+                guard start == 0 || !overrides.keys.contains(where: { $0.hasPrefix("controlpoint") }) else {
+                    throw SceneDrawingError.unsupported("child control point overrides")
+                }
+            }
             // An event already inherits its parent's spawn timing. Applying
             // the count a second time would also scale its local emission rate.
             let independent = try item.text("type").isEmpty && item["instanceoverride"] == nil

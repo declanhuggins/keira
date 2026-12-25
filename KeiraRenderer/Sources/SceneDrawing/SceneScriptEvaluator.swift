@@ -818,8 +818,10 @@ final class ScriptEvaluator {
             }
             if case .labels(let labels) = value {
                 if index == .missingNumber { return .undefined }
+                // A missing label is undefined. As with an update that
+                // returns nothing, a direct lookup keeps the prior text.
                 guard let index = try Int(exactly: index.scalar()), labels.indices.contains(index) else {
-                    throw Value.invalid
+                    return .undefined
                 }
                 return .text(labels[index])
             }

@@ -3,7 +3,7 @@
 ## What can be implemented cleanly
 
 - Wallpaper Engine video projects use AVFoundation on macOS. Desktop and
-  independent preview playback can also prepare a local WebM or MKV through
+  independent preview playback can also prepare local WebM, MKV and WMV projects through
   an installed Homebrew FFmpeg. [Loose video import](LOCAL_VIDEO.md) saves a
   playable project copy. For existing projects, the public screen saver,
   system image and native Lock Screen still use the original media or a
@@ -38,7 +38,7 @@
   execute, catalogue, or present the `.appex` screen saver bundles. Generic
   executable Application wallpapers remain blocked.
 - Web projects run as local HTML, CSS, and JavaScript. Default preformatted code uses Windows console cell widths when possible. For missing Bahnschrift, the host uses local substitutes including Helvetica Neue Condensed Bold for bold condensed text and DIN Alternate for bold normal-width text. Missing Consolas falls back to Menlo. Glyph shapes and wrapping can differ. Author font declarations take priority. The bridge delivers authored property metadata and defaults on load, then sends changed values, including the author's slider bounds and combo options for changed controls.
-- `project.json`, preview media, user-property definitions, the local Workshop directory structure, and known PKGV0001–PKGV0024 container tables can be read without launching Wallpaper Engine.
+- `project.json`, preview media, user-property definitions, the local Workshop directory structure, and known PKGV0001–PKGV0025 container tables can be read without launching Wallpaper Engine.
 - macOS desktop windows, a shared or independently assigned Image/Video/Web wallpaper across connected displays, display-local pause/stop policies, and hardware-aware video playback are implemented independently of the Scene renderer. Scene playback uses one first-party helper per assigned display.
 - macOS 26+ can host Keira media through the private wallpaper extension after
   the user selects a Keira item once in Wallpaper Settings and enables Show as

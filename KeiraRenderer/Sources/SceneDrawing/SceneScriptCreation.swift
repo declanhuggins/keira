@@ -213,7 +213,7 @@ extension SceneScripts {
             result.append(["particle": path, "origin": "0 0 0", "castshadow": false])
         }
         guard result.count != objects.count else { return scene }
-        try SceneOptions.checkRuns(result) { _ in true }
+        try SceneOptions.checkModels(result) { _ in true }
         var expanded = scene
         expanded["objects"] = result
         return expanded

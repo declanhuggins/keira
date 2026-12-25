@@ -17,7 +17,9 @@ With SceneScript enabled, ordinary image layers can animate first-pass
 `constantshadervalues` color and alpha in generic image and supported
 scrolling tint materials under `materials/`. The renderer shares one
 binding per material path and field across all copies, including generated
-images. These bindings run with the scene's script budget. They can use
+images. On a small solid white texture, scrolling has no visible effect.
+Generated bars can apply the live tint and opacity directly. These
+bindings run with the scene's script budget. They can use
 `init`, `update`, `applyUserProperties`, the scene clock, math, editor
 controls and permitted audio samples. They cannot address a layer, handle
 input, start timers or access `shared` or `localStorage`. See the
@@ -39,13 +41,24 @@ on the previous graph. The reported disabled count covers the selected graph
 and material bindings referenced by that graph. With script permission, supported bindings
 on the selected layers still run, including clock, date and language changes.
 
-Dense overlays have a separate controller and saved-value path. Consecutive references
-to the same simple, explicitly sized image with shadows disabled count as
-one model run. There can be at most 128 runs and other objects combined,
-with at most 256 selected records. Each instance retains its own transform
-and draw order. All layer IDs, ancestors, textures, effects and aggregate
-memory limits are still checked. Meshes, puppets, custom programs and
-framebuffer reads do not qualify for the run allowance.
+Dense overlays have a separate controller and saved-value path. Repeated
+instances of a simple image model can share one slot even when other
+layers intervene. Each must have an explicit size and disabled shadows.
+Flat image planes may have up to four independent surface effects.
+The renderer accepts up to 128 models and other objects combined, and
+up to 256 selected records. Sound-only records have a separate 16-layer
+limit. Plain passthrough parents that only position mesh children need
+no drawing surface. Each instance keeps its own transform and paint order.
+Layer IDs, ancestors, textures, effect costs and aggregate memory are still checked.
+Puppets, perspective geometry, custom programs and framebuffer reads
+do not qualify.
+
+Compact scenes with unique nonnegative layer IDs can also exceed the
+64 live binding limit. With saved values allowed, the entire group can
+use its exported values if every binding has one. This preserves native
+timelines and effects. Scripts outside a recognized overlay stay off as
+a group. The table is limited to 256 bindings, 16 KiB per script and
+128 KiB total. Strict loading still rejects excess bindings.
 
 ### Instrument panels
 
@@ -373,7 +386,9 @@ fail the frame before publishing any of that frame’s script values.
   ranges. [WEVector](https://docs.wallpaperengine.io/en/scene/scenescript/reference/module/WEVector.html)
   converts degrees to a 2D direction and back. The zero vector yields zero
   degrees. Imports cannot resolve paths, URLs or other module names.
-- Bounded literal lists support selected `forEach` callbacks. The interpreter
+- Bounded literal lists support selected `forEach` callbacks. A missing
+  index in a list of labels returns `undefined`. When an update returns
+  that result directly, the text keeps its previous value. The interpreter
   also handles assignment expressions, text indexing, `typeof` and a limited
   `instanceof String` check. See the [feature map](../docs/SCENE_FEATURE_COVERAGE.md)
   for remaining API gaps.

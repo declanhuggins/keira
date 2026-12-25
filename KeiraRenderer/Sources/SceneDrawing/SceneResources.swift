@@ -559,6 +559,7 @@ struct Texture {
     private(set) var wrapped: CIImage?
     private(set) var texFormat: Int?
     private(set) var normalizedArtwork = false
+    private(set) var solidWhite = false
     // Keep the same pixels available before stretching a smaller mip to
     // authored coordinates. A lit plane samples them by normalized UV.
     private(set) var decodedStill: CIImage?
@@ -637,6 +638,13 @@ struct Texture {
         }
         guard !samples.isEmpty else {
             guard images.count == 1 else { throw SceneDrawingError.invalid("texture array") }
+            // Tiny solid images often back generated audio meters. A
+            // scrolling sampler cannot change a constant, opaque texture.
+            if normalizedArtwork, base.width <= 16, base.height <= 16, base.bitsPerPixel == 32,
+               base.bytesPerRow == base.width * 4, let bytes = base.dataProvider?.data,
+               CFDataGetLength(bytes) == base.bytesPerRow * base.height, let pixels = CFDataGetBytePtr(bytes) {
+                solidWhite = UnsafeBufferPointer(start: pixels, count: CFDataGetLength(bytes)).allSatisfy { $0 == 255 }
+            }
             if let mip = decoded.halfSizeImage {
                 guard mip.height > 0, mip.bytesPerRow <= remaining / mip.height else {
                     throw SceneDrawingError.budget("decoded mip memory")

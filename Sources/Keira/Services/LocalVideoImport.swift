@@ -9,20 +9,20 @@ struct LocalVideoImport: Sendable {
     static var contentTypes: [UTType] { extensions.compactMap { UTType(filenameExtension: $0) } }
 
     let paths: KeiraFileSystemPaths
-    let playback: MatroskaPlayback
+    let playback: LocalVideoPlayback
 
     func install(_ source: URL, rating: WallpaperContentRating) async throws -> Bool {
         let ext = source.pathExtension.lowercased()
         guard Self.extensions.contains(ext) else { throw LocalVideoError.invalid }
-        let input = try MatroskaPlayback.openMovie(source)
+        let input = try LocalVideoPlayback.openMovie(source)
         defer { try? input.close() }
-        let key = try MatroskaPlayback.cacheKey(source, input: input)
+        let key = try LocalVideoPlayback.cacheKey(source, input: input)
         let fm = FileManager.default
         let destination = paths.importedWallpapersRoot.appendingPathComponent("Video-\(key)", isDirectory: true)
         if fm.fileExists(atPath: destination.path) { return false }
 
         let local: URL
-        if MatroskaPlayback.extensions.contains(ext) {
+        if LocalVideoPlayback.Container(extension: ext) != nil {
             local = try await playback.playableURL(source)
         } else {
             guard let header = try input.read(upToCount: 8), header.count == 8,
@@ -32,14 +32,14 @@ struct LocalVideoImport: Sendable {
         }
 
         let staging = paths.applicationSupportRoot.appendingPathComponent("DownloadStaging/\(UUID().uuidString)")
-        try MatroskaPlayback.prepareDirectory(staging)
+        try LocalVideoPlayback.prepareDirectory(staging)
         defer { try? fm.removeItem(at: staging) }
         let movie = staging.appendingPathComponent("movie.\(local.pathExtension.lowercased())")
         try Task.checkCancellation()
         try fm.copyItem(at: local, to: movie)
-        let copy = try MatroskaPlayback.openMovie(movie)
+        let copy = try LocalVideoPlayback.openMovie(movie)
         try copy.close()
-        guard await MatroskaPlayback.nativeDuration(movie) != nil else { throw LocalVideoError.invalid }
+        guard await LocalVideoPlayback.nativeDuration(movie) != nil else { throw LocalVideoError.invalid }
         var project = [
             "title": String(source.deletingPathExtension().lastPathComponent.prefix(256)),
             "type": "Video", "file": movie.lastPathComponent, "contentrating": rating.title
@@ -47,7 +47,7 @@ struct LocalVideoImport: Sendable {
         let preview = staging.appendingPathComponent("preview.jpg")
         if await Self.preview(movie, to: preview) { project["preview"] = preview.lastPathComponent }
         try JSONEncoder().encode(project).write(to: staging.appendingPathComponent("project.json"), options: .atomic)
-        try MatroskaPlayback.prepareDirectory(paths.importedWallpapersRoot)
+        try LocalVideoPlayback.prepareDirectory(paths.importedWallpapersRoot)
         try Task.checkCancellation()
         try fm.moveItem(at: staging, to: destination)
         return true

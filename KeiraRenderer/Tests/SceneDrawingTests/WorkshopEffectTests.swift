@@ -58,6 +58,21 @@ final class WorkshopEffectTests: XCTestCase {
         XCTAssertNil(try WorkshopEffect.resolve(path: "effects/custom/effect.json", effect: effect, resources: resources))
     }
 
+    func testLocalizedAudioBarsRequireTheirFullLayout() throws {
+        let resources = try single("____")
+        var values: Object = ["ui_browse_properties_scheme_color": "0 1 0", "ui_editor_properties_opacity": 1,
+                              "栏的上下限": "0 1", "栏的条数": 32, "栏的间距": 0.1]
+        func resolve(_ flags: Object) throws -> Object? {
+            let pass: Object = ["constantshadervalues": values, "combos": flags]
+            return try WorkshopEffect.resolve(path: path, effect: ["file": path, "passes": [pass]], resources: resources)
+        }
+        let flags = ["RESOLUTION": 1]
+        XCTAssertEqual(try resolve(flags)?["file"] as? String, "effects/audiobars/effect.json")
+        XCTAssertNil(try resolve(["UNKNOWN": 1]))
+        values["栏的上下限"] = nil
+        XCTAssertNil(try resolve(flags))
+    }
+
     func testPairedBlurRequiresBothAxesAndConsistentRouting() throws {
         let x = "materials/" + prefix + "blur_precise_gaussian_x.json"
         let y = "materials/" + prefix + "blur_precise_gaussian_y.json"
@@ -1622,15 +1637,21 @@ extension WorkshopEffectTests {
                               "Opacity": 0.7, "Scale": "1 1", "animationspeed": 0.7, "Fractals": 99999,
                               "Fractal influence": 0.7, "Fractal scaling": 2, "point0": "0 0", "point1": "1 0",
                               "point2": "1 1", "point3": "0 1"]
-        let res = try single("procedural_noise")
-        func layer(_ target: String) throws -> LayerEffect {
+        let material = "materials/" + prefix + "procedural_noise.json"
+        let res = try fixture([path: ["passes": [["material": material]], "dependencies": [material]],
+                               material: ["passes": [["shader": prefix + "procedural_noise"]]]],
+                              images: ["mask.png": splitImage])
+        func layer(_ target: String, mask: Any = NSNull()) throws -> LayerEffect {
             let pass: Object = ["combos": ["PERSPSWITCH": 1, "WRITEALPHA": 1], "constantshadervalues": values,
-                                "textures": [NSNull(), NSNull(), NSNull(), target]]
+                                "textures": [NSNull(), mask, NSNull(), target]]
             guard let effect = try LayerEffect(["file": path, "passes": [pass]], bindings: Bindings([:]), resources: res)
             else { throw SceneDrawingError.invalid("missing noise effect") }
             return effect
         }
         let name = "_rt_imageLayerComposite_23_a"
+        XCTAssertEqual(try layer(name, mask: "mask.png").referenceID, 23)
+        XCTAssertThrowsError(try layer(name, mask: "missing.png"))
+        XCTAssertThrowsError(try layer(name, mask: "_rt_invalid"))
         let effect = try layer(name)
         XCTAssertEqual(effect.referenceID, 23)
         XCTAssertFalse(effect.independentOfCanvas)

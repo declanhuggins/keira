@@ -181,6 +181,12 @@ to light a narrow band between its thresholds, with separate opacity
 handling for text. Standalone scenes without the stock textures still
 use procedural approximations.
 
+Custom effects can declare up to 24 dependencies matching the material
+and shader files in their local passes. The list cannot load other
+resources. A known interlocking-chain effect uses a fixed Metal distance
+field with up to 80 ray steps per pixel and a 512-pixel long edge.
+Lighting and shadows are approximate.
+
 Custom materials can link a projection-only vertex shader that packs,
 scales or scrolls the primary texture coordinates. This includes editor
 fragments that read only `v_TexCoord`. The interpreter resolves mapped
@@ -241,6 +247,9 @@ can use pinned file ranges. The renderer checks container metadata before
 playback and confines reads to 256 KiB chunks inside the selected file or
 package entry. Each stream is limited to 512 MiB. The movie reader keeps
 up to 8 MiB of immutable metadata and accepts a single media payload.
+An in-memory video texture can also carry a self-contained fragmented MP4.
+Each numbered fragment must address contiguous samples inside its own
+following media box. External references and segmented audio stay blocked.
 In-memory Ogg audio requires a local Vorbis decoder. The loader rejects
 chained and multiplexed streams. No external player or codec is fetched.
 

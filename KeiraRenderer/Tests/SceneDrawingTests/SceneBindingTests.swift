@@ -51,6 +51,18 @@ final class SceneBindingTests: XCTestCase {
         XCTAssertEqual(count, 2)
     }
 
+    func testPreRollInterpolatesIntoTheFirstVisibleFrame() throws {
+        func track(_ keys: [Object]) throws -> Track {
+            try Track(.zero, timeline: ["options": ["length": 6, "fps": 1], "c0": keys], width: 1, relative: false)
+        }
+        let end: Object = ["frame": 2, "value": 8]
+        let lead: Object = ["frame": -2, "value": 0]
+        XCTAssertEqual(try track([lead, end]).at(0).x, 4, accuracy: 0.001)
+        XCTAssertThrowsError(try track([["value": 0], end]))
+        XCTAssertThrowsError(try track([lead, lead, end]))
+        XCTAssertThrowsError(try track([lead]))
+    }
+
     func testExportedOptionsWithIndependentChannelsAndCubicHandles() throws {
         let x: [Object] = [["frame": 0, "value": 0, "front": ["x": 1, "y": 0]],
                            ["frame": 8, "value": 8, "back": ["x": -1, "y": 0]]]

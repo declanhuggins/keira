@@ -21,18 +21,30 @@ public enum SceneDrawingError: LocalizedError {
 typealias Object = [String: Any]
 typealias Vector = SIMD4<Double>
 
-func document(_ data: Data, limit: Int, sceneScriptEnabled: Bool = false,
+func document(_ data: Data, limit: Int, sceneScriptEnabled enabled: Bool = false,
               selecting options: Bindings? = nil, onSelection: (() -> Void)? = nil,
               onDisabledScript: (() -> Void)? = nil) throws -> Object {
     guard data.count <= limit else { throw SceneDrawingError.budget("JSON size") }
-    guard let root = try JSONSerialization.jsonObject(with: data) as? Object else {
+    guard var root = try JSONSerialization.jsonObject(with: data) as? Object else {
         throw SceneDrawingError.invalid("document")
     }
+    let savedPose = options != nil && onDisabledScript != nil && CoastalMaterial.useSavedPose(&root)
+    if savedPose { onDisabledScript?() }
+    let sceneScriptEnabled = enabled && !savedPose
     var remaining = 100_000
     var scriptBytes = 0
     var scriptCount = 0
     var sources = Set<String>()
     var dense = false
+    // A compact export can still exceed the live binding count. Only
+    // complete layer tables can take the same all-or-nothing saved path
+    // as dense overlays. Ordinary per-script byte limits still apply.
+    let canSnapshotLayers: Bool = {
+        guard options != nil, onDisabledScript != nil, let objects = root["objects"] as? [Object],
+              (1...SceneOptions.objectLimit).contains(objects.count) else { return false }
+        let ids = objects.compactMap { $0["id"] as? Int }
+        return ids.count == objects.count && ids.allSatisfy { $0 >= 0 } && Set(ids).count == ids.count
+    }()
     var snapshot = false
     var hasSavedValues = true
     func validate(_ value: Any, depth: Int) throws -> Any? {
@@ -47,7 +59,7 @@ func document(_ data: Data, limit: Int, sceneScriptEnabled: Bool = false,
                 scriptBytes += source.utf8.count
                 hasSavedValues = hasSavedValues && dictionary.present("value") != nil
                 if source.utf8.count > 16_384 || scriptCount > 64 { snapshot = true }
-                guard (!snapshot || dense), source.utf8.count <= 65_536,
+                guard (!snapshot || dense || canSnapshotLayers), source.utf8.count <= (dense ? 65_536 : 16_384),
                       scriptCount <= 256, scriptBytes <= 131_072 else {
                     throw SceneDrawingError.budget("SceneScript document")
                 }
@@ -95,7 +107,7 @@ func document(_ data: Data, limit: Int, sceneScriptEnabled: Bool = false,
     if !dense, let objects = result["objects"] as? [Object], objects.count > SceneOptions.objectLimit {
         throw SceneDrawingError.budget("objects")
     }
-    if dense, (snapshot || !sceneScriptEnabled), scriptCount > 0 {
+    if snapshot || (dense && !sceneScriptEnabled && scriptCount > 0) {
         // The overlay may have a single, oversized controller and hundreds
         // of dependents. Never run a partial set against stale shared state.
         // Only a complete compilation may replace the saved property values.
@@ -457,7 +469,7 @@ struct Bindings {
     }
 
     let overlay: SceneOverlay?
-    private let clock: SceneWallClock
+    let clock: SceneWallClock
     var usesSpectrum: Bool { scripts?.usesSpectrum == true || overlay?.usesSpectrum == true }
     var usesMedia: Bool { scripts?.usesMedia == true || overlay?.usesMedia == true }
     var cursorLayers: Set<Int> { overlay?.active == true ? (overlay?.cursorLayers ?? []) : (scripts?.cursorLayers ?? []) }
@@ -965,8 +977,10 @@ private struct TimelineChannel {
         self.index = index
         var keys = [Key]()
         for entry in entries {
-            let frame = try number(entry["frame"], field: "channel keyframe", default: -1)
-            guard frame >= 0, frame > (keys.last?.frame ?? -1), let raw = entry.present("value") else {
+            // A lead-in before frame zero can shape the first visible segment.
+            guard let position = entry.present("frame") else { throw SceneDrawingError.invalid("channel keyframe") }
+            let frame = try number(position, field: "channel keyframe", default: 0)
+            guard frame > (keys.last?.frame ?? -.infinity), let raw = entry.present("value") else {
                 throw SceneDrawingError.invalid("channel keyframe order or value")
             }
             let step = (entry["step"] as? NSNumber).map {
@@ -974,6 +988,9 @@ private struct TimelineChannel {
             } ?? false
             keys.append(try Key(frame: frame, value: number(raw, field: "channel value", default: 0),
                                 step: step, front: Handle(entry["front"], direction: 1), back: Handle(entry["back"], direction: -1)))
+        }
+        guard let last = keys.last, last.frame >= 0 else {
+            throw SceneDrawingError.invalid("channel keyframe order or value")
         }
         self.keys = keys
     }

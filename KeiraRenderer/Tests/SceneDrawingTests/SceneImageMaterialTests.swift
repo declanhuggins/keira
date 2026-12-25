@@ -61,6 +61,54 @@ final class SceneImageMaterialTests: XCTestCase {
         return bytes
     }
 
+    func testCoastalMotionUsesAuthoredCanvasAtReducedResolution() throws {
+        let rect = CGRect(x: 0, y: 0, width: 320, height: 96)
+        let red = CIImage(color: .red).cropped(to: CGRect(x: 0, y: 0, width: 160, height: 96))
+        let split = red.composited(over: CIImage(color: .blue).cropped(to: rect))
+        let clear = CIImage(color: .clear).cropped(to: rect)
+        let mask = CIImage(color: .white).cropped(to: rect)
+        let motion = try ImageMotion(.cloud, settings: ["speed": 0.25, "amount": 1],
+                                     bindings: Bindings([:]), base: Texture(split))
+        let renderer = try ImageMotionPass()
+        func sample(_ time: Double, mask: CIImage) throws -> [UInt8] {
+            let image = try renderer.apply(motion, time: time, input: split, sources: [1: mask])
+            var bytes = [UInt8](repeating: 0, count: 16)
+            context.render(image, toBitmap: &bytes, rowBytes: 16,
+                           bounds: CGRect(x: 158, y: 48, width: 4, height: 1), format: .RGBA8, colorSpace: nil)
+            return bytes
+        }
+        XCTAssertNotEqual(try sample(0, mask: mask), try sample(2, mask: mask))
+        XCTAssertEqual(try sample(0, mask: clear), try sample(2, mask: clear))
+        XCTAssertThrowsError(try scene("effects/cloud", maps: ["split", "white"], flags: [:], parameters: [:]))
+    }
+
+    func testCoastalRainUsesLayerCoordinatesAndWraps() throws {
+        func alpha(_ phase: Double) throws -> UInt8 {
+            let image = try CoastalMaterial.droplets(phase: phase)
+            XCTAssertEqual(image.extent, CGRect(x: 0, y: 0, width: 418, height: 536))
+            var pixel = [UInt8](repeating: 0, count: 4)
+            context.render(image, toBitmap: &pixel, rowBytes: 4,
+                           bounds: CGRect(x: 330, y: 286, width: 1, height: 1), format: .RGBA8, colorSpace: nil)
+            return pixel[3]
+        }
+        XCTAssertEqual(try alpha(0), 0)
+        XCTAssertGreaterThan(try alpha(0.069), 100)
+        XCTAssertEqual(try alpha(0.069), try alpha(1.069))
+        XCTAssertEqual(try alpha(0.08), 0)
+    }
+
+    func testCoastalAtlasAndEyePreserveTheirLocalBounds() throws {
+        let base = CGRect(x: 0, y: 0, width: 312, height: 144)
+        let white = CIImage(color: .white).cropped(to: base)
+        let iris = CIImage(color: .red).cropped(to: CGRect(x: 0, y: 0, width: 300, height: 270))
+        let lid = CIImage(color: .clear).cropped(to: base)
+        let eye = try CoastalMaterial.eye([white, iris, iris, iris, lid])
+        XCTAssertEqual(eye.extent, base)
+        XCTAssertThrowsError(try CoastalMaterial.eye([white, white, iris, iris, lid]))
+        let atlas = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 1344, height: 240))
+        XCTAssertEqual(CoastalMaterial.clock(atlas, fraction: 0.5).extent, CGRect(x: 0, y: 0, width: 362, height: 168))
+    }
+
     func testInstancedImageUsesItsOwnLocalArtworkWhenMediaIsUnavailable() throws {
         let pass: Object = ["shader": "genericimage2", "textures": ["white.png"], "combos": ["version": 2]]
         let material: Object = ["passes": [pass]]

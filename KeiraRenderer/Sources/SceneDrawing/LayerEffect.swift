@@ -264,7 +264,18 @@ struct LayerEffect {
         }
         if operation == .custom {
             let definition = try resources.json(path)
-            try definition.rejectActive(["fbos", "dependencies", "commands"])
+            try definition.rejectActive(["fbos", "commands"])
+            // The editor can list the local files already referenced by the
+            // pass graph. Never use a dependency entry as a lookup path.
+            var dependencies = Set<String>()
+            if let raw = definition.present("dependencies") {
+                if let names = raw as? [String], names.count <= 24,
+                   names.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 256 }) {
+                    dependencies = Set(names)
+                } else {
+                    try definition.rejectActive(["dependencies"])
+                }
+            }
             let declarations = try definition.objects("passes", limit: 8)
             let overrides = try effect.objects("passes", limit: 8)
             guard !declarations.isEmpty, overrides.count <= declarations.count else {
@@ -273,7 +284,9 @@ struct LayerEffect {
             var programs: [MaterialStep] = []
             for (i, declaration) in declarations.enumerated() {
                 try declaration.rejectActive(["target", "bind", "command"])
-                let material = try resources.json(declaration.text("material"))
+                let materialPath = try declaration.text("material")
+                let material = try resources.json(materialPath)
+                dependencies.remove(materialPath)
                 let passes = try material.objects("passes", limit: 8)
                 guard !passes.isEmpty, programs.count + passes.count <= 8 else {
                     throw SceneDrawingError.budget("custom effect passes")
@@ -292,8 +305,20 @@ struct LayerEffect {
                         try update.rejectActive(["target", "bind", "command"])
                     }
                     programs.append(try MaterialStep(pass, resources: resources, bindings: bindings))
+                    if !dependencies.isEmpty {
+                        let shader = try pass.text("shader")
+                        var path = shader.hasPrefix("shaders/") ? shader : "shaders/" + shader
+                        if path.hasSuffix(".frag") { path.removeLast(5) }
+                        dependencies.remove(path + ".frag")
+                        // The fragment planner only needs a vertex file when
+                        // it consumes varyings. Validate a declared peer too.
+                        if let peer = dependencies.remove(path + ".vert") {
+                            _ = try resources.archive.shaderData(at: peer)
+                        }
+                    }
                 }
             }
+            guard dependencies.isEmpty else { throw SceneDrawingError.unsupported("effect dependencies") }
             self.programs = programs
             mask = nil
             angle = Track(.zero)

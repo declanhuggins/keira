@@ -12,7 +12,7 @@ final class VideoWallpaperRendererTests: XCTestCase {
             let source = paths.homeDirectory.appendingPathComponent("Moving colors.mov")
             try await Self.writeMovie(to: source)
             let data = try Data(contentsOf: source)
-            let importer = LocalVideoImport(paths: paths, playback: MatroskaPlayback(paths: paths))
+            let importer = LocalVideoImport(paths: paths, playback: LocalVideoPlayback(paths: paths))
             let installed = try await importer.install(source, rating: .questionable)
             XCTAssertTrue(installed)
             let duplicate = try await importer.install(source, rating: .questionable)
@@ -36,25 +36,47 @@ final class VideoWallpaperRendererTests: XCTestCase {
             let path = root.resolvingSymlinksInPath().appendingPathComponent("sample.webm")
             let link = root.resolvingSymlinksInPath().appendingPathComponent("alias.mkv")
             try writeUTF8("#EXTM3U\nhttps://invalid.example/stream", to: path)
-            XCTAssertThrowsError(try MatroskaPlayback.openMovie(path))
-            XCTAssertThrowsError(try MatroskaPlayback.openMovie(URL(string: "https://invalid.example/file.webm")!))
+            XCTAssertThrowsError(try LocalVideoPlayback.openMovie(path))
+            XCTAssertThrowsError(try LocalVideoPlayback.openMovie(URL(string: "https://invalid.example/file.webm")!))
             let header = Data([0x1A, 0x45, 0xDF, 0xA3])
             try header.write(to: path)
             try FileManager.default.createSymbolicLink(at: link, withDestinationURL: path)
-            XCTAssertThrowsError(try MatroskaPlayback.openMovie(link))
-            let input = try MatroskaPlayback.openMovie(path)
+            XCTAssertThrowsError(try LocalVideoPlayback.openMovie(link))
+            let input = try LocalVideoPlayback.openMovie(path)
             defer { try? input.close() }
             XCTAssertEqual(try input.read(upToCount: 4), header)
-            let key = try MatroskaPlayback.cacheKey(path, input: input)
+            let key = try LocalVideoPlayback.cacheKey(path, input: input)
             try (header + Data([1])).write(to: path, options: .atomic)
-            let next = try MatroskaPlayback.openMovie(path)
+            let next = try LocalVideoPlayback.openMovie(path)
             defer { try? next.close() }
-            XCTAssertNotEqual(key, try MatroskaPlayback.cacheKey(path, input: next))
-            let arguments = MatroskaPlayback.arguments
+            XCTAssertNotEqual(key, try LocalVideoPlayback.cacheKey(path, input: next))
+            let arguments = LocalVideoPlayback.arguments(for: .matroska)
             XCTAssertEqual(arguments[try XCTUnwrap(arguments.firstIndex(of: "-protocol_whitelist")) + 1], "pipe")
             XCTAssertEqual(arguments[try XCTUnwrap(arguments.firstIndex(of: "-i")) + 1], "pipe:0")
-            XCTAssertTrue(MatroskaPlayback.profile.contains("(deny default)"))
-            XCTAssertFalse(MatroskaPlayback.profile.contains("allow network"))
+            XCTAssertTrue(LocalVideoPlayback.profile.contains("(deny default)"))
+            XCTAssertFalse(LocalVideoPlayback.profile.contains("allow network"))
+        }
+    }
+
+    func testWMVRequiresAnASFHeaderAndOnlySelectsTheLocalPipeDemuxer() throws {
+        try withTemporaryDirectory { root in
+            let url = root.resolvingSymlinksInPath().appendingPathComponent("movie.WMV")
+            let container = try XCTUnwrap(LocalVideoPlayback.Container(extension: url.pathExtension))
+            XCTAssertEqual(container, .asf)
+            XCTAssertNil(LocalVideoPlayback.Container(extension: "m3u8"))
+            for data in [LocalVideoPlayback.Container.matroska.signature, Data(container.signature.dropLast()),
+                         Data("https://example.invalid/media".utf8)] {
+                try data.write(to: url)
+                XCTAssertThrowsError(try LocalVideoPlayback.openMovie(url))
+            }
+            try container.signature.write(to: url)
+            let input = try LocalVideoPlayback.openMovie(url)
+            defer { try? input.close() }
+            XCTAssertEqual(try input.offset(), 0)
+            let arguments = LocalVideoPlayback.arguments(for: container)
+            XCTAssertEqual(arguments[try XCTUnwrap(arguments.firstIndex(of: "-f")) + 1], "asf")
+            XCTAssertEqual(arguments[try XCTUnwrap(arguments.firstIndex(of: "-protocol_whitelist")) + 1], "pipe")
+            XCTAssertEqual(arguments[try XCTUnwrap(arguments.firstIndex(of: "-i")) + 1], "pipe:0")
         }
     }
 

@@ -42,6 +42,20 @@ final class SceneDrawingTests: XCTestCase {
         return try SceneComposition(archive: SceneArchive(manifestURL: path))
     }
 
+    func testPlainImageCanRetainItsArtworkAfterAnUnusedRigWasRemoved() throws {
+        try write("bird.json", ["puppet": "bird.mdl", "material": "red.png", "autosize": true])
+        var layer: Object = ["image": "bird.json", "size": "100 80"]
+        let scene = try composition([layer])
+        XCTAssertEqual(try pixel(scene.frame(at: 0, size: size, pointer: nil), 50, 40).first, 255)
+        layer["animationlayers"] = [["animation": 1]]
+        XCTAssertThrowsError(try composition([layer]))
+        layer["animationlayers"] = nil
+        try Data([0]).write(to: directory.appendingPathComponent("bird.mdl"))
+        XCTAssertThrowsError(try composition([layer]))
+        try write("bird.json", ["puppet": "../missing.mdl", "material": "red.png"])
+        XCTAssertThrowsError(try composition([layer]))
+    }
+
     private func pixel(_ image: CIImage, _ x: Int, _ y: Int) -> [UInt8] {
         var sample = [UInt8](repeating: 0, count: 4)
         context.render(image, toBitmap: &sample, rowBytes: 4, bounds: CGRect(x: x, y: y, width: 1, height: 1),

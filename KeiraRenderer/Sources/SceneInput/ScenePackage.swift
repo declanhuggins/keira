@@ -47,7 +47,7 @@ struct BinaryInput {
     }
 }
 
-/// PKGV0024 retains the entry table and relative offsets used in PKGV0001–0023.
+/// PKGV0024 and PKGV0025 retain the earlier entry table and relative offsets.
 /// Validate the whole directory before making even a single entry available.
 struct ScenePackage: Sendable {
     private let file: LocalFile
@@ -63,7 +63,7 @@ struct ScenePackage: Sendable {
         }
         let version = try input.text(length: 4)
         guard version.utf8.allSatisfy({ (48...57).contains($0) }),
-              let number = Int(version), (1...24).contains(number) else {
+              let number = Int(version), (1...25).contains(number) else {
             throw SceneInputError.unsupported("package version")
         }
         let count = try input.integer()

@@ -101,7 +101,38 @@ final class SceneMediaInputTests: XCTestCase {
         XCTAssertThrowsError(try archive.visual(at: "legacy.tex"))
     }
 
-    func testOfflineMediaRejectsFragmentedAndExternalReferences() throws {
+    func testOnlySelfContainedVideoFragmentsWithExactLocalRunsAreAccepted() throws {
+        let dir = try FixtureDirectory()
+        let archive = try SceneArchive(manifestURL: dir.write("scene.json", "{}"))
+        func fragment(reference: UInt32 = 1, track: UInt32 = 1, sequence: UInt32 = 1,
+                      padding: UInt32 = 0, size: UInt32 = 1) -> Data {
+            func fields(_ values: UInt32...) -> Data { values.reduce(Data()) { $0 + be($1) } }
+            let base = movie(reference: atom("url ", be(reference)))
+            let defaults = atom("mvex", atom("trex", fields(0, 1, 1, 0, 0, 0)))
+            let header = base.prefix(12) + atom("moov", base.dropFirst(20).dropLast(9) + defaults)
+            func block(offset: UInt32) -> Data {
+                let info = atom("tfhd", fields(0x39, track, 0, UInt32(header.count), 1, 1, 0))
+                let time = atom("tfdt", fields(0x01000000, 0, 0))
+                let run = atom("trun", fields(0x201, 1, offset, size))
+                return atom("moof", atom("mfhd", fields(0, sequence)) + atom("traf", info + time + run))
+            }
+            let offset = UInt32(block(offset: 0).count + 8) + padding
+            return header + block(offset: offset) + atom("mdat", Data([17]))
+        }
+        let valid = fragment()
+        let path = try dir.write("film.mp4", valid)
+        guard case let .video(bytes) = try archive.visual(at: "film.mp4") else { return XCTFail() }
+        XCTAssertEqual(bytes, valid)
+        XCTAssertThrowsError(try archive.soundData(at: "film.mp4", remaining: 65_536))
+        for invalid in [fragment(reference: 0), fragment(track: 2), fragment(sequence: 0),
+                        fragment(padding: 1), fragment(size: .max), Data(valid.dropLast(9)),
+                        valid + atom("mdat", Data([17]))] {
+            try invalid.write(to: path)
+            XCTAssertThrowsError(try archive.visual(at: "film.mp4"))
+        }
+    }
+
+    func testOfflineMediaRejectsOrphanFragmentsAndExternalReferences() throws {
         let dir = try FixtureDirectory()
         let archive = try SceneArchive(manifestURL: dir.write("scene.json", "{}"))
         let basic = movie(reference: atom("url ", be(1)))

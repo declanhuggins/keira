@@ -384,10 +384,20 @@ private struct Graph {
             }
             layers.append(layer)
         }
-        try SceneOptions.checkRuns(objects) { index in
+        // A bare passthrough positioning mesh children cannot form a flat
+        // clipping group. Retain its transforms without splitting the depth
+        // pass to copy the unchanged framebuffer. Keep flat groups intact.
+        let meshPivots = Set(layers.compactMap { layer -> Int? in
+            guard layer.mesh != nil, let parent = layer.parent, layers[parent].plainPassthrough else { return nil }
+            return parent
+        })
+        surfaces.removeAll { meshPivots.contains($0.index) }
+        try SceneOptions.checkModels(objects, pivots: meshPivots) { index in
             let layer = layers[index]
             guard let material = layer.material else { return false }
-            return layer.mesh == nil && layer.puppet == nil && !layer.castsShadow && layer.effects.isEmpty &&
+            return (layer.mesh == nil || layer.mesh?.imagePlaneSize != nil) && layer.puppet == nil &&
+                !layer.castsShadow && !layer.perspective && material.meshProgram == nil &&
+                layer.effects.allSatisfy({ $0.isSurfacePass && $0.independentOfCanvas && $0.referenceID == nil }) &&
                 layer.additionalMaterials.isEmpty && !material.readsCanvas && material.programs.isEmpty
         }
         var runs = 0
@@ -425,7 +435,7 @@ private struct Graph {
             }
             // Inactive variants consume geometry memory but never start or
             // split a depth pass. Parent visibility applies to all children.
-            if !hidden, layer.material != nil {
+            if !hidden, layer.material != nil, !meshPivots.contains(index) {
                 drawable.insert(index)
                 animatedCoverage = animatedCoverage || moving
                 if layer.mesh != nil, !inRun { runs += 1 }
@@ -470,14 +480,20 @@ private struct Graph {
             // Z, framebuffer read or shadow still requires the original split.
             for i in activeSurfaces.indices.dropFirst().dropLast() where runs > MeshPass.batchLimit {
                 let index = activeSurfaces[i]
-                guard layers[index].mesh == nil, layers[index].canJoinPlaneBatch,
+                let layer = layers[index]
+                guard layer.mesh == nil, layer.canJoinPlaneBatch || layer.depthIndependentPlane,
                       sources[index] == nil, layers[activeSurfaces[i - 1]].mesh != nil,
                       layers[activeSurfaces[i + 1]].mesh != nil else { continue }
                 var start = i - 1, end = i + 1
                 while start > 0, layers[activeSurfaces[start - 1]].mesh != nil { start -= 1 }
                 while end + 1 < activeSurfaces.count, layers[activeSurfaces[end + 1]].mesh != nil { end += 1 }
-                guard activeSurfaces[start...end].allSatisfy({ layers[$0].canJoinPlaneBatch }) else { continue }
-                let layer = layers[index]
+                // Disabled depth testing and writing make placement in Z
+                // irrelevant. At least one entire neighboring run must also
+                // ignore depth so no draw can see a previous run's depth.
+                let independent = layer.depthIndependentPlane && !perspective &&
+                    (activeSurfaces[start..<i].allSatisfy { layers[$0].depthIndependentPlane } ||
+                     activeSurfaces[(i + 1)...end].allSatisfy { layers[$0].depthIndependentPlane })
+                guard independent || activeSurfaces[start...end].allSatisfy({ layers[$0].canJoinPlaneBatch }) else { continue }
                 let plane = try SceneMesh.plane(size: layer.size, anchor: layer.anchor)
                 vertexCount += plane.vertices.count
                 guard vertexCount <= 600_000 else { throw SceneDrawingError.budget("mesh geometry") }
@@ -524,10 +540,37 @@ private struct Graph {
                 used += cost(index)
             }
         }
+        // A mesh batch consumes its input images before it returns a
+        // single color attachment. For dense exports, bound the peak live
+        // set across these existing boundaries. Only a permanent separator
+        // can release the pending inputs. Charge transient separators too,
+        // since a visible one may leave another attachment in the canvas.
+        func fitsMaterializedBatches() -> Bool {
+            guard objects.count > SceneOptions.objectLimit, runs > 1 else { return false }
+            var live = retained, pending = 0
+            var inBatch = false
+            for index in activeSurfaces {
+                let layer = layers[index]
+                let passes = sources[index] == nil ? cost(index) : 0
+                if layer.mesh != nil {
+                    pending += passes
+                    inBatch = true
+                } else {
+                    if inBatch { live += 1 }
+                    if layer.alwaysSeparatesDepth { pending = 0 }
+                    inBatch = false
+                    live += passes
+                }
+                guard live + pending <= 32 else { return false }
+            }
+            return true
+        }
         if used <= 32 {
             checkpoint = nil
         } else if let split = split ?? conditionalSplit {
             checkpoint = (split, try resources.surfaceRenderer())
+        } else if fitsMaterializedBatches() {
+            checkpoint = nil
         } else {
             throw SceneDrawingError.budget("layer effects")
         }
@@ -1929,6 +1972,7 @@ private final class Layer {
     let brightness: Track
     let material: Material?
     let usesLayerResolution: Bool
+    var plainPassthrough = false
     let adjustable: Bool
     private(set) var transparentComposition = false
     private(set) var implicitBarBackdrop = false
@@ -1976,6 +2020,16 @@ private final class Layer {
               origin?.isConstant != false, (origin?.at(0).z ?? 0) == 0, angles.isConstant else { return false }
         let rotation = angles.at(0)
         return rotation.x == 0 && rotation.y == 0
+    }
+
+    var depthIndependentPlane: Bool {
+        guard let material, let state = material.imageState, !state.testsDepth, !state.writesDepth,
+              colorBlend == nil, !material.readsCanvas, material.programs.isEmpty, !perspective,
+              !castsShadow, reflection == 0, additionalMaterials.isEmpty, puppet == nil,
+              effects.allSatisfy({ $0.independentOfCanvas && $0.referenceID == nil }) else { return false }
+        if let mesh { return mesh.imagePlaneSize != nil }
+        guard case .normal = blend else { return false }
+        return effects.isEmpty && !isText && particles == nil
     }
 
     var canJoinPlaneBatch: Bool {
@@ -2058,17 +2112,27 @@ private final class Layer {
             descriptor = try resources.json(path)
         } else { descriptor = [:] }
         let direct = object["model"] as? String
-        imagePuppet = descriptor["puppet"] is String
-        localImageOpacity = object["image"] is String && !imagePuppet && direct == nil
+        var flatMaterial: String?
         if let path = descriptor["puppet"] as? String ?? direct, path.lowercased().hasSuffix(".mdl") {
-            let data = try resources.archive.data(at: path)
-            guard data.count <= puppetBudget else { throw SceneDrawingError.budget("puppet data") }
-            puppetBudget -= data.count
-            puppet = try ScenePuppet(data: data, object: object, bindings: bindings)
+            do {
+                let data = try resources.archive.data(at: path)
+                guard data.count <= puppetBudget else { throw SceneDrawingError.budget("puppet data") }
+                puppetBudget -= data.count
+                puppet = try ScenePuppet(data: data, object: object, bindings: bindings)
+            } catch SceneInputError.missing where direct == nil && descriptor["material"] is String &&
+                    object.present("animationlayers") == nil &&
+                    descriptor.keys.allSatisfy({ ["autosize", "cropoffset", "material", "puppet"].contains($0) }) {
+                // Some image exports retain an unused rig path after the
+                // artist removes the rig. Keep the authored flat artwork.
+                flatMaterial = descriptor["material"] as? String
+                puppet = nil
+            }
         } else {
             try object.rejectActive(["animationlayers"])
             puppet = nil
         }
+        imagePuppet = descriptor["puppet"] is String && puppet != nil
+        localImageOpacity = object["image"] is String && !imagePuppet && direct == nil
         if let puppet {
             let override = object["material"] as? String ?? descriptor["material"] as? String
             model = puppet.mesh
@@ -2100,8 +2164,14 @@ private final class Layer {
         } else if let image = object["image"] as? String {
             // Only the ordinary still projection can use the extra level.
             // Check resolved effects, including the visibility rules used at load time.
-            let source = try resources.material(image, bindings: bindings, instance: object["instance"] as? Object,
+            let source = try resources.material(flatMaterial ?? image, bindings: bindings, instance: object["instance"] as? Object,
                                                 imageLayer: true, allowAuthoredMip: effects.isEmpty && !self.perspective)
+            if source.readsCanvas, source.programs.isEmpty, descriptor["passthrough"] as? Bool == true,
+               descriptor["fullscreen"] as? Bool == true || adjustable, effects.isEmpty,
+               object.keys.allSatisfy({ ["id", "name", "parent", "image", "disablepropagation", "parallaxDepth",
+                                         "size", "origin", "angles", "scale", "visible", "castshadow"].contains($0) }) {
+                plainPassthrough = true
+            }
             if source.readsCanvas, source.programs.isEmpty,
                try bindings.scalar(object, "copybackground", 1) == 0 || effects.first?.generatesAudioBars == true {
                 // Keep the local quad transparent when a generator is disabled.
