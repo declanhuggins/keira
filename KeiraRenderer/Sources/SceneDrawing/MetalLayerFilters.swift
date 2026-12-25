@@ -112,7 +112,7 @@ extension SurfaceRenderer {
     /// Pair adjacent Gaussian taps into one bilinear sample on each side.
     /// The red mask is applied only after the second pass.
     func blur(_ input: CIImage, sigma: Double, mask: Texture?, time: Double,
-              spacing: CGSize = CGSize(width: 1, height: 1)) throws -> CIImage {
+              spacing: CGSize = CGSize(width: 1, height: 1), composite: Bool = false) throws -> CIImage {
         guard (0.1...4).contains(sigma) else { throw SceneDrawingError.invalid("blur radius") }
         var values = [SIMD4<Float>](repeating: .zero, count: 12)
         let radius = Int(ceil(3 * sigma))
@@ -126,7 +126,18 @@ extension SurfaceRenderer {
             values[i / 2 + 1] = SIMD4(Float(offset * spacing.width), Float(first + second),
                                       Float(offset * spacing.height), 0)
         }
-        values[0] = SIMD4(Self.blurMode, Float((radius + 1) / 2), Float(1 / total), mask == nil ? 0 : 1)
+        let count = (radius + 1) / 2
+        values[0] = SIMD4(Self.blurMode, Float(count), Float(1 / total), mask == nil ? 0 : 1)
+        // When all paired taps lie in the first texel interval, bilinear
+        // interpolation is linear in the offset. Collapse the weighted
+        // offsets to the exact contribution of the two adjacent pixels.
+        if values[count].x <= 1, values[count].z <= 1 {
+            var side = SIMD2<Float>.zero
+            for tap in values[1...count] { side += SIMD2(tap.x, tap.z) * tap.y }
+            side *= values[0].z
+            values[11] = SIMD4(side.x, side.y, 0, 1)
+        }
+        if composite { values[11].z = 1 }
         return try apply([input, mask?.frame(at: time), nil, nil], uniforms: values,
                          immutableMaps: mask?.isAnimated == false ? 1 : 0,
                          normalizedMaps: mask?.normalizedArtwork == true ? 1 : 0)
@@ -353,6 +364,20 @@ enum MetalLayerFilters {
             sum += u[i].y * (source.sample(edge, uv + offset) + source.sample(edge, uv - offset));
         }
         return sum * u[0].z;
+    }
+
+    // A separable 3x3 tent. The horizontal result retains the same
+    // half-float rounding as the normal intermediate attachment.
+    float4 narrowBlur(texture2d<float> source, float2 uv, float2 step, float2 side) {
+        constexpr sampler edge(coord::normalized, address::clamp_to_edge, filter::linear);
+        float4 rows[3];
+        for (int i = 0; i < 3; ++i) {
+            float2 p = uv + float2(0, (i-1)*step.y);
+            float4 center = source.sample(edge, p);
+            float4 pair = source.sample(edge, p - float2(step.x,0)) + source.sample(edge, p + float2(step.x,0));
+            rows[i] = float4(half4(center + (pair - 2*center) * side.x));
+        }
+        return rows[1] + (rows[0] + rows[2] - 2*rows[1]) * side.y;
     }
 
     kernel void surfaceBlur(texture2d<float> source [[texture(0)]],

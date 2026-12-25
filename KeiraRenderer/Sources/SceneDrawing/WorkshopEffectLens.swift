@@ -70,7 +70,7 @@ struct WorkshopLens {
     }
 
     func apply(to input: CIImage, time: Double, pointer: CGPoint, canvasScale: Double,
-               viewportHeight: Double? = nil) throws -> CIImage {
+               artworkSize: CGSize? = nil, viewportHeight: Double? = nil) throws -> CIImage {
         let box = input.extent
         guard (1...16_384).contains(box.width), (1...16_384).contains(box.height),
               box.width * box.height <= 16_777_216, box.minX.isFinite, box.minY.isFinite,
@@ -81,8 +81,9 @@ struct WorkshopLens {
         let opacity = controls[0].x.clamped(to: 0...1)
         guard opacity > 0 else { return input }
         let result: CIImage
+        let height = artworkSize?.height ?? (box.height / canvasScale)
         if let optics {
-            return try sun(input, renderer: optics, time: time, pointer: pointer, controls: controls)
+            return try sun(input, renderer: optics, time: time, pointer: pointer, controls: controls, height: height)
         } else if let depthRenderer, let texture, box.origin == .zero, box == box.integral,
                   box.width >= 4, box.height >= 4 {
             let aperture = controls[1].x.clamped(to: 0...4)
@@ -110,15 +111,24 @@ struct WorkshopLens {
         } else {
             // Project layers read the rendered canvas. Convert the authored
             // radius to those pixels before enforcing the filter budget.
-            let radius = (controls[1].x * radiusScale * canvasScale).clamped(to: 0...32)
+            let radius = (controls[1].x * radiusScale * box.height / height).clamped(to: 0...32)
             guard radius > 0.01 else { return input }
             let power = controls[2].x.clamped(to: 0.5...5)
             var source = input.clampedToExtent()
             if power != 1 { source = source.applyingFilter("CIGammaAdjust", parameters: ["inputPower": power]) }
+            // Both authored chains downsample the defocused image. Integrate
+            // highlights first, keeping the sharp image and masks at full size.
+            // Avoid shrinking the kernel below two pixels at small apertures.
+            let step = min(4, max(1, floor(radius / 2)))
+            if step > 1 {
+                source = source.transformed(by: .init(scaleX: 1 / step, y: 1 / step), highQualityDownsample: true)
+            }
             var image = source.applyingFilter("CIBokehBlur", parameters: [
-                kCIInputRadiusKey: radius, "inputRingAmount": controls[3].x.clamped(to: 0...2) * 0.15,
+                kCIInputRadiusKey: radius / step, "inputRingAmount": controls[3].x.clamped(to: 0...2) * 0.15,
                 "inputRingSize": 0.25, "inputSoftness": 0.7
-            ]).cropped(to: box)
+            ])
+            if step > 1 { image = image.transformed(by: .init(scaleX: step, y: step)) }
+            image = image.cropped(to: box)
             if power != 1 { image = image.applyingFilter("CIGammaAdjust", parameters: ["inputPower": 1 / power]) }
             result = image
         }
@@ -136,7 +146,7 @@ struct WorkshopLens {
     }
 
     private func sun(_ input: CIImage, renderer: SurfaceRenderer, time: Double,
-                     pointer: CGPoint, controls v: [Vector]) throws -> CIImage {
+                     pointer: CGPoint, controls v: [Vector], height: Double) throws -> CIImage {
         let clock = time.truncatingRemainder(dividingBy: 432_000)
         func phase(_ i: Int) -> Double { clock * v[i].x.clamped(to: -16...16) }
         let spin = phase(7)
@@ -153,7 +163,7 @@ struct WorkshopLens {
         var u = [SIMD4<Float>](repeating: .zero, count: 12)
         u[0] = [32, 0, 1, 0]
         u[1] = SIMD4<Float>(Vector(x, y, dx, dy))
-        let unit = 100 / (input.extent.height * abs(v[9].x).clamped(to: 0.0001...16))
+        let unit = 100 / (height * abs(v[9].x).clamped(to: 0.0001...16))
         u[2] = [Float(unit), Float(v[3].x.clamped(to: 0...1024)),
                 v[10].x == 0 ? 1 : 0.01, v[11].x == 0 ? 1 : 0]
         u[3] = SIMD4<Float>(v[1])

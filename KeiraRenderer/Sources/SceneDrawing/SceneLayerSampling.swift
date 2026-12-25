@@ -89,6 +89,22 @@ final class SceneLayerSampling {
 
     private var detailPixels = 4_194_304
 
+    /// A continuous camera zoom should not require a new upload of every
+    /// still image on every tick. Round only the intermediate resolution up.
+    /// Keep placement and all authored camera coordinates continuous.
+    func zoomDetail(_ source: CGRect, target: CGRect, scale: CGFloat, zoom: CGFloat, stages: Int) -> CGRect? {
+        guard zoom >= 1, (1...32).contains(stages), source.origin == .zero, source == source.integral,
+              (2...16_384).contains(source.width), (2...16_384).contains(source.height) else { return nil }
+        let factor = min(1, scale / zoom * (ceil(zoom * 32) / 32))
+        let width = ceil(source.width * factor), height = ceil(source.height * factor)
+        let extra = (width * height - target.width * target.height) * CGFloat(stages + 1)
+        guard width >= target.width, height >= target.height, width * height <= 16_777_216,
+              extra > 0, extra <= CGFloat(min(available, detailPixels)) else { return nil }
+        detailPixels -= Int(extra)
+        available -= Int(extra)
+        return CGRect(x: 0, y: 0, width: width, height: height)
+    }
+
     /// Several independent warp passes each interpolate their input. Reserve
     /// a modest amount of the optional scratch budget for a finer working grid.
     /// The graph already charges the display-sized surface for every pass.

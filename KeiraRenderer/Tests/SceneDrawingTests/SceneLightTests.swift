@@ -244,6 +244,29 @@ final class SceneLightTests: XCTestCase {
         XCTAssertEqual(try sample("white.png", mask: "black.png"), 0)
     }
 
+    func testDirectShaftUsesTheTwoNoiseSamplesBeforeWeightingCoverage() throws {
+        let input = CIImage(color: .clear).cropped(to: bounds)
+        let values: Object = ["raysmoothness": 1, "colorwexponent": 1, "colorwintensity": 1]
+        func sample(_ name: String) throws -> Int {
+            let result = try render(.shafts, input, values, combos: ["DIRECTDRAW": 1], textures: [NSNull(), name])
+            return Int(pixel(result)[0])
+        }
+        XCTAssertEqual(try sample("white.png"), 64, accuracy: 3)
+        XCTAssertEqual(try sample("noise.png"), 2, accuracy: 2)
+        XCTAssertEqual(try sample("black.png"), 0)
+    }
+
+    func testDirectTrapezoidProjectsInLayerHeights() throws {
+        let input = CIImage(color: .clear).cropped(to: bounds)
+        let values: Object = ["rayscale": "0 0", "rayfeather": "0.01 0.01", "colorwintensity": 1,
+                              "point0": "0.25 0", "point1": "0.75 0", "point2": "1 1", "point3": "0 1"]
+        let direct = try render(.shafts, input, values, combos: ["DIRECTDRAW": 1])
+        // Halfway down a trapezoid that doubles in width, the projected
+        // coordinate is 2/3. Squared remaining coverage gives 1/9.
+        XCTAssertEqual(Int(pixel(direct)[0]), 29, accuracy: 3)
+        XCTAssertEqual(pixel(direct, 22, 48)[0], 0)
+    }
+
     func testDirectLinearShaftWeightsEmissionByItsCoverage() throws {
         let input = CIImage(color: .clear).cropped(to: bounds)
         let values: Object = ["rayscale": "0 0", "rayfeather": "0.01 0.01", "colorwintensity": 1]

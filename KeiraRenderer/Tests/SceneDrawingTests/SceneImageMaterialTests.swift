@@ -328,6 +328,21 @@ final class SceneImageMaterialTests: XCTestCase {
         XCTAssertGreaterThan(try pixel(make(0, [opacity]), x: 22, y: 2)[0], 220)
     }
 
+    func testLitScrollRetainsOpacityAndSceneCoverage() throws {
+        try requireMeshOutput()
+        let scroll: Object = ["file": "effects/scroll/effect.json",
+                              "passes": [["constantshadervalues": ["speedx": 0.5, "speedy": 0]]]]
+        let graph = try scene("genericimage4", maps: ["split.png"], flags: ["LIGHTING": 1],
+                              parameters: [:], effects: [scroll], ambient: "1 1 1", layerAlpha: 0.5)
+        let red = try pixel(graph, x: 9)
+        let blue = try pixel(graph, at: 1, x: 9)
+        XCTAssertGreaterThan(red[0], 100)
+        XCTAssertGreaterThan(blue[2], 100)
+        XCTAssertGreaterThan(red[1], 100)
+        XCTAssertEqual(red[1], blue[1], accuracy: 2)
+        XCTAssertEqual(blue[0], 0)
+    }
+
     func testLitImageBatchPreservesDisplaySpaceFade() throws {
         try requireMeshOutput()
         let pass: Object = ["shader": "genericimage4", "textures": ["white.png"], "combos": ["LIGHTING": 1]]
@@ -560,6 +575,28 @@ final class SceneImageMaterialTests: XCTestCase {
         return try scene("genericimage", maps: ["split.png"], flags: [:], parameters: [:], effects: [effect])
     }
 
+    func testRefractingPanelClipsItsChildToTheLocalCapture() throws {
+        let folder = directory.appendingPathComponent("models/util")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let pass: Object = ["shader": "composelayer", "textures": ["_rt_FullFrameBuffer"]]
+        try JSONSerialization.data(withJSONObject: ["passes": [pass]])
+            .write(to: folder.appendingPathComponent("composelayer.json"))
+        let effect: Object = ["file": "effects/refraction/effect.json",
+                              "passes": [Object(), ["textures": [NSNull(), NSNull(), "side.png"],
+                                          "constantshadervalues": ["strength": 0.01]]]]
+        let group: Object = ["id": 2, "image": "models/util/composelayer.json",
+                             "size": "12 8", "origin": "12 12", "effects": [effect]]
+        let objects: [Object] = [["image": "red.png", "size": "24 24"], group,
+                                 ["parent": 2, "image": "white.png", "size": "24 24", "origin": "0 0"]]
+        let scene: Object = ["general": ["orthogonalprojection": ["width": 24, "height": 24]], "objects": objects]
+        let url = directory.appendingPathComponent("scene.json")
+        try JSONSerialization.data(withJSONObject: scene).write(to: url)
+        let graph = try SceneComposition(archive: SceneArchive(manifestURL: url))
+        XCTAssertEqual(try pixel(graph), [255, 255, 255, 255])
+        XCTAssertEqual(try pixel(graph, x: 3), [255, 0, 0, 255])
+        XCTAssertEqual(try pixel(graph, y: 18), [255, 0, 0, 255])
+    }
+
     func testOversizedCompositionKeepsTintMaskInLayerCoordinates() throws {
         let folder = directory.appendingPathComponent("models/util")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -741,7 +778,9 @@ final class SceneImageMaterialTests: XCTestCase {
             XCTAssertGreaterThan(try pixel(neutral, at: time, x: 12)[2], 235)
             XCTAssertGreaterThan(try pixel(neutral, at: time, x: 11)[0], 235)
         }
-        XCTAssertEqual(try pixel(shake(255, 127), at: .pi / 2, x: 10), [0, 0, 255, 255])
+        for y: UInt8 in [0, 1, 127] {
+            XCTAssertEqual(try pixel(shake(255, y), at: .pi / 2, x: 10), [0, 0, 255, 255])
+        }
         XCTAssertGreaterThan(try pixel(shake(127, 32), at: .pi / 2, x: 12)[2], 235)
     }
 

@@ -226,6 +226,26 @@ final class SceneResources {
         return object
     }
 
+    /// RG88 displacement maps store two independent coordinates. Converting
+    /// gray + alpha through premultiplied color destroys X where Y approaches zero.
+    func vectorMap(_ path: String) throws -> Texture {
+        let source = try image(path)
+        if let field = source.vectorField { return Texture(vector: field) }
+        guard source.texFormat == 8, !source.isAnimated,
+              let base = (source.decodedStill ?? source.first).cgImage,
+              base.bitsPerComponent == 8, base.bitsPerPixel == 16,
+              base.bytesPerRow == 2 * base.width,
+              base.height <= (Self.textureBudget - decodedBytes) / base.bytesPerRow,
+              let bytes = base.dataProvider?.data,
+              CFDataGetLength(bytes) == base.bytesPerRow * base.height else { return source }
+        let field = CIImage(bitmapData: bytes as Data, bytesPerRow: base.bytesPerRow,
+                            size: CGSize(width: base.width, height: base.height),
+                            format: .RG8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+        decodedBytes += CFDataGetLength(bytes)
+        textures[path]?.vectorField = field
+        return Texture(vector: field)
+    }
+
     func image(_ path: String) throws -> Texture {
         try image(path, allowAuthoredMip: false)
     }
@@ -584,6 +604,11 @@ struct Texture {
     var isVideo: Bool { video != nil }
 
     init(_ image: CIImage) { first = image }
+    // Only the two-channel RG8 bitmap from vectorMap has this guarantee.
+    fileprivate init(vector: CIImage) {
+        first = vector
+        normalizedArtwork = true
+    }
     init(video: SceneVideo) {
         first = video.first
         self.video = video

@@ -56,6 +56,25 @@ screen-space color blends can run on their clipped overlap so a group
 of labels or controls does not force the entire scene to a lower
 resolution. The frame and texture budgets still apply.
 
+For moving image planes, Keira caches a reduction of the decoded still at
+its projected size and applies scroll and perspective as texture coordinates.
+Transparent borders can be omitted from immutable planes. The sampling
+coordinates retain the original pivot and wrap period. Mildly minified
+lit stills keep their linear mip chain, including the two-pixel alignment
+of the first reduction. Cached material masks without reflections need
+only the alpha channel. On wide orthographic planes, water flow and
+shake can use a horizontal strip, with a sampling margin for the next
+warp. The shader keeps the full plane coordinates for masks and motion.
+Particle quads retain their logical dimensions
+when the sampler can use the decoded mip directly.
+
+On Apple GPUs, eligible SDR image batches blend in linear light in tile
+memory and resolve over the existing display canvas. A precise blur with
+subpixel offsets can combine taps in the same bilinear interval before
+sampling. Lanczos2 presentation shares a five-by-five input footprint
+across nine output pixels from 2× and sixteen from 3× in both axes.
+Exact doubling retains its dedicated four-pixel kernel.
+
 Root layers react to their distance from the center of the canvas even at
 zero mouse influence. Children inherit their parent's displacement once.
 Camera shake scales with the shorter canvas dimension and follows the
@@ -112,6 +131,25 @@ aspect-correct or normalized coordinates. The optional mask uses its
 red channel and can be inverted. The older size-based lens layout
 still uses the Core Image approximation.
 
+Swing displaces a feathered band relative to the authored hinge. Shake
+and water flow read static RG88 displacement maps as independent axes.
+Refraction accepts a separate opacity mask and samples the local backdrop
+inside a copied composition. Lens flare uses the authored image height.
+In seven-pass bokeh with a depth mask, the mask controls the blur radius
+in viewport pixels, including on full-resolution image layers. Motion blur
+weights the incoming sample by its accumulation rate. Its history keeps
+native detail within a shared texture budget so narrow highlights can
+still trigger a later Shine effect.
+
+On an SDR display, an export
+with both bloom profiles uses the standard strength and threshold even
+when its fixed HDR strength is zero. Explicit `bloomhdr` settings and
+animated HDR controls retain their own behavior.
+
+Single-repeat scrolling stills can sample a decoded mip directly during
+placement. Lit planes can also apply a following four-corner projection
+in that draw. Masked scrolls and longer chains retain their separate passes.
+
 Depth parallax uses a scalar focus plane and a smoothed pointer. Its higher
 quality modes trace at most 24 or 64 depth samples per pixel. Shine uses
 masked highlights, directional sampling and two blur passes with two
@@ -142,12 +180,6 @@ coverage to both color and alpha. Nitro uses two scrolling cloud samples
 to light a narrow band between its thresholds, with separate opacity
 handling for text. Standalone scenes without the stock textures still
 use procedural approximations.
-
-In seven-pass bokeh with a depth mask, the mask controls the blur radius
-in viewport pixels, including on full-resolution image layers. Motion blur
-weights the incoming sample by its accumulation rate. Its history keeps
-native detail within a shared texture budget so narrow highlights can
-still trigger a later Shine effect.
 
 Custom materials can link a projection-only vertex shader that packs,
 scales or scrolls the primary texture coordinates. This includes editor

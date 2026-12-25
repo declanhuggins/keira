@@ -103,6 +103,11 @@ final class ScenePuppet {
         guard time.isFinite else { throw SceneDrawingError.invalid("puppet clock") }
         var local = bones.map(\.rest)
         var opacity = [Float](repeating: 1, count: bones.count)
+        // Additive clips may each carry the same placement for pieces
+        // packed away from their bind positions. Apply that placement once,
+        // then combine the motion relative to it. Only full-weight matching
+        // keys qualify, so independent partial blends retain their weights.
+        var setup = [PuppetPose?](repeating: nil, count: layers.count > 1 ? bones.count : 0)
         for layer in layers where layer.visible.at(time).x != 0 {
             let amount = Float(layer.blend.at(time).x.clamped(to: 0...4))
             guard amount > 0 else { continue }
@@ -115,8 +120,15 @@ final class ScenePuppet {
                 guard layer.clip.tracks[i] != .excluded else { continue }
                 let sample = layer.clip.sample(bone: i, frame: frame)
                 if layer.additive {
-                    local[i].add(sample, relativeTo: bones[i].rest, weight: amount)
+                    var base = bones[i].rest
+                    if amount == 1, !setup.isEmpty {
+                        let first = layer.clip.samples[i * (layer.clip.duration + 1)]
+                        if setup[i] == first { base = first }
+                        setup[i] = first
+                    }
+                    local[i].add(sample, relativeTo: base, weight: amount)
                 } else {
+                    if !setup.isEmpty { setup[i] = nil }
                     local[i] = local[i].mixed(with: sample, weight: amount)
                 }
             }

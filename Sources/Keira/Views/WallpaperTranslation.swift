@@ -17,6 +17,29 @@ struct WallpaperTranslationRequest: Hashable, Sendable {
     return nil
   }
 
+  // Prefer the English half of bilingual control labels. Language detection
+  // can classify the whole string as English or miss a one-character choice.
+  static func englishPropertyLabel(_ text: String, target: String) -> String? {
+    guard Locale.Language(identifier: target).languageCode == .english,
+          text.utf8.count <= 8192 else { return nil }
+    let label = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    switch label {
+    case "无", "無": return "None"
+    case "打开", "開啟": return "On"
+    case "关闭", "關閉": return "Off"
+    default: break
+    }
+    let parts = label.components(separatedBy: " / ")
+    guard parts.count == 2 else { return nil }
+    for (local, english) in [(parts[0], parts[1]), (parts[1], parts[0])] {
+      guard local.unicodeScalars.contains(where: { (0x3400...0x9FFF).contains($0.value) }),
+            english.utf8.allSatisfy({ $0 < 128 }), english.contains(where: { $0.isLetter }),
+            !english.contains("/") else { continue }
+      return english.prefix(1).uppercased() + english.dropFirst()
+    }
+    return nil
+  }
+
   static func source(for text: String, target: String) -> String? {
     guard text.utf8.count <= 8192, text.unicodeScalars.contains(where: CharacterSet.letters.contains),
           !text.lowercased().hasPrefix("https://"), !text.lowercased().hasPrefix("http://"),
@@ -72,7 +95,8 @@ struct TranslatedWallpaperContent<Content: View>: View {
   var body: some View {
     if #available(macOS 26, *), allowsTranslation, enabled, included {
       let request = WallpaperTranslationRequest(text: original, target: target, revision: revision)
-      let cached = kind == .titles ? titleIndex?.cached(request) : nil
+      let cached = kind == .titles ? titleIndex?.cached(request)
+        : kind == .properties ? WallpaperTranslationRequest.englishPropertyLabel(original, target: target) : nil
       let needsTranslation = cached == nil && !(kind == .titles && titleIndex?.restoring == true)
       content(cached ?? (result?.0 == request ? result?.1 : nil))
         .task(id: needsTranslation ? request : nil) {

@@ -194,6 +194,16 @@ final class ScenePuppetTests: XCTestCase {
         XCTAssertThrowsError(try model.vertices(at: .infinity))
     }
 
+    func testAdditiveClipsSharePlacementAndAccumulateMotion() throws {
+        var fixture = PuppetFixture()
+        fixture.change(fixture.firstSample, to: Int(Float(10).bitPattern))
+        fixture.change(fixture.firstSample + 36, to: Int(Float(12).bitPattern))
+        let clip: Object = ["animation": 71, "additive": true]
+        let combined = try puppet(fixture, layers: [clip, clip])
+        XCTAssertEqual(try combined.vertices(at: 0)[0].point.x, 10)
+        XCTAssertEqual(try combined.vertices(at: 0.5)[0].point.x, 12)
+    }
+
     func testExcludedBonesAndRepeatedSetupKeysDoNotResetEarlierAnimation() throws {
         var fixture = PuppetFixture()
         let end = fixture.animationStart + 9

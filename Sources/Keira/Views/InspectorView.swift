@@ -1396,7 +1396,7 @@ private struct WallpaperPropertyEditor: View {
     case .combo:
       Picker(selection: comboIndexBinding) {
         ForEach(property.options.indices, id: \.self) { index in
-          Text(property.options[index].label).tag(index)
+          WallpaperText(property.options[index].label, kind: .properties).tag(index)
         }
       } label: {
         propertyTitleView

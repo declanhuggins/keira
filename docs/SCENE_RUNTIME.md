@@ -32,6 +32,15 @@ translucent texels on layers set to full opacity. Copy-background passes stay
 separate. Color blending uses the same cropped canvas coordinates as the
 regular composite for auto-sized layers.
 
+During animated camera zooms, fitted still images can reuse a slightly
+larger intermediate across adjacent frames. The camera transform stays
+continuous. The extra pixels count against the existing detail allowance.
+Only the ordered Metal queue can recycle an intermediate after its last
+consumer. Static grayscale shine masks can cull empty regions beyond the
+reach of every spoke and blur sample. Depth of field downsamples only the
+defocused branch, keeping the original image and depth mask at their input
+resolution.
+
 Procedural perspective effects keep the authored texture coordinates through
 the projective transform. The built-in tiling noise texture uses filtered mip
 levels for minification. Particle rotation ranges accept independent lower and
@@ -235,6 +244,11 @@ volume scattering for bloom, and rolls off highlights on SDR drawables.
 Floating-point output preserves extended values within half-float range.
 This does not enable display EDR. Standard bloom clamps highlights and its
 composite to the SDR range even on floating-point capture surfaces.
+
+For the MIT renderer on SDR displays, an export containing complete
+standard bloom settings and a fixed HDR strength uses the standard profile
+unless it explicitly selects HDR bloom. A fixed HDR strength of zero only
+disables the HDR glow. Animated HDR strength retains its authored track.
 
 HDR bloom accepts thresholds above 1. Missing HDR strength or threshold
 values fall back to their individual legacy settings. Feather controls a

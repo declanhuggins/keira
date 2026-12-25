@@ -30,6 +30,22 @@ final class SceneScriptLayerTests: XCTestCase {
         return (bindings, track)
     }
 
+    func testRotationUpdateReadsAndWritesDegreesOnRadianLayer() throws {
+        let bindings = try Bindings([:], sceneScriptEnabled: true)
+        let script = "export function update(value) { value.y = value.z + 40; return value; }"
+        let track = try bindings.inLayer(0) {
+            try bindings.track(["angles": ["value": "0 0 1.570796327", "script": script]], "angles", .zero, count: 3)
+        }
+        bindings.setScriptLayers([ScriptLayer(name: "Panel", parent: nil, origin: nil, scale: Track(.white),
+            angles: track, size: size, visible: Track(.white), alpha: Track(.white), color: Track(.white),
+            angleScale: 180 / .pi)])
+        for time in [0.0, 0.25] {
+            try bindings.beginFrame(time: time, canvas: size, size: size, pointer: nil)
+            XCTAssertEqual(track.at(time).y, 130 * .pi / 180, accuracy: 0.00001)
+            XCTAssertEqual(track.at(time).z, .pi / 2, accuracy: 0.00001)
+        }
+    }
+
     func testClockCanSelectAnAtlasFrameWithoutChangingVisibility() throws {
         let (bindings, track) = try fixture("""
             export function update(value) {
