@@ -116,6 +116,7 @@ struct WorkshopDiscoveryLoader: View {
   private func refresh(apiKey: String?) async {
     let revision = loadID.libraryRevision
     await store.refresh(apiKey: apiKey, communityPages: true, recommendations: recommendations,
+                        force: store.consumeRefreshRequest(),
                         projects: revision == nil ? [] : library.projects, revision: revision)
   }
 
@@ -132,6 +133,7 @@ struct WorkshopDiscoveryLoader: View {
 }
 
 struct SteamWorkshopDiscoverView: View {
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Bindable var store: SteamWorkshopDiscoveryStore
   @AppStorage(LibraryGridMetrics.zoomKey) private var preferredWidth = Double(LibraryGridMetrics.idealCellWidth)
   let library: WallpaperStore
@@ -402,7 +404,7 @@ struct SteamWorkshopDiscoverView: View {
           // Keyboard movement performs its own scroll in moveSelection.
           guard hasKeyboardNavigationFocus, store.selectedItem?.isCollection != true,
                 let selectedItemID else { return }
-          withAnimation(.easeOut(duration: 0.12)) {
+          withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) {
             scrollProxy.scrollTo(selectedItemID, anchor: .center)
           }
         }
@@ -486,7 +488,7 @@ struct SteamWorkshopDiscoverView: View {
     ) else { return }
     let destination = results[index]
     onSelect(destination)
-    withAnimation(.easeOut(duration: 0.12)) {
+    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) {
       scrollProxy.scrollTo(destination.id, anchor: .center)
     }
   }
@@ -714,7 +716,7 @@ private struct SteamWorkshopItemCard: View {
     )
     .help(creator ?? item.title)
     .accessibilityLabel(creator.map { "Wallpapers by \($0)" } ?? "\(item.title), \(item.isCollection ? "collection" : "wallpaper")")
-    .accessibilityValue(isSelected ? "Selected" : "Not selected")
+    .accessibilityAddTraits(isSelected ? .isSelected : [])
   }
 
   private func cardSurface(length: CGFloat) -> some View {

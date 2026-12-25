@@ -29,6 +29,17 @@ GitHub runs the checks with read-only permissions. A separate job in the `distri
 - [ ] For updater builds, install a prior signed build, update from the staging feed, then verify desktop state, unsaved editor prompts, rollback behavior and rejection of an altered archive. Verify the existing provider is left alone.
 - [ ] Review the draft and check the publicly hosted feed and versioned archive URLs once published. Keep full archives and matching sources available. Ship a higher-numbered fix if a release needs replacement.
 
+### Mac interface checks
+
+Check the release candidate on the oldest supported macOS version and on the current release. Use a test library and a separate test account. Follow Apple’s [macOS guidance](https://developer.apple.com/design/human-interface-guidelines/designing-for-macos) and [menu bar conventions](https://developer.apple.com/design/human-interface-guidelines/the-menu-bar).
+
+- [ ] At minimum and full window sizes, check the sidebar, title, search, inspector and compact browser in light and dark appearances. Confirm that each toolbar action stays reachable when space is limited.
+- [ ] Use only the keyboard to open Settings (⌘,), hide the sidebar (⌃⌘S), search (⌘F), open a result and return to the library. Check that editing a text field and navigating a sheet leave grid selection unchanged.
+- [ ] Compare File, Edit, View and Wallpaper with no selection, one wallpaper, several wallpapers, Discover and the editor active. Verify that refresh and history operate on the current page. Cancel a new collection and confirm that nothing was saved.
+- [ ] Compare the menu bar extra with Wallpaper during manual pause, an automatic pause, a temporary override and stopped playback. Check that a stopped wallpaper can be restarted.
+- [ ] Cancel profile deletion, Workshop unsubscription and closing an unsaved draft. Verify that Escape preserves the original data and that Return never discards work.
+- [ ] With VoiceOver, check selected thumbnails, named controls, notices and focus after dismissing sheets. With Reduce Motion enabled, verify grid scrolling and compact browser transitions.
+
 ## Website handoff
 
 Maintain [keiraengine.com](https://keiraengine.com/) in the separate [keiraengine-com repository](https://github.com/declanhuggins/keiraengine-com). Cloudflare Workers Builds reads public GitHub release metadata at build time. This check needs no GitHub token and makes no requests from a visitor’s browser.

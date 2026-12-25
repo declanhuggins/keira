@@ -1,5 +1,27 @@
 import SwiftUI
 
+struct EditorAddLayerMenu: View {
+    let session: EditorSession
+
+    var body: some View {
+        Menu {
+            Button { session.chooseMedia() } label: {
+                Label("Import Media or Model…", systemImage: "photo.on.rectangle.angled")
+            }
+            Button { session.openDraft(addLayers: true) } label: {
+                Label("From Draft…", systemImage: "doc.on.doc")
+            }
+            Divider()
+            ForEach([EditorLayer.Kind.text, .clock, .nowPlaying, .spectrum, .shape, .particles, .shader], id: \.self) { kind in
+                Button { session.insert(.make(kind)) } label: {
+                    Label(kind.title, systemImage: kind.symbol)
+                }
+            }
+        } label: { Label("Add Layer", systemImage: "plus") }
+        .fixedSize().disabled(!session.capacity)
+    }
+}
+
 struct WallpaperEditorView: View {
     @Bindable var session: EditorSession
     @State private var targeted = false
@@ -62,7 +84,7 @@ struct WallpaperEditorView: View {
                 Button { session.undo.redo() } label: { Label("Redo", systemImage: "arrow.uturn.forward") }
                     .disabled(!session.undo.canRedo).help("Redo")
             }.fixedSize().labelStyle(.iconOnly)
-            addLayer
+            EditorAddLayerMenu(session: session)
             Spacer(minLength: 8)
             EditorModePicker(interactive: $session.interactive)
             Spacer(minLength: 8)
@@ -81,24 +103,6 @@ struct WallpaperEditorView: View {
         }
         .toggleStyle(.button)
         .padding(.horizontal, 14).padding(.vertical, 10)
-    }
-
-    private var addLayer: some View {
-        Menu {
-            Button { session.chooseMedia() } label: {
-                Label("Import Media or Model…", systemImage: "photo.on.rectangle.angled")
-            }
-            Button { session.openDraft(addLayers: true) } label: {
-                Label("From Draft…", systemImage: "doc.on.doc")
-            }
-            Divider()
-            ForEach([EditorLayer.Kind.text, .clock, .nowPlaying, .spectrum, .shape, .particles, .shader], id: \.self) { kind in
-                Button { session.insert(.make(kind)) } label: {
-                    Label(kind.title, systemImage: kind.symbol)
-                }
-            }
-        } label: { Label("Add Layer", systemImage: "plus") }
-        .fixedSize().disabled(!session.capacity)
     }
 
     private var layers: some View {
@@ -150,9 +154,9 @@ struct WallpaperEditorView: View {
                     .disabled(session.selectedID == scene.layers.last?.id).help("Move layer backward")
                 Spacer()
                 Button { session.duplicate() } label: { Label("Duplicate", systemImage: "plus.square.on.square") }
-                    .disabled(!session.capacity).help("Duplicate selected layer")
+                    .disabled(!session.canDuplicateLayer).help("Duplicate selected layer")
                 Button { session.deleteLayer() } label: { Label("Delete", systemImage: "trash") }
-                    .disabled(session.selected?.locked != false).help("Remove selected layer")
+                    .disabled(!session.canDeleteLayer).help("Remove selected layer")
             }
             .disabled(session.selected == nil).labelStyle(.iconOnly).buttonStyle(.borderless).padding(12)
         }

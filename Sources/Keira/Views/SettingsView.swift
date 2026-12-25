@@ -11,6 +11,8 @@ struct SettingsView: View {
   @SceneStorage("settings.sidebar.isPresented") private var isSidebarPresented = true
   @SceneStorage("settings.sidebar.width") private var storedSidebarWidth = 244.0
   @State private var settingsSearch = ""
+  @State private var searchRequest = 0
+  @State private var focusAfterReveal = false
   @State private var titlebarGeometryRelay = KeiraTitlebarGeometryRelay()
   @State private var sidebarVisibilityTransitionGeneration = 0
   @State private var isSidebarVisibilityTransitioning = false
@@ -25,6 +27,10 @@ struct SettingsView: View {
   var body: some View {
     settingsContent
       .frame(minWidth: 720, idealWidth: 800, minHeight: 480, idealHeight: 560)
+      .focusedSceneValue(\.settingsCommands, SettingsCommands(
+        sidebar: Binding(get: { isSidebarPresented }, set: setSidebarPresented),
+        find: findSettings
+      ))
       .onChange(of: menuNavigation.settings, initial: true) { _, category in
         guard let category else { return }
         settingsSearch = ""
@@ -43,6 +49,9 @@ struct SettingsView: View {
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
     } else {
       modernSettings
+        .toolbar {
+          ToolbarItem(placement: .navigation) { settingsSidebarTitlebarButton }
+        }
     }
   }
 
@@ -181,36 +190,36 @@ struct SettingsView: View {
     }
   }
 
+  private func findSettings() {
+    if isSidebarVisibilityTransitioning || !isSidebarPresented {
+      focusAfterReveal = true
+      setSidebarPresented(true)
+    } else {
+      searchRequest &+= 1
+    }
+  }
+
   private func completeSidebarVisibilityTransition() {
     var transaction = Transaction(animation: nil)
     transaction.disablesAnimations = true
     withTransaction(transaction) {
       isSidebarVisibilityTransitioning = false
     }
+    if focusAfterReveal {
+      if isSidebarPresented {
+        focusAfterReveal = false
+        searchRequest &+= 1
+      } else {
+        setSidebarPresented(true)
+      }
+    }
   }
 
   private var settingsSidebar: some View {
     VStack(spacing: 0) {
-      HStack(spacing: 6) {
-        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-        TextField("Search Settings", text: $settingsSearch)
-          .textFieldStyle(.plain)
-          .onSubmit {
-            if let first = SettingsCategory.matches(settingsSearch).first {
-              selectedCategory = first.rawValue
-            }
-          }
-        if !settingsSearch.isEmpty {
-          Button("Clear Search", systemImage: "xmark.circle.fill") { settingsSearch = "" }
-            .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary)
-            .controlHoverHighlight(in: Circle().inset(by: -3))
-        }
+      SettingsSearchField(settingsSearch: $settingsSearch, focusRequest: searchRequest) {
+        selectedCategory = $0.rawValue
       }
-      .padding(.horizontal, 9)
-      .frame(height: 28)
-      .background(.quaternary, in: Capsule())
-      .padding(.horizontal, 12)
-      .padding(.vertical, 6)
 
       let matches = SettingsCategory.matches(settingsSearch)
       List(selection: selection) {
@@ -297,6 +306,48 @@ struct SettingsView: View {
     }
   }
 
+}
+
+// Keep focus inside the sidebar's own hosting controller.
+private struct SettingsSearchField: View {
+  @Binding var settingsSearch: String
+  let focusRequest: Int
+  let select: (SettingsCategory) -> Void
+  @FocusState private var focused: Bool
+
+  var body: some View {
+    HStack(spacing: 6) {
+      Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+      TextField("Search Settings", text: $settingsSearch)
+        .textFieldStyle(.plain)
+        .focused($focused)
+        .onChange(of: focusRequest) { focused = true }
+        .onExitCommand {
+          if settingsSearch.isEmpty { focused = false } else { settingsSearch = "" }
+        }
+        .onSubmit {
+          if let first = SettingsCategory.matches(settingsSearch).first {
+            select(first)
+          }
+        }
+      if !settingsSearch.isEmpty {
+        Button("Clear Search", systemImage: "xmark.circle.fill") { settingsSearch = ""; focused = true }
+          .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary)
+          .controlHoverHighlight(in: Circle().inset(by: -3))
+      }
+    }
+    .padding(.horizontal, 9)
+    .frame(height: 28)
+    .background(.quaternary, in: Capsule())
+    .overlay {
+      if focused {
+        Capsule().strokeBorder(Color(nsColor: .keyboardFocusIndicatorColor), lineWidth: 2)
+          .allowsHitTesting(false)
+      }
+    }
+    .padding(.horizontal, 12)
+    .padding(.vertical, 6)
+  }
 }
 
 enum SettingsCategory: String, Identifiable, CaseIterable {

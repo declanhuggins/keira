@@ -14,9 +14,25 @@ struct HotkeysSettingsView: View {
           Text("Global Shortcuts")
         }
 
-        Section("Library Navigation") {
-          LabeledContent("Previous Wallpaper", value: "←")
-          LabeledContent("Next Wallpaper", value: "→")
+        Section("Library and Discover") {
+          LabeledContent("Find", value: "⌘F")
+          LabeledContent("Refresh", value: "⌘R")
+          LabeledContent("Previous Wallpaper", value: "⌥⌘←")
+          LabeledContent("Next Wallpaper", value: "⌥⌘→")
+          LabeledContent("Show or Hide Sidebar", value: "⌃⌘S")
+          LabeledContent("Show or Hide Inspector", value: "⌥⌘I")
+          LabeledContent("Switch Browser Size", value: "⇧⌘B")
+        }
+        Section("Library") {
+          LabeledContent("New Collection", value: "⇧⌘N")
+          LabeledContent("Select All Wallpapers", value: "⌘A")
+          LabeledContent("Deselect All Wallpapers", value: "⌘D")
+          LabeledContent("Apply as Wallpaper", value: "⌘Return")
+          LabeledContent("Preview in New Window", value: "⇧⌘P")
+        }
+        Section("Discover") {
+          LabeledContent("Back", value: "⌘[")
+          LabeledContent("Forward", value: "⌘]")
         }
       }
       .keiraSettingsFormStyle()

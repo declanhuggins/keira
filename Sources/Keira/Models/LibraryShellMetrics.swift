@@ -82,7 +82,7 @@ enum LibraryShellMetrics {
 
   /// A centered notice must clear the wider of the two toolbar ends.
   static func centeredNoticeWidth(windowWidth: CGFloat, titleEnd: CGFloat, showsActions: Bool) -> CGFloat {
-    let actions = showsActions ? 4 * unifiedToolbarControlDiameter + unifiedToolbarControlSpacing : 52
+    let actions = showsActions ? 3 * unifiedToolbarControlDiameter + unifiedToolbarControlSpacing : 52
     let trailing = unifiedToolbarTrailingInset + unifiedToolbarControlDiameter + actions
       + 48 + 2 * unifiedToolbarControlSpacing
     return max(0, windowWidth - 2 * (max(titleEnd, trailing) + unifiedToolbarControlSpacing))
@@ -96,11 +96,11 @@ enum LibraryShellMetrics {
     let history = content == .discover ? 2 * pitch : 0
     let sortWidth: CGFloat = 48
     let menuWidth: CGFloat = 52
-    let groupWidth = 4 * unifiedToolbarControlDiameter + unifiedToolbarControlSpacing
+    let groupWidth = 3 * unifiedToolbarControlDiameter + unifiedToolbarControlSpacing
     let available = windowWidth - leading - history - unifiedToolbarTrailingInset
       - sortWidth - 2 * unifiedToolbarControlSpacing
 
-    // Swapping a menu for four buttons mid-animation moves Sort backwards.
+    // Swapping a menu for three buttons mid-animation moves Sort backwards.
     // Choose the action group once for both endpoints and let the title yield.
     let showsActions = available >= groupWidth + modernTitlebarExpandedSearchWidth
     let clearance = available - unifiedToolbarControlDiameter

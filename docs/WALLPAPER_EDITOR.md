@@ -1,6 +1,8 @@
 # Wallpaper Editor for Mac
 
-Open **File → Wallpaper Editor…** (⇧⌘E). Keira opens a separate, resizable window. The editor starts with Northern Lights, a two-layer example with a procedural aurora and keyframed stars. Press Play to see it. Editing does not change the live desktop.
+Open **File → Open Wallpaper Editor** (⇧⌘E). Keira opens a separate, resizable window. The editor starts with Northern Lights, a two-layer example with a procedural aurora and keyframed stars. Press Play to see it. Editing does not change the live desktop.
+
+When a draft or Scene is active, the **Edit** menu includes Add Layer, Duplicate Layer and Delete Layer. You can duplicate a locked layer, but you need to unlock it before deleting it. Use **View** to play or pause the preview. For a draft, View also controls the inspector, timeline and simulated audio.
 
 ## Choose a project
 

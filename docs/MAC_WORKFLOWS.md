@@ -2,8 +2,10 @@
 
 ## Menu bar
 
-- **File** opens the Wallpaper Editor, imports wallpapers and adds library folders. Select a wallpaper to see its file, Workshop and export actions. With the editor in front, File offers draft commands or **Save Copy to Library** for a packed Scene.
-- **View** switches between Library (⌘1), Discover (⌘2 when enabled) and Favorites (⌘3). Use it to sort, refresh (⌘R), toggle the compact browser (⇧⌘B), or show the sidebar, inspector and collections.
+- **Keira → Settings…** (⌘,) opens Settings. Use ⌘F to search, Return to open the first result, and Escape to clear a query.
+- **File** creates a collection from the current selection (⇧⌘N), opens the Wallpaper Editor (⇧⌘E), imports wallpapers and adds library folders. Select a wallpaper to see its file, Workshop and export actions. With the editor in front, File offers draft commands or **Save Copy to Library** for a packed Scene.
+- **Edit** offers Find for the current browser or Settings. In the editor, use Edit to add, duplicate or delete layers in a draft or Scene.
+- **View** switches between Library (⌘1), Discover (⌘2 when enabled) and Favorites (⌘3). Use it to sort, refresh the current browser (⌘R), toggle the compact browser (⇧⌘B), or show the sidebar, inspector and collections. In Discover, go Back (⌘[) or Forward (⌘]) through browsing history.
 - **Wallpaper** applies and previews the selection, organizes favorites and collections, and controls playback. Select multiple wallpapers for batch actions.
 - **Window → Show Keira Library** returns to an existing library window. **Help** opens the guide, support page and renderer log.
 

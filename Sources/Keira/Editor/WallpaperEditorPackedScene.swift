@@ -109,25 +109,11 @@ struct WallpaperEditorPackedScene: View {
                 if let solo = state.soloID {
                     Button("End Solo") { state.toggleSolo(solo) }.controlSize(.small)
                 } else {
-                    Menu("Add Layer", systemImage: "plus") {
-                        Button("Image…", systemImage: "photo") { state.chooseImage() }
-                        Button("Text", systemImage: "textformat") { state.insert() }
-                        Button("Path", systemImage: "point.topleft.down.to.point.bottomright.curvepath") { state.insert(path: true) }
-                        Menu("Light", systemImage: "lightbulb") {
-                            ForEach(EditorSceneLight.Kind.allCases, id: \.self) { kind in
-                                Button(kind.title) { state.insert(light: kind) }
-                            }
-                        }.disabled(state.layers.filter { $0.kind == "light" }.count >= 16)
-                        Menu("Particles", systemImage: "sparkles") {
-                            ForEach(EditorSceneParticleTemplate.allCases, id: \.self) { preset in
-                                Button(preset.rawValue) { state.addParticles(preset) }
-                            }
-                        }
-                    }.disabled(!state.canInsert).fixedSize()
+                    PackedAddLayerMenu(state: state)
                 }
             }.padding(10)
             HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
                 TextField("Filter Layers", text: $search).textFieldStyle(.plain)
                     .help("Search by name, layer type or object ID")
                 if !search.isEmpty {
@@ -598,5 +584,27 @@ struct WallpaperEditorPackedScene: View {
             Button("Reset Layer") { state.change(state.copy.scene.layers[index]) }
                 .disabled(item == state.copy.scene.layers[index])
         }
+    }
+}
+
+struct PackedAddLayerMenu: View {
+    let state: PackedSceneSession
+
+    var body: some View {
+        Menu("Add Layer", systemImage: "plus") {
+            Button("Image…", systemImage: "photo") { state.chooseImage() }
+            Button("Text", systemImage: "textformat") { state.insert() }
+            Button("Path", systemImage: "point.topleft.down.to.point.bottomright.curvepath") { state.insert(path: true) }
+            Menu("Light", systemImage: "lightbulb") {
+                ForEach(EditorSceneLight.Kind.allCases, id: \.self) { kind in
+                    Button(kind.title) { state.insert(light: kind) }
+                }
+            }.disabled(state.layers.filter { $0.kind == "light" }.count >= 16)
+            Menu("Particles", systemImage: "sparkles") {
+                ForEach(EditorSceneParticleTemplate.allCases, id: \.self) { preset in
+                    Button(preset.rawValue) { state.addParticles(preset) }
+                }
+            }
+        }.disabled(!state.canInsert).fixedSize()
     }
 }

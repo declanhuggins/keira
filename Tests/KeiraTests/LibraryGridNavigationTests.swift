@@ -92,11 +92,18 @@ final class LibraryGridNavigationTests: XCTestCase {
 
     @MainActor
     func testCompactArrowsLeaveEditingControlsAlone() {
-        XCTAssertTrue(WallpaperGridKeyboardRouting.acceptsCompactNavigation(firstResponder: NSScrollView()))
-        XCTAssertTrue(WallpaperGridKeyboardRouting.acceptsCompactNavigation(firstResponder: nil))
-        XCTAssertFalse(WallpaperGridKeyboardRouting.acceptsCompactNavigation(firstResponder: NSTextView()))
-        XCTAssertFalse(WallpaperGridKeyboardRouting.acceptsCompactNavigation(firstResponder: NSTextField()))
-        XCTAssertFalse(WallpaperGridKeyboardRouting.acceptsCompactNavigation(firstResponder: NSSlider()))
+        XCTAssertTrue(WallpaperGridKeyboardRouting.acceptsNavigation(firstResponder: NSScrollView()))
+        XCTAssertTrue(WallpaperGridKeyboardRouting.acceptsNavigation(firstResponder: nil))
+        XCTAssertFalse(WallpaperGridKeyboardRouting.acceptsNavigation(firstResponder: NSTextView()))
+        XCTAssertFalse(WallpaperGridKeyboardRouting.acceptsNavigation(firstResponder: NSTextField()))
+        XCTAssertFalse(WallpaperGridKeyboardRouting.acceptsNavigation(firstResponder: NSSlider()))
+        XCTAssertFalse(WallpaperGridKeyboardRouting.acceptsNavigation(firstResponder: NSButton()))
+        let list = NSCollectionView()
+        let child = NSView()
+        list.addSubview(child)
+        XCTAssertFalse(WallpaperGridKeyboardRouting.acceptsNavigation(firstResponder: child))
+        child.removeFromSuperview()
+        XCTAssertTrue(WallpaperGridKeyboardRouting.acceptsNavigation(firstResponder: child))
     }
 
     private func destination(

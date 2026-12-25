@@ -42,7 +42,7 @@ struct DisplaysSettingsView: View {
                                 Button("Use Selected Wallpaper") {
                                     store.assignSelectedWallpaper(to: display.id)
                                 }
-                                .disabled(store.selectedProject == nil)
+                                .disabled(store.selectedProject?.canApply != true || store.selectedProjectIDs.count > 1)
                                 if !store.playlists.isEmpty {
                                     Divider()
                                     ForEach(store.playlists) { playlist in
@@ -68,7 +68,13 @@ struct DisplaysSettingsView: View {
                             .onSubmit(saveProfile)
                         Button("Save Layout", action: saveProfile)
                             .settingsButton()
-                            .disabled(newProfileName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .disabled(newProfileName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                      || store.hasDisplayProfile(named: newProfileName))
+                    }
+                    if store.hasDisplayProfile(named: newProfileName) {
+                        Label("A profile with this name already exists. Choose a different name.",
+                              systemImage: "exclamationmark.triangle")
+                            .font(.callout)
                     }
                     ForEach(store.displayProfiles) { profile in
                         DisplayProfileRow(store: store, profileID: profile.id)
@@ -85,6 +91,8 @@ struct DisplaysSettingsView: View {
     }
 
     private func saveProfile() {
+        guard !newProfileName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !store.hasDisplayProfile(named: newProfileName) else { return }
         if store.saveDisplayProfile(named: newProfileName) != nil {
             newProfileName = ""
         }
@@ -95,6 +103,7 @@ private struct DisplayProfileRow: View {
     @Bindable var store: WallpaperStore
     let profileID: UUID
     @State private var draftName = ""
+    @State private var confirmsDeletion = false
 
     private var profile: DisplayProfile? {
         store.settings.displayProfiles.first { $0.id == profileID }
@@ -107,17 +116,33 @@ private struct DisplayProfileRow: View {
                     TextField("Profile name", text: $draftName, prompt: Text("Profile name"))
                         .labelsHidden()
                         .onSubmit(rename)
-                    Text(profile.layoutMode.title)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    if store.hasDisplayProfile(named: draftName, excluding: profileID) {
+                        Label("This name is already in use.", systemImage: "exclamationmark.triangle")
+                            .font(.callout)
+                    } else {
+                        Text(profile.layoutMode.title)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 if draftName != profile.name {
                     Button("Rename", action: rename)
                         .settingsButton()
-                        .disabled(draftName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(draftName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                  || store.hasDisplayProfile(named: draftName, excluding: profileID))
                 }
-                Button("Load") { _ = store.loadDisplayProfile(id: profileID) }.settingsButton()
-                Button("Delete", role: .destructive) { store.deleteDisplayProfile(id: profileID) }.settingsButton()
+                Button("Load") { _ = store.loadDisplayProfile(id: profileID) }
+                    .settingsButton()
+                    .accessibilityLabel("Load display profile \(profile.name)")
+                Button("Delete…", role: .destructive) { confirmsDeletion = true }
+                    .settingsButton()
+                    .accessibilityLabel("Delete display profile \(profile.name)")
+                    .alert("Delete “\(profile.name)”?", isPresented: $confirmsDeletion) {
+                        Button("Delete Profile", role: .destructive) { store.deleteDisplayProfile(id: profileID) }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text("This permanently removes the saved display profile. Your current layout and wallpapers stay in place.")
+                    }
             }
             .onAppear { draftName = profile.name }
             .onChange(of: profile.name) { _, newName in draftName = newName }
@@ -125,9 +150,9 @@ private struct DisplayProfileRow: View {
     }
 
     private func rename() {
-        if !store.renameDisplayProfile(id: profileID, to: draftName), let profile {
-            draftName = profile.name
-        }
+        guard !store.hasDisplayProfile(named: draftName, excluding: profileID) else { return }
+        _ = store.renameDisplayProfile(id: profileID, to: draftName)
+        if let profile { draftName = profile.name }
     }
 }
 

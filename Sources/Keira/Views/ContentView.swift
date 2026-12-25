@@ -70,6 +70,7 @@ struct ContentView: View {
   @State private var isWindowResizing = false
   @State private var isDividerDragging = false
   @State private var commandDialogs = WallpaperActionDialogs()
+  @State private var creatingCollection = false
   @State private var isToolbarSearchExpanded = false
   @State private var searchGeometry = ToolbarSearchGeometry()
   @State private var noticeCoversTitle = false
@@ -113,12 +114,20 @@ struct ContentView: View {
         workshopDiscoveryStore.configureTranslation(configuration)
       }
       .modifier(WallpaperActionPresenter(store: store, dialogs: commandDialogs))
+      .sheet(isPresented: $creatingCollection) {
+        PlaylistEditorView(store: store, playlistID: nil) { id in
+          setCompactBrowserPresented(false)
+          setLibraryDestination(.library)
+          store.selectLibraryPlaylist(id)
+        }
+      }
       .focusedSceneValue(\.libraryCommands, libraryCommands)
       .onChange(of: menuNavigation.library, initial: true) { _, page in
         guard let page else { return }
         menuNavigation.library = nil
         setCompactBrowserPresented(page == .compact)
         setLibraryDestination(page == .discover ? .discover : .library)
+        if page == .discover { workshopDiscoveryStore.showWallpaperBrowser() }
         if page == .playlists { isPlaylistTrayExpanded = true }
         if page == .favorites { store.libraryFilter = .favorites }
       }
@@ -149,9 +158,17 @@ struct ContentView: View {
       collections: $isPlaylistTrayExpanded,
       navigate: { destination in
         setCompactBrowserPresented(false)
+        if destination == .discover { workshopDiscoveryStore.showWallpaperBrowser() }
         setLibraryDestination(destination)
       },
-      openWorkshopItem: openSelectedWorkshopItem
+      openWorkshopItem: openSelectedWorkshopItem,
+      newCollection: { creatingCollection = true },
+      browseCollections: {
+        setCompactBrowserPresented(false)
+        workshopDiscoveryStore.openCollections()
+        setLibraryDestination(.discover)
+      },
+      moveWallpaper: moveWallpaper
     )
   }
 
@@ -234,9 +251,11 @@ struct ContentView: View {
         .toolbar { modernFallbackToolbar }
         .searchable(
           text: activeSearchText,
+          isPresented: $isToolbarSearchExpanded,
           placement: .toolbar,
           prompt: Text(searchPrompt)
         )
+        .focusedSceneValue(\.toolbarSearchIsPresented, $isToolbarSearchExpanded)
     }
   }
 
@@ -412,8 +431,8 @@ struct ContentView: View {
           scope: .compact,
           move: { direction in
             switch direction {
-            case .left: moveInCompactBrowser(-1)
-            case .right: moveInCompactBrowser(1)
+            case .left: moveWallpaper(-1)
+            case .right: moveWallpaper(1)
             case .up, .down: break
             }
           },
@@ -607,7 +626,6 @@ struct ContentView: View {
       if toolbarLayout.showsActions {
         ToolbarItemGroup(placement: .primaryAction) {
           modernPrimaryAction
-          modernSettingsButton
           modernCompactBrowserButton
           modernInspectorButton
         }
@@ -736,11 +754,9 @@ struct ContentView: View {
             }
         }
         .disabled(!workshopDiscoveryStore.canGoBack)
-        .keyboardShortcut("[", modifiers: .command)
         .help("Back")
         Button("Forward", systemImage: "chevron.forward") { workshopDiscoveryStore.goForward() }
           .disabled(!workshopDiscoveryStore.canGoForward)
-          .keyboardShortcut("]", modifiers: .command)
           .help("Forward")
       }
     }
@@ -748,9 +764,9 @@ struct ContentView: View {
 
   private var viewActionsMenu: some View {
     Menu("View Actions", systemImage: "square.grid.3x2") {
-      Toggle("Wallpaper Details", isOn: Binding(
-        get: { isInspectorPresented }, set: setInspectorPresented
-      ))
+      Button(isInspectorPresented ? "Hide Inspector" : "Show Inspector") {
+        setInspectorPresented(!isInspectorPresented)
+      }
       Button("Show Compact Browser") { setCompactBrowserPresented(true) }
         .disabled(!canOpenCompactBrowser || resolvedModernPresentationPhase.isTransitioning)
       Divider()
@@ -758,12 +774,11 @@ struct ContentView: View {
         Button("Open Workshop Page", action: openSelectedWorkshopItem)
           .disabled(workshopDiscoveryStore.selectedItem == nil)
       } else {
-        Toggle("Single-click Apply", isOn: Binding(
+        Toggle("Apply on Single Click", isOn: Binding(
           get: { store.settings.appliesWallpaperOnSelection },
           set: { store.settings.appliesWallpaperOnSelection = $0 }
         ))
       }
-      Button("Settings…", action: presentSettings)
     }
     .help("View Actions")
   }
@@ -799,11 +814,16 @@ struct ContentView: View {
         modernCompactBrowserButton
       }
     } else {
+      ToolbarItem(placement: .navigation) {
+        Button(isSidebarPresented ? "Hide Sidebar" : "Show Sidebar", systemImage: "sidebar.leading") {
+          setSidebarPresented(!isSidebarPresented)
+        }
+        .help(isSidebarPresented ? "Hide sidebar" : "Show sidebar")
+      }
       workshopHistoryControls
       ToolbarItemGroup(placement: .primaryAction) {
         sortMenu
         modernPrimaryAction
-        modernSettingsButton
         modernCompactBrowserButton
         modernInspectorButton
       }
@@ -839,7 +859,7 @@ struct ContentView: View {
       store.settings.appliesWallpaperOnSelection.toggle()
     } label: {
       Label(
-        "Single-click Apply",
+        "Apply on Single Click",
         systemImage: store.settings.appliesWallpaperOnSelection ? "bolt.fill" : "bolt"
       )
       .labelStyle(.iconOnly)
@@ -852,15 +872,6 @@ struct ContentView: View {
     )
     .accessibilityLabel("Apply wallpaper with one click")
     .accessibilityValue(store.settings.appliesWallpaperOnSelection ? "On" : "Off")
-  }
-
-  private var modernSettingsButton: some View {
-    Button(action: presentSettings) {
-      Label("Settings", systemImage: "gearshape")
-        .labelStyle(.iconOnly)
-        .modifier(GroupedToolbarHighlight())
-    }
-    .help("Open Keira Settings")
   }
 
   private var modernDiscoverOpenButton: some View {
@@ -877,11 +888,11 @@ struct ContentView: View {
     Button {
       setInspectorPresented(!isInspectorPresented)
     } label: {
-      Label("Wallpaper Details", systemImage: "sidebar.trailing")
+      Label(isInspectorPresented ? "Hide Inspector" : "Show Inspector", systemImage: "sidebar.trailing")
         .labelStyle(.iconOnly)
         .modifier(GroupedToolbarHighlight())
     }
-    .help(isInspectorPresented ? "Hide wallpaper details" : "Show wallpaper details")
+    .help(isInspectorPresented ? "Hide inspector" : "Show inspector")
   }
 
   private var canOpenCompactBrowser: Bool {
@@ -905,8 +916,7 @@ struct ContentView: View {
       .labelStyle(.iconOnly)
       .modifier(GroupedToolbarHighlight(active: !isRenderedCompact))
     }
-    .disabled(!isRenderedCompact && !canOpenCompactBrowser)
-    .allowsHitTesting(!resolvedModernPresentationPhase.isTransitioning)
+    .disabled(resolvedModernPresentationPhase.isTransitioning || (!isRenderedCompact && !canOpenCompactBrowser))
     .help(
       isRenderedCompact
         ? (showsWorkshopDiscovery ? "Return to Discover" : "Expand to the full wallpaper library")
@@ -927,10 +937,14 @@ struct ContentView: View {
     showsWorkshopDiscovery ? workshopDiscoveryStore.neighbor(1) != nil : store.canSelectNextVisibleProject
   }
 
-  private func moveInCompactBrowser(_ offset: Int) {
+  private func moveWallpaper(_ offset: Int) {
     if showsWorkshopDiscovery {
       if let item = workshopDiscoveryStore.neighbor(offset) {
-        workshopDiscoveryStore.selectedItem = item
+        if isCompactBrowserPresented {
+          workshopDiscoveryStore.selectedItem = item
+        } else {
+          selectDiscoveredItem(item)
+        }
       }
     } else if offset < 0 {
       store.selectPreviousVisibleProject()
@@ -941,7 +955,7 @@ struct ContentView: View {
 
   private var modernPreviousWallpaperButton: some View {
     Button {
-      moveInCompactBrowser(-1)
+      moveWallpaper(-1)
     } label: {
       Label("Previous Wallpaper", systemImage: "chevron.left")
         .labelStyle(.iconOnly)
@@ -954,7 +968,7 @@ struct ContentView: View {
 
   private var modernNextWallpaperButton: some View {
     Button {
-      moveInCompactBrowser(1)
+      moveWallpaper(1)
     } label: {
       Label("Next Wallpaper", systemImage: "chevron.right")
         .labelStyle(.iconOnly)

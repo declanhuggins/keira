@@ -27,7 +27,10 @@ final class NoticeToastTests: XCTestCase {
         XCTAssertLessThan(wrapped, LibraryShellMetrics.unifiedToolbarHeight)
         let narrow = LibraryShellMetrics.centeredNoticeWidth(windowWidth: 880, titleEnd: 380, showsActions: true)
         let actions = LibraryShellMetrics.centeredNoticeWidth(windowWidth: 700, titleEnd: 180, showsActions: true)
-        for gap in [narrow, actions, 0] {
+        // The three-action toolbar has room for a two-line notice at 700 points.
+        XCTAssertEqual(height(message, room: actions), wrapped, accuracy: 0.5)
+        let crowded = LibraryShellMetrics.centeredNoticeWidth(windowWidth: 628, titleEnd: 180, showsActions: true)
+        for gap in [narrow, crowded, 0] {
             XCTAssertEqual(height(message, room: gap), 64 + 38, accuracy: 0.5)
         }
         XCTAssertGreaterThan(height(String(repeating: message, count: 3), room: 240), 64)

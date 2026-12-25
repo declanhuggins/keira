@@ -224,9 +224,7 @@ struct SidebarView: View {
         guard let selection else { return }
         switch selection {
         case .discover:
-          if discoveryStore.isBrowsingCollections || discoveryStore.isViewingCollection || discoveryStore.isViewingYear {
-            discoveryStore.openCategory(nil)
-          }
+          discoveryStore.showWallpaperBrowser()
           destination = .discover
         case .workshopCollections:
           discoveryStore.openCollections()

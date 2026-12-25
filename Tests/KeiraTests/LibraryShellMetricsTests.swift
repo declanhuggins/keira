@@ -15,6 +15,22 @@ final class LibraryShellMetricsTests: XCTestCase {
     XCTAssertEqual(widths.map { layout.titleOpacity(searchWidth: $0) }, [1, 0.5, 0, 0, 0.5, 1])
   }
 
+  func testLibraryToolbarFitsThreeActionsWithExpandedSearch() {
+    let metrics = LibraryShellMetrics.self
+    let required = metrics.minimumSidebarWidth + metrics.unifiedToolbarTrailingInset + 48
+      + 3 * metrics.unifiedToolbarControlSpacing + 3 * metrics.unifiedToolbarControlDiameter
+      + metrics.modernTitlebarExpandedSearchWidth
+    for content in [LibraryShellMetrics.ModernTitlebarContent.library, .discover] {
+      let width = required + (content == .discover ? 88 : 0)
+      XCTAssertTrue(metrics.nativeToolbarLayout(
+        windowWidth: width, sidebarWidth: metrics.minimumSidebarWidth, content: content
+      ).showsActions)
+      XCTAssertFalse(metrics.nativeToolbarLayout(
+        windowWidth: width - 1, sidebarWidth: metrics.minimumSidebarWidth, content: content
+      ).showsActions)
+    }
+  }
+
   func testSearchKeepsTheSameActionsAcrossToolbarBreakpoints() {
     for content in [LibraryShellMetrics.ModernTitlebarContent.library, .discover] {
       for width in 400...1100 {
