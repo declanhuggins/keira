@@ -21,7 +21,7 @@ struct ApplicationRulesSettingsView: View {
             Section {
                 LabeledContent("New rule") {
                     Button("Choose App…", action: chooseApplication).settingsButton()
-                    Button("Enter ID…") { showsManualEntry = true }
+                    Button("Enter Bundle ID…") { showsManualEntry = true }
                         .settingsButton()
                         .help("Add an app by bundle identifier")
                 }
@@ -30,10 +30,6 @@ struct ApplicationRulesSettingsView: View {
                     Label(message, systemImage: "exclamationmark.triangle.fill")
                         .font(.caption)
                         .foregroundStyle(.orange)
-                }
-            } footer: {
-                if store.applicationRules.rules.isEmpty {
-                    Text("Choose an app to change wallpaper playback while you use it.")
                 }
             }
 

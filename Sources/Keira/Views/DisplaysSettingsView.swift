@@ -36,7 +36,7 @@ struct DisplaysSettingsView: View {
                                 Text("Main").foregroundStyle(.secondary)
                             }
                             Menu("Assign") {
-                                Button("Follow default wallpaper") {
+                                Button("Use Default Wallpaper") {
                                     store.clearDisplayAssignment(for: display.id)
                                 }
                                 Button("Use Selected Wallpaper") {
@@ -57,13 +57,13 @@ struct DisplaysSettingsView: View {
                             .accessibilityLabel("Assign wallpaper to \(display.name)")
                         }
                     }
-                    SettingsActionRow("Display Settings", "Open…", "Open macOS Display Settings",
+                    SettingsActionRow("macOS Display Settings", "Open…", "Open macOS Display Settings",
                                       action: store.openDisplaySettings)
                 }
 
                 Section("Display Profiles") {
                     HStack {
-                        TextField("Profile name", text: $newProfileName)
+                        TextField("Profile name", text: $newProfileName, prompt: Text("New profile name"))
                             .labelsHidden()
                             .onSubmit(saveProfile)
                         Button("Save Layout", action: saveProfile)
@@ -104,7 +104,7 @@ private struct DisplayProfileRow: View {
         if let profile {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
-                    TextField("Profile name", text: $draftName)
+                    TextField("Profile name", text: $draftName, prompt: Text("Profile name"))
                         .labelsHidden()
                         .onSubmit(rename)
                     Text(profile.layoutMode.title)

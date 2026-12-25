@@ -13,13 +13,9 @@ struct SceneRuntimeSettingsView: View {
                     .disabled(!availability.isReady)
                 Toggle("Allow SceneScript", isOn: $settings.allowsSceneScripts)
                     .disabled(!settings.enablesExperimentalSceneRuntime)
-                Toggle(isOn: $settings.allowsSceneMediaIntegration) {
-                    Text("Share media metadata with Scene wallpapers")
-                    Text("Scripts can display the current title, artist, album, playback time and cover colors on your desktop. Playing media may include private browser sessions.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                .disabled(!settings.enablesExperimentalSceneRuntime || !settings.allowsSceneScripts)
+                Toggle("Share Now Playing details", isOn: $settings.allowsSceneMediaIntegration)
+                    .help("Scripts can read track details and cover colors, including media from private windows.")
+                    .disabled(!settings.enablesExperimentalSceneRuntime || !settings.allowsSceneScripts)
                 Toggle("Allow audio-responsive visuals", isOn: $settings.allowsSceneAudioResponse)
                     .disabled(!settings.enablesExperimentalSceneRuntime)
             }
@@ -33,7 +29,7 @@ struct SceneRuntimeSettingsView: View {
                     LabeledContent("Shared assets") {
                         WorkshopSceneAssetsButton(store: store)
                     }
-                    Text("Download shared assets from Steam or choose the assets folder in your Wallpaper Engine installation.")
+                    Text("Download from Steam or choose the Wallpaper Engine assets folder.")
                         .foregroundStyle(.secondary)
                 }
                 LabeledContent("Assets folder") {

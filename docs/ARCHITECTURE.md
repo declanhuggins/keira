@@ -111,7 +111,10 @@ and must not depend on version-specific bundle resources after reporting ready.
 ## Workspace window chrome
 
 Library and Settings retain AppKit-owned close, minimize, and zoom/full-screen
-buttons. The bundle build explicitly records the active macOS SDK in the
+buttons. Settings is a single SwiftUI `Window` opened by the Settings command
+or workspace shortcuts. Its content sets the minimum size. AppKit manages the
+window controls without a resize installer on every update.
+The bundle build explicitly records the active macOS SDK in the
 executable's `LC_BUILD_VERSION`, separately from the macOS 14 deployment target.
 This lets AppKit select modern system styling on macOS 27; stamping the SDK as
 14 instead makes the system choose compatibility chrome.
@@ -121,6 +124,19 @@ edge, host the shared backdrop and provide compact navigation. They must
 never replace, reparent, restyle, or retarget the standard window buttons. Closing a workspace leaves the menu-bar app and wallpaper
 runtime running. Window resizing, compact/full restoration, and Settings resize
 constraints remain owned by their existing window controllers.
+
+Sidebar and inspector toggles drive the divider and titlebar from the same
+display link. During a slide the Library keeps the wider column count and
+interpolates the layout width for its flexible tracks. The scroll area stays
+full height and card titles and badges stay at their normal point sizes.
+Manual divider drags reflow the grid directly. Compact mode clips the same split view to its
+inspector, preserving its preview, scroll position and controls. Offscreen
+panes leave keyboard navigation while compact. The fullscreen search accessory
+reserves space for its focus ring inside the detached toolbar. Search
+refreshes the window's key view loop before requesting focus after a toolbar
+change. The grid scrolls under the toolbar so the existing diffuse material
+can sample the artwork. In fullscreen the source list softens rows just below
+the detached toolbar, which otherwise obscures the top of the list.
 
 ## Discover recommendations
 

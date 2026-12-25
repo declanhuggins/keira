@@ -180,7 +180,7 @@ struct TranslationSettingsView: View {
         Toggle("Automatically translate wallpapers", isOn: $enabled)
         Picker("Translate into", selection: $target) { options(selected: target) }
       } footer: {
-        Text("Translation runs on this Mac using downloaded languages.")
+        Text("Downloaded languages work offline on this Mac.")
       }
       if enabled {
         Section("Translate") {

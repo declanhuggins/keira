@@ -28,6 +28,10 @@
   <string>NSApplication</string>
   <key>NSHighResolutionCapable</key>
   <true/>
+  <key>NSLocationUsageDescription</key>
+  <string>Keira uses your approximate location once to calculate sunrise and sunset for wallpaper changes.</string>
+  <key>NSLocationWhenInUseUsageDescription</key>
+  <string>Keira uses your approximate location once to calculate sunrise and sunset for wallpaper changes.</string>
   <key>NSLocalNetworkUsageDescription</key>
   <string>Keira hosts and discovers paired iPhone, iPad, and desktop devices on your private network to sync wallpapers.</string>
   <key>NSBonjourServices</key>

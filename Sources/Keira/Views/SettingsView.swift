@@ -124,7 +124,6 @@ struct SettingsView: View {
       sidebar: AnyView(styledSettingsSidebar),
       content: AnyView(
         settingsDetail(for: selectedSettingsCategory)
-          .disclosureGroupStyle(FullRowDisclosureStyle(trailingChevron: true))
           .frame(minWidth: 520, maxWidth: .infinity, maxHeight: .infinity)
       ),
       inspector: nil,
@@ -257,6 +256,11 @@ struct SettingsView: View {
       SettingsPage(title: category.title) {
         LibraryLocationsSettingsView(store: store)
       }
+    case .wallpaperAccess:
+      SettingsPage(title: category.title) {
+        WebWallpaperAccessView(store: store)
+          .id(store.settings.showsMatureContent)
+      }
     case .playback:
       PlaybackSettingsView(store: store)
     case .performance:
@@ -301,6 +305,7 @@ enum SettingsCategory: String, Identifiable, CaseIterable {
   case motion
   case libraryLocations
   case playback
+  case wallpaperAccess
   case performance
   case cache
   case hotkeys
@@ -319,14 +324,14 @@ enum SettingsCategory: String, Identifiable, CaseIterable {
   }
 
   static var groups: [Group] {
-    var library: [SettingsCategory] = [.libraryLocations, .steam]
+    var library: [SettingsCategory] = [.steam, .libraryLocations]
     if #available(macOS 26, *) { library.append(.translation) }
     return [
-      Group(title: "App", pages: [.general, .hotkeys, .mobilePairing]),
-      Group(title: "Wallpaper", pages: [.displays, .systemIntegration, .motion, .sceneRuntime]),
-      Group(title: "Behavior", pages: [.playback, .applicationRules, .automation, .performance]),
+      Group(title: "Essentials", pages: [.general, .playback, .performance, .motion]),
+      Group(title: "Wallpaper", pages: [.displays, .systemIntegration, .wallpaperAccess, .sceneRuntime]),
+      Group(title: "Controls", pages: [.automation, .applicationRules, .hotkeys]),
       Group(title: "Library", pages: library + [.cache]),
-      Group(title: "Support", pages: [.about])
+      Group(title: "Keira", pages: [.mobilePairing, .about])
     ]
   }
 
@@ -346,15 +351,16 @@ enum SettingsCategory: String, Identifiable, CaseIterable {
     case .translation: "language translate titles descriptions properties downloads"
     case .motion: "animation hover previews reduce motion still"
     case .libraryLocations: "folders paths import"
-    case .playback: "pause audio mute volume battery power fullscreen music spotify media players metadata lyrics artwork swinsian apple tv quicktime vlc now playing browser safari helium chrome firefox mouse scaling web window coverage threshold"
-    case .performance: "frame rate fps quality energy resolution effects shadows battery textures anti-aliasing"
-    case .cache: "storage disk previews downloads aerials offline streaming"
+    case .wallpaperAccess: "web permissions privacy synced album lrclib weather location fonts unsplash images music spotify media players metadata lyrics artwork swinsian apple tv quicktime vlc now playing browser safari helium chrome firefox"
+    case .playback: "behavior pause audio mute volume battery power fullscreen mouse scaling web window coverage threshold"
+    case .performance: "behavior rendering thermal heat frame rate fps quality energy resolution effects shadows battery textures anti-aliasing"
+    case .cache: "storage disk download cache network previews downloads aerials offline streaming"
     case .hotkeys: "hotkeys keys shortcuts global pause next previous"
     case .displays: "monitors screens profiles"
-    case .automation: "sunrise sunset automation shortcuts siri spotlight focus light dark appearance spaces"
-    case .applicationRules: "app rules pause mute overrides bundle identifier"
+    case .automation: "behavior sunrise sunset location coordinates desktop automation shortcuts siri spotlight focus light dark appearance spaces"
+    case .applicationRules: "behavior app rules pause mute overrides bundle identifier"
     case .mobilePairing: "mobile connect pairing companion sync qr phone tailscale"
-    case .systemIntegration: "macOS integration desktop sync lock screen saver repair"
+    case .systemIntegration: "macOS integration desktop sync lock screen saver screensaver standalone setup repair troubleshooting"
     case .sceneRuntime: "runtime assets renderer scenescript audio responsive"
     case .steam: "workshop discover recommendations api key subscriptions downloads console repair installation login sign in account guest steam guard"
     case .about: "version updates help privacy website renderer log"
@@ -369,6 +375,7 @@ enum SettingsCategory: String, Identifiable, CaseIterable {
     case .translation: "Translation"
     case .motion: "Motion"
     case .libraryLocations: "Library Locations"
+    case .wallpaperAccess: "Wallpaper Access"
     case .playback: "Playback"
     case .performance: "Performance"
     case .cache: "Cache & Network"
@@ -390,6 +397,7 @@ enum SettingsCategory: String, Identifiable, CaseIterable {
     case .translation: "globe"
     case .motion: "photo.stack"
     case .libraryLocations: "folder"
+    case .wallpaperAccess: "hand.raised"
     case .playback: "play.rectangle"
     case .performance: "gauge.with.dots.needle.50percent"
     case .cache: "internaldrive"
@@ -461,27 +469,51 @@ struct SettingsSegments<Value: Hashable, Options: View>: View {
   }
 }
 
+/// Keep the header and its expanded controls as siblings in the grouped form.
+/// Wrapping them in a stack would suppress native row insets and separators.
+struct SettingsDisclosureRow: View {
+  let title: LocalizedStringKey
+  @Binding var isExpanded: Bool
+
+  var body: some View {
+    DisclosureRowButton(isExpanded: $isExpanded, trailingChevron: true) {
+      Text(title)
+      Spacer(minLength: 0)
+    }
+  }
+}
+
 struct SettingsActionRow: View {
   let title: LocalizedStringKey
   let button: LocalizedStringKey
   let accessibilityLabel: LocalizedStringKey
+  let progress: LocalizedStringKey?
   let action: () -> Void
 
   init(_ title: LocalizedStringKey, _ button: LocalizedStringKey,
-       _ accessibilityLabel: LocalizedStringKey, action: @escaping () -> Void) {
+       _ accessibilityLabel: LocalizedStringKey, progress: LocalizedStringKey? = nil,
+       action: @escaping () -> Void) {
     self.title = title
     self.button = button
     self.accessibilityLabel = accessibilityLabel
+    self.progress = progress
     self.action = action
   }
 
   var body: some View {
     LabeledContent(title) {
-      Button(action: action) {
-        Text(button).frame(minWidth: 52)
+      HStack(spacing: 8) {
+        if let progress {
+          ProgressView().controlSize(.small)
+            .accessibilityLabel(Text(progress))
+        }
+        Button(action: action) {
+          Text(button).frame(minWidth: 52)
+        }
+        .settingsButton()
+        .disabled(progress != nil)
+        .accessibilityLabel(Text(accessibilityLabel))
       }
-      .settingsButton()
-      .accessibilityLabel(Text(accessibilityLabel))
     }
   }
 }

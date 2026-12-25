@@ -287,6 +287,41 @@ final class WallpaperDescriptionParserTests: XCTestCase {
     }
 
     @MainActor
+    func testReopeningAboutUsesCachedGIFSizeOnFirstLayout() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("badge.gif")
+        try makeAnimatedGIF(width: 96, height: 16).write(to: url)
+        let source = WallpaperDescriptionDocument.ImageSource.local(url)
+        let loader = WallpaperDescriptionImageLoader()
+        let link = try XCTUnwrap(URL(string: "https://example.com"))
+
+        func row(height: CGFloat) -> NSHostingView<some View> {
+            NSHostingView(rootView: WallpaperDescriptionImageView(
+                source: source, link: link, maximumHeight: height, loader: loader
+            ).frame(width: 240, alignment: .leading))
+        }
+
+        // No network or run-loop delay. Inspect the very first layout, before
+        // the row's asynchronous task can replace a placeholder.
+        let pending = row(height: 150).fittingSize.height
+        XCTAssertGreaterThan(pending, 0)
+        XCTAssertLessThan(pending, 32)
+        let loaded = await loader.content(for: source)
+        XCTAssertTrue(loaded?.isAnimated == true)
+        try FileManager.default.removeItem(at: url)
+        for limit: CGFloat in [150, 280, 150, 280] {
+            let host = row(height: limit)
+            XCTAssertEqual(host.fittingSize.height, 16, accuracy: 1)
+            host.frame = CGRect(origin: .zero, size: host.fittingSize)
+            host.layoutSubtreeIfNeeded()
+            XCTAssertNotNil(firstDescendant(of: WallpaperDescriptionAnimatedImageView.self, in: host))
+            XCTAssertNotNil(firstDescendant(of: PointingHandCursorRegionView.self, in: host))
+        }
+    }
+
+    @MainActor
     func testLinkedDescriptionImagesFitTheInspectorWithoutOverlappingText() throws {
         let link = try XCTUnwrap(URL(string: "https://example.com"))
         for (width, height, limit, expected) in [
