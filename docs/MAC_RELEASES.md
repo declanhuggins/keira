@@ -2,6 +2,16 @@
 
 The [MIT source package](../LICENSING.md) includes the Swift renderer. Releases force `KEIRA_RENDERER=mit`. Confirm the [renderer acceptance checks](SCENE_RENDERER_COMPONENT.md) before publishing. Keep Workshop content, shared assets, credentials and private benchmark captures out of the release.
 
+## Mac release scope
+
+Keira ships for Apple silicon Macs running macOS 14 or later. The iPhone and
+iPad companion is in development with no announced release date. Keep its source
+and tests in the repository. Release builds omit the pairing page in Settings, QR codes,
+Bonjour advertisement and mobile listener. Mac Scene exports still work locally.
+
+- [ ] Test with a clean account and a profile that previously enabled pairing. Confirm Settings has no **iPhone & iPad** page or search result and the app advertises no `_keira._tcp` service.
+- [ ] Check the [companion page](https://keiraengine.com/companion/) and FAQ for accurate availability. Use the [capture plan](WEBSITE_SCENE_PREVIEWS.md) before replacing screenshots or recordings.
+
 ## Release files
 
 The following names use `0.1.0` as an example.
@@ -25,6 +35,7 @@ GitHub runs the checks with read-only permissions. A separate job in the `distri
 
 [Release categories](../.github/release.yml) group pull requests by label. Describe user-visible changes, migration steps and known compatibility gaps at the top of the draft. For the first release, include a short introduction and the supported Mac configuration. Keep the installation instructions and the single hidden `keira-macos-signed-notarized` line intact. The website uses it to identify publisher-reviewed releases. Only a maintainer publishes a release or makes the repository public.
 
+- [ ] Compare the draft’s target commit with the reviewed revision. If the draft predates a fix, prepare a new signed build with an unused version. Editing the release notes does not replace the app or source archive.
 - [ ] Verify a fresh download on a clean Mac with Gatekeeper enabled and no development certificate. Check Finder name, version, signatures, bundled notices and source archive.
 - [ ] For updater builds, install a prior signed build, update from the staging feed, then verify desktop state, unsaved editor prompts, rollback behavior and rejection of an altered archive. Verify the existing provider is left alone.
 - [ ] Review the draft and check the publicly hosted feed and versioned archive URLs once published. Keep full archives and matching sources available. Ship a higher-numbered fix if a release needs replacement.

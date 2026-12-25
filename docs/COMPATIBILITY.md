@@ -1,5 +1,10 @@
 # Compatibility boundary
 
+The Mac download requires Apple silicon and macOS 14 or later. See the
+[format table](MAC_GUIDE.md#current-compatibility) for a quick overview.
+Scene playback is experimental and off by default. The standalone screen saver
+ships with Keira. The experimental Lock Screen extension requires a separate build.
+
 ## What can be implemented cleanly
 
 - Wallpaper Engine video projects use AVFoundation on macOS. Desktop and
@@ -100,10 +105,10 @@ Application wallpapers remain blocked regardless of the Scene-provider setting. 
 
 ## iOS companion boundary
 
-The native iOS target shares safe manifest and transfer concepts with the Mac
-but uses only mobile-appropriate renderers:
+The iPhone and iPad companion is in development. This table describes the
+source target for contributors. The Mac release omits the pairing service.
 
-| Type | iOS 26+ companion behavior |
+| Type | iOS development build |
 | --- | --- |
 | Image | Native full-screen image plus Vision subject layers, touch/motion parallax, interactive export cropping, still export, and experimental auxiliary-disparity HEIC export |
 | Video | Native foreground loop, interactive Live Photo export cropping, original-video export, and paired Live Photo authoring |
@@ -194,9 +199,9 @@ Steam's public `ISteamUGC` subscription enumeration runs in the current applicat
 
 - When the user has enabled Discover and supplied their own Steam Web API key, Keira can send one-item subscribe and unsubscribe requests to Steam's undocumented `IPublishedFileService` user endpoints. The key remains in Keychain and is sent only as an HTTPS request header to `api.steampowered.com`; Steam still validates account access and owns the download. Because Valve does not document these endpoints, Keira labels the action experimental and retains the normal Workshop page as a fallback.
 - The normal macOS Steam client can be asked through its built-in console to download the Windows app files. On July 14, 2026, installing and validating app 431960 was verified locally to create its app manifest, load the signed-in account's Workshop subscription ledger, and begin the Workshop download. This remains an undocumented client-console workaround and is presented as experimental.
-- Keira for macOS natively hosts its validated installed library for paired
-  iPhone and iPad devices. It owns the listener and QR/Bonjour lifecycle; no
-  separate Node service is required. A saved Mac Steam API key can trigger only
+- Debug builds of Keira for macOS can share the validated library with paired
+  iPhone and iPad devices. The Mac manages the listener, QR code and Bonjour
+  advertisement without a separate Node service. A saved Mac Steam API key can trigger only
   a best-effort subscription request after public details confirm app `431960`;
   Steam remains authoritative for downloading.
 - A Windows companion can mirror only the files that the official Steam client has already completed. It does not sign in, scrape a session, or request a Steam password.

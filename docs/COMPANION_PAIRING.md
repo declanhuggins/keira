@@ -1,10 +1,12 @@
 # Keira companion pairing contract
 
-The macOS Keira application owns the companion host directly. When **Settings
-→ iPhone & iPad → Allow Keira devices on this network** is enabled, Keira starts
-and stops the native service with the app, advertises it through Bonjour, and
-shows the pairing QR code. A macOS user does not install Node.js, run a command,
-or launch a second process.
+The iPhone and iPad companion is in development. Only Debug builds of Keira
+for Mac include the host. Release builds exclude the listener, Bonjour
+advertisement and pairing screen, even if pairing was enabled in a previous build.
+
+When **Settings → iPhone & iPad → Allow pairing on this network** is enabled
+in a Debug build, Keira runs the service while the app is open, advertises it
+through Bonjour and shows the pairing QR code. No separate server is required.
 
 ## Protocol-v1 QR payload
 

@@ -97,7 +97,9 @@ struct KeiraApp: App {
     @NSApplicationDelegateAdaptor(KeiraAppDelegate.self) private var appDelegate
     @State private var menuNavigation = MenuNavigation()
     @State private var store: WallpaperStore
+    #if DEBUG
     @State private var companionHost: CompanionHostController
+    #endif
 
     @MainActor
     init() {
@@ -109,6 +111,8 @@ struct KeiraApp: App {
             hidesDockIcon: store.settings.hidesDockIcon
         )
         _store = State(initialValue: store)
+        // Release builds must never start the listener, even with a saved pairing preference.
+        #if DEBUG
         _companionHost = State(initialValue: CompanionHostController(
             isEnabled: store.settings.allowsMobileCompanionHosting,
             projectRefresher: { @MainActor [weak store] in
@@ -141,6 +145,7 @@ struct KeiraApp: App {
                 return try await store.renderMobileCropPreview(for: project)
             }
         ))
+        #endif
         appDelegate.wallpaperStore = store
         WallpaperAutomation.shared.start(store)
         GlobalHotkeyController.shared.configure(store: store)
@@ -169,7 +174,7 @@ struct KeiraApp: App {
     /// modern sidebar material remains continuous through that band.
     private var libraryWindow: some Scene {
         WindowGroup("Keira Library", id: "library") {
-            ContentView(store: store, companionHost: companionHost, menuNavigation: menuNavigation)
+            ContentView(store: store, menuNavigation: menuNavigation)
                 .modifier(LibraryTranslationIntegration(store: store))
                 .background {
                     WorkspaceWindowReporter(workspace: .library)
@@ -192,7 +197,10 @@ struct KeiraApp: App {
     /// to grow the window in either dimension.
     private var settingsWindow: some Scene {
         Settings {
-            SettingsView(store: store, companionHost: companionHost, menuNavigation: menuNavigation)
+            SettingsView(store: store, menuNavigation: menuNavigation)
+                #if DEBUG
+                .environment(companionHost)
+                #endif
                 .modifier(LibraryTranslationIntegration(store: store))
                 .background {
                     ZStack {

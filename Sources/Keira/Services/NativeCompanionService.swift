@@ -1,3 +1,4 @@
+#if DEBUG
 import Darwin
 import Foundation
 import Network
@@ -980,3 +981,4 @@ private final class NativeCompanionHTTPConnection: @unchecked Sendable {
         }
     }
 }
+#endif

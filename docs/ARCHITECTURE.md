@@ -225,7 +225,10 @@ request or unsubscribing cancels the previous completion watch.
 
 The local path keeps Steam as the source of truth. Discover users may explicitly supply their own Steam Web API key, stored in Keychain, to search the full catalog and send one-item requests through Steam's undocumented user subscribe/unsubscribe endpoints. Keira sends the key only in an HTTPS header to `api.steampowered.com`, keeps Steam passwords and browser cookies out of the native client, and retains the Workshop page as the supported fallback. A user opens Steam's built-in console, temporarily selects the Windows content platform, and asks Steam to install and validate app 431960 so the macOS client will download subscribed content. Keira never loads Steamworks or claims another App ID; it scans only completed files that Steam writes normally.
 
-The macOS app owns a native Network.framework companion host. When enabled, it
+Only Debug builds of the macOS app include the Network.framework companion
+host. Release builds omit the listener, controller, pairing settings and Bonjour
+declaration. They leave existing development preferences and tokens untouched.
+When enabled in a Debug build, the host
 starts and stops with Keira, stores its long-lived bearer token in the
 device-only Keychain, advertises `_keira._tcp` without secret TXT data, and
 renders a versioned pairing QR code in Settings. Its catalog is built from the

@@ -1,5 +1,15 @@
 # Homepage Scene previews
 
+## Recording a new build
+
+Maintainers can find the shot list and export sizes in `DEMO_CAPTURE.md`
+in the website checkout. Record the running Release app on a clean
+test desktop for walkthroughs. Capture the selection, the action and its result
+in one take. Keep the original video, a clean still and the precise build
+revision together outside Git. For comparisons, match the source projects and
+verify timing again before encoding. The offsets below belong to the previous
+recordings.
+
 ## Paired recordings on keiraengine.com
 
 The homepage features five Steam Workshop Scene projects. Each title links to the original Workshop project. The information dialog links the underlying illustration or photograph. The companion crop example also uses the Mt. Fuji recording.

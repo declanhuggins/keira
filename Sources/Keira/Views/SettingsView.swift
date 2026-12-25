@@ -3,7 +3,6 @@ import SwiftUI
 
 struct SettingsView: View {
   @Bindable var store: WallpaperStore
-  @Bindable var companionHost: CompanionHostController
   let menuNavigation: MenuNavigation
 
   @SceneStorage("settings.selectedCategory") private var selectedCategory =
@@ -283,8 +282,10 @@ struct SettingsView: View {
       SettingsPage(title: category.title) {
         SteamSetupView(store: store)
       }
+    #if DEBUG
     case .mobilePairing:
-      MobilePairingSettingsView(store: store, companionHost: companionHost)
+      MobilePairingSettingsView(store: store)
+    #endif
     case .about:
       SettingsPage(title: category.title) {
         KeiraAboutView(showRendererLog: store.revealSceneRuntimeLog)
@@ -307,7 +308,9 @@ enum SettingsCategory: String, Identifiable, CaseIterable {
   case displays
   case applicationRules
   case automation
+  #if DEBUG
   case mobilePairing
+  #endif
   case systemIntegration
   case sceneRuntime
   case steam
@@ -319,10 +322,14 @@ enum SettingsCategory: String, Identifiable, CaseIterable {
   }
 
   static var groups: [Group] {
+    var app: [SettingsCategory] = [.general, .hotkeys]
+    #if DEBUG
+    app.append(.mobilePairing)
+    #endif
     var library: [SettingsCategory] = [.libraryLocations, .steam]
     if #available(macOS 26, *) { library.append(.translation) }
     return [
-      Group(title: "App", pages: [.general, .hotkeys, .mobilePairing]),
+      Group(title: "App", pages: app),
       Group(title: "Wallpaper", pages: [.displays, .systemIntegration, .motion, .sceneRuntime]),
       Group(title: "Behavior", pages: [.playback, .applicationRules, .automation, .performance]),
       Group(title: "Library", pages: library + [.cache]),
@@ -353,7 +360,9 @@ enum SettingsCategory: String, Identifiable, CaseIterable {
     case .displays: "monitors screens profiles"
     case .automation: "sunrise sunset automation shortcuts siri spotlight focus light dark appearance spaces"
     case .applicationRules: "app rules pause mute overrides bundle identifier"
+    #if DEBUG
     case .mobilePairing: "mobile connect pairing companion sync qr phone tailscale"
+    #endif
     case .systemIntegration: "macOS integration desktop sync lock screen saver repair"
     case .sceneRuntime: "runtime assets renderer scenescript audio responsive"
     case .steam: "workshop discover recommendations api key subscriptions downloads console repair installation login sign in account guest steam guard"
@@ -376,7 +385,9 @@ enum SettingsCategory: String, Identifiable, CaseIterable {
     case .displays: "Displays"
     case .automation: "Automation"
     case .applicationRules: "Application Rules"
+    #if DEBUG
     case .mobilePairing: "iPhone & iPad"
+    #endif
     case .systemIntegration: "Lock Screen & Saver"
     case .sceneRuntime: "Scene Wallpapers"
     case .steam: "Steam Workshop"
@@ -397,7 +408,9 @@ enum SettingsCategory: String, Identifiable, CaseIterable {
     case .displays: "display.2"
     case .automation: "clock.arrow.2.circlepath"
     case .applicationRules: "app.badge"
+    #if DEBUG
     case .mobilePairing: "ipad.and.iphone"
+    #endif
     case .systemIntegration: "lock.display"
     case .sceneRuntime: "cube.transparent"
     case .steam: "gamecontroller"

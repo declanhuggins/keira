@@ -51,7 +51,6 @@ enum ModernLibraryPresentationPhase: Equatable {
 
 struct ContentView: View {
   @Bindable var store: WallpaperStore
-  @Bindable var companionHost: CompanionHostController
   let menuNavigation: MenuNavigation
   @SceneStorage("library.sidebar.isPresented") private var isSidebarPresented = true
   @SceneStorage("library.inspector.isPresented") private var isInspectorPresented = true

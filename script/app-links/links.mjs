@@ -19,9 +19,7 @@ const support = `
 <h2>Playback stopped</h2>
 <p>Open Keira in the menu bar. Choose <strong>Resume Playback</strong> if you paused it. If a playback rule paused it, <strong>Force Play</strong> temporarily overrides the rule.</p>
 <h2>A scene won’t start</h2>
-<p>Check <strong>Settings → Scene Wallpapers</strong> for missing shared assets. Some Wallpaper Engine effects are still in development. See <a href="/compatibility">wallpaper compatibility</a> for details.</p>
-<h2>Pairing failed</h2>
-<p>Keep Keira open on your Mac and both devices on the same trusted network. In <strong>Settings → iPhone &amp; iPad</strong>, allow pairing and scan the current QR code. Keep it private.</p>`;
+<p>Check <strong>Settings → Scene Wallpapers</strong> for missing shared assets. Some Wallpaper Engine effects are still in development. See <a href="/compatibility">wallpaper compatibility</a> for details.</p>`;
 
 const privacy = `
 <h1>Privacy</h1>
@@ -33,10 +31,8 @@ const privacy = `
 <p>Audio-responsive visuals process sound levels locally without saving a recording. If you enable media sharing in <strong>Settings → Playback</strong>, supported wallpapers can read track details. Browsers can report titles even from private windows when you include them.</p>
 <p>Web services are off by default. Under <strong>Wallpaper Access</strong>, you can allow lyrics searches to send the title and artist to LRCLIB. Including browsers and other players requires separate permission. Weather shares the coordinates you enter with the wallpaper and Open-Meteo.</p>
 <p>Separate permissions allow artwork from the player or Spotify, fonts from jsDelivr and images from Unsplash. Each online service sees your IP address when Keira connects.</p>
-<h2>Paired devices</h2>
-<p>Keira uses the camera only when you choose QR pairing. Your iPhone or iPad stores a pairing token in Keychain and connects directly to your Mac. A paired device can access the shared library. Choose <strong>Forget Host</strong> on mobile to remove its saved connection. Rotate the pairing token on your Mac to disconnect all devices.</p>
-<h2>Photos and motion</h2>
-<p>Motion and depth processing happen on the device. Keira requests add-only Photos access to save an export. You can delete exported copies separately in Photos or Files.</p>`;
+<h2>Testing the companion</h2>
+<p>For testers, Debug builds can share your library with paired devices. Keep QR codes private. Rotate the pairing token in the Mac Debug build to revoke access. The companion stores its token in Keychain, scans codes without saving photos and requests add-only Photos access for exports. Motion processing stays on the device.</p>`;
 
 const updates = `
 <h1>Keira for Mac</h1>

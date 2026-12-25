@@ -20,7 +20,9 @@ test("an older production site still provides help, privacy and support", async 
   for (const [path, heading] of [["/privacy", "Privacy"], ["/support/", "Keira support"]]) {
     const response = await request(path, missing);
     assert.equal(response.status, 200);
-    assert.ok((await response.text()).includes("<h1>" + heading + "</h1>"));
+    const body = await response.text();
+    assert.ok(body.includes("<h1>" + heading + "</h1>"));
+    assert.doesNotMatch(body, /Pairing failed|allow pairing and scan/);
     assert.equal((await request(path, missing, "HEAD")).body, null);
   }
 });

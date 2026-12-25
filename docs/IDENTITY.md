@@ -32,7 +32,7 @@ of the website.
 - Main application: `com.keiraengine.keira`
 - iOS companion application: `com.keiraengine.keira.ios`
 - iOS deep-link scheme: `keira`
-- Companion Bonjour service type: `_keira._tcp`
+- Companion Bonjour service type (Debug builds on Mac): `_keira._tcp`
 - Native host Keychain service/account:
   `com.keiraengine.keira.companion` / `host-pairing-token`
 - SwiftPM resource bundle: `com.keiraengine.keira.resources`

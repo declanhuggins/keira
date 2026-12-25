@@ -2,13 +2,14 @@
 
 set -euo pipefail
 
-if (( $# != 2 )); then
-  echo "usage: $0 /path/to/Keira.app /path/to/KeiraWallpaperProvider.app" >&2
+if (( $# != 3 )); then
+  echo "usage: $0 /path/to/Keira.app /path/to/KeiraWallpaperProvider.app debug|release" >&2
   exit 64
 fi
 
 app_bundle=$1
 provider_bundle=$2
+configuration=$3
 identity_root="com.keiraengine.keira"
 
 fail() {
@@ -27,6 +28,13 @@ assert_identifier() {
 }
 
 assert_identifier "$app_bundle/Contents/Info.plist" "$identity_root"
+for key in NSBonjourServices NSLocalNetworkUsageDescription; do
+  if /usr/bin/plutil -extract "$key" xml1 -o - "$app_bundle/Contents/Info.plist" >/dev/null 2>&1; then
+    [[ "$configuration" == debug ]] || fail "unexpected $key in release build"
+  else
+    [[ "$configuration" == release ]] || fail "missing $key in debug build"
+  fi
+done
 adapter="$app_bundle/Contents/Frameworks/MediaRemoteAdapter.framework"
 assert_identifier "$adapter/Resources/Info.plist" "com.vandenbe.MediaRemoteAdapter"
 [[ -f "$adapter/MediaRemoteAdapter" && -f "$app_bundle/Contents/Resources/mediaremote-adapter.pl" ]] ||

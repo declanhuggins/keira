@@ -219,7 +219,14 @@ extension SteamWorkshopDiscoveryStoreTests {
     func testSettingsSearchFindsOneDestinationForCommonTasks() {
         XCTAssertEqual(SettingsCategory.matches("API KEY"), [.steam])
         XCTAssertEqual(SettingsCategory.matches("lock screen"), [.systemIntegration])
+        #if DEBUG
         XCTAssertEqual(SettingsCategory.matches("pairing"), [.mobilePairing])
+        #else
+        XCTAssertNil(SettingsCategory(rawValue: "mobilePairing"))
+        for term in ["pairing", "iPhone", "iPad", "Tailscale"] {
+            XCTAssertTrue(SettingsCategory.matches(term).isEmpty, term)
+        }
+        #endif
         XCTAssertEqual(SettingsCategory.matches("scene assets"), [.sceneRuntime])
         let categories = SettingsCategory.matches("")
         XCTAssertEqual(Set(categories).count, categories.count)

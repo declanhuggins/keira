@@ -16,15 +16,13 @@ normally wherever Steam and Wallpaper Engine support them; this companion only
 mirrors the resulting completed library and reports whether a queued ID has
 appeared in it.
 
-## macOS users do not run this service
+## Mac release and mobile development
 
-Keira for macOS implements this protocol natively. Open **Keira Settings →
-iPhone & iPad**, leave nearby pairing enabled, and scan the QR code. The app
-owns the listener, Bonjour advertisement, Keychain token, request queue, and
-shutdown lifecycle; Node.js and a separately launched server are not required.
-See the exact [QR and Bonjour contract](../docs/COMPANION_PAIRING.md).
+The Mac app works independently. The iPhone and iPad companion is in
+development. Only Debug builds of Keira for Mac include the native pairing
+service described in the [QR and Bonjour contract](../docs/COMPANION_PAIRING.md).
 
-This Node implementation remains the Windows bridge and a portable protocol
+This Node implementation is a separate Windows bridge and a portable protocol
 development fixture.
 
 ## Run the portable bridge on Windows

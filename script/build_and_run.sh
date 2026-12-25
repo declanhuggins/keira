@@ -252,6 +252,9 @@ cp "$ROOT_DIR/script/Keira-Info.plist" "$INFO_PLIST"
 
 CODESIGN_ARGUMENTS=(--force --sign "$SIGNING_IDENTITY")
 if [[ "$CONFIGURATION" == "release" ]]; then
+  # Only Debug builds include the mobile listener and its Bonjour advertisement.
+  plutil -remove NSBonjourServices "$INFO_PLIST"
+  plutil -remove NSLocalNetworkUsageDescription "$INFO_PLIST"
   CODESIGN_ARGUMENTS+=(--options runtime)
 fi
 
@@ -337,7 +340,7 @@ fi
 /usr/bin/codesign --verify --deep --strict "$APP_BUNDLE"
 "$ROOT_DIR/script/Tests/BundledSceneRendererTests.sh" "$APP_BUNDLE" "$RENDERER_MODE"
 "$ROOT_DIR/script/Tests/NativeWallpaperPackagingTests.sh" "$APP_BUNDLE" "$PROVIDER_HOST_BUNDLE"
-"$ROOT_DIR/script/Tests/BundleIdentityTests.sh" "$APP_BUNDLE" "$PROVIDER_HOST_BUNDLE"
+"$ROOT_DIR/script/Tests/BundleIdentityTests.sh" "$APP_BUNDLE" "$PROVIDER_HOST_BUNDLE" "$CONFIGURATION"
 "$ROOT_DIR/script/Tests/LiveUpdateScriptTests.sh"
 
 ensure_no_live_wallpaper_processes() {

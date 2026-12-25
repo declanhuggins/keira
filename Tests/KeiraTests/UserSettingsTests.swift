@@ -4,6 +4,22 @@ import XCTest
 @testable import Keira
 
 final class UserSettingsTests: XCTestCase {
+  #if !DEBUG
+  @MainActor
+  func testReleaseLeavesDebugPairingPreferenceUntouched() throws {
+    let suiteName = "Keira.UserSettingsTests.\(UUID().uuidString)"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+    let key = "companion.allowsMobileHosting"
+    for value in [nil, true, false] as [Bool?] {
+      defaults.set(value, forKey: key)
+      let settings = UserSettings(defaults: defaults)
+      settings.reducesRenderingOnBattery.toggle()
+      XCTAssertEqual(defaults.object(forKey: key) as? Bool, value)
+    }
+  }
+  #endif
+
   @MainActor
   func testNewPlaybackAppearanceMotionAndDisplayDefaultsAreConsistent() throws {
     let suiteName = "Keira.UserSettingsTests.\(UUID().uuidString)"
@@ -42,7 +58,9 @@ final class UserSettingsTests: XCTestCase {
     XCTAssertFalse(settings.showsMatureContent)
     XCTAssertTrue(settings.hidesMatureContent)
     XCTAssertFalse(settings.enablesWorkshopDiscovery)
+    #if DEBUG
     XCTAssertTrue(settings.allowsMobileCompanionHosting)
+    #endif
     XCTAssertNil(settings.lastAppliedProjectID)
     XCTAssertEqual(
       RenderResolutionScale.allCases.map(\.factor),
@@ -182,7 +200,9 @@ final class UserSettingsTests: XCTestCase {
     settings?.librarySortField = .dateSubscribed
     settings?.librarySortDirection = .descending
     settings?.enablesWorkshopDiscovery = true
+    #if DEBUG
     settings?.allowsMobileCompanionHosting = false
+    #endif
     settings?.includesMacOSWallpapers = false
     settings?.hidesMatureContent = false
     settings?.lastAppliedProjectID = "macos-aerial:example"
@@ -215,7 +235,9 @@ final class UserSettingsTests: XCTestCase {
     XCTAssertEqual(reloaded.librarySortField, .dateSubscribed)
     XCTAssertEqual(reloaded.librarySortDirection, .descending)
     XCTAssertTrue(reloaded.enablesWorkshopDiscovery)
+    #if DEBUG
     XCTAssertFalse(reloaded.allowsMobileCompanionHosting)
+    #endif
     XCTAssertFalse(reloaded.includesMacOSWallpapers)
     XCTAssertTrue(reloaded.showsMatureContent)
     XCTAssertFalse(reloaded.hidesMatureContent)

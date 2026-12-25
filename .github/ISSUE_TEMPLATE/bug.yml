@@ -1,5 +1,5 @@
 name: Report a bug
-description: Something went wrong in Keira, the companion apps or the website.
+description: Something went wrong in Keira for Mac or on the website.
 labels: [bug]
 body:
   - type: markdown
@@ -27,6 +27,6 @@ body:
     id: environment
     attributes:
       label: Your setup
-      description: Include your operating system and Keira version (Keira → About Keira on Mac). For website issues, include the page and browser.
+      description: Include your operating system and Keira version (Keira → About Keira on Mac). For website issues, include the page and browser. For development builds, include the commit and build configuration.
     validations:
       required: true

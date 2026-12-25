@@ -1,3 +1,4 @@
+#if DEBUG
 import AppKit
 import Darwin
 import Foundation
@@ -288,3 +289,4 @@ final class CompanionHostController {
         return 4
     }
 }
+#endif

@@ -1,5 +1,9 @@
 # Keira for iOS
 
+**In development.** The iPhone and iPad companion has no public download or
+release date yet. For desktop imports, use a [Debug build of Keira for Mac](../docs/DEVELOPMENT.md).
+The Mac release has no pairing service.
+
 Keira for iOS is the mobile companion to Keira Desktop. Home, public Discover,
 the on-device Library, preview, depth, export, and Shortcuts remain available
 without an active desktop connection. Pairing adds a second library source:
@@ -63,11 +67,10 @@ not collect Steam passwords, cookies, or account sessions.
 
 ## Optional desktop pairing for new imports
 
-Pairing is an import boundary, not the application entry boundary, and is built
-into both Keira apps. Wallpapers already imported to the iPhone remain browsable,
-previewable, and exportable while the desktop is offline or unpaired. Keira
-Desktop starts and advertises its private sync service; on iPhone, choose Desktop
-Sync and either scan the QR code
+Pairing is only needed to import from a desktop. You can browse, preview and
+export existing wallpapers offline. In the Mac Debug build, open **Settings →
+iPhone & iPad** and enable **Allow pairing on this network**. On the device,
+open the desktop import settings and either scan the QR code
 shown by the desktop app or select the desktop discovered over Bonjour. Scanning
 performs a single authenticated verification and then stores the token in the
 device-only Keychain. Nearby discovery advertises only protocol version, Steam

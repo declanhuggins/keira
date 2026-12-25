@@ -1,5 +1,8 @@
 # iOS companion architecture
 
+The companion is in development with no release date yet. This document covers
+the source target and the [Debug pairing service](COMPANION_PAIRING.md).
+
 Keira's mobile boundary is a discovery, local-library, preview, depth, and
 export studio with optional imports from Keira Desktop. It is not an iOS
 SpringBoard wallpaper provider. This distinction follows both the iOS 27 SDK
@@ -100,9 +103,9 @@ cards, details, and floating overlays.
 
 ## Required desktop request protocol
 
-Desktop pairing is an app-owned service, not a command-line setup step. Keira
-Desktop starts its bundled service, advertises `_keira._tcp` on the local
-network, and presents a pairing QR code. The iOS pairing sheet supports:
+With pairing enabled, a Debug build of Keira for Mac starts the service,
+advertises `_keira._tcp` on the local network and presents a pairing QR code.
+The iOS pairing sheet supports three methods.
 
 1. QR scan with the public AVFoundation metadata API. Camera access is requested
    contextually; no frame is captured or retained.

@@ -1,3 +1,4 @@
+#if DEBUG
 import AppKit
 import CoreImage
 import CoreImage.CIFilterBuiltins
@@ -5,7 +6,7 @@ import SwiftUI
 
 struct MobilePairingSettingsView: View {
     @Bindable var store: WallpaperStore
-    @Bindable var companionHost: CompanionHostController
+    @Environment(CompanionHostController.self) private var companionHost
     @State private var showsPairingToken = false
     @State private var showsRotateConfirmation = false
     @State private var presentedAddressQR: PairingAddressQR?
@@ -340,3 +341,4 @@ enum CompanionQRCodeGenerator {
         ))
     }
 }
+#endif

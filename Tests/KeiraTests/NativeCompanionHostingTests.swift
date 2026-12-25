@@ -545,6 +545,7 @@ private actor NativeCompanionPreparationRecorder {
     }
 }
 
+#if DEBUG
 final class NativeCompanionHTTPTests: XCTestCase {
     func testParserBoundsBodyAndRejectsDuplicateSecurityHeaders() throws {
         let partial = Data("POST /v1/requests HTTP/1.1\r\nContent-Length: 17\r\n\r\n{\"itemId\":\"1".utf8)
@@ -747,6 +748,8 @@ final class NativeCompanionHTTPTests: XCTestCase {
     }
 }
 
+#endif
+
 final class CompanionHostRequestStoreTests: XCTestCase {
     func testPersistsBoundedPrivateRequestQueue() async throws {
         try await withTemporaryDirectory { temporaryDirectory in
@@ -848,7 +851,7 @@ final class CompanionWorkshopRequestProcessorTests: XCTestCase {
 }
 
 final class CompanionHostPackagingTests: XCTestCase {
-    func testPackagedInfoPlistDeclaresBonjourAndAccurateLocalNetworkPurpose() throws {
+    func testDebugInfoPlistDeclaresBonjourAndAccurateLocalNetworkPurpose() throws {
         let repositoryRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()

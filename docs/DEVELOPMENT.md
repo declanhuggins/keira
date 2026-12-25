@@ -48,6 +48,12 @@ Run tests with:
 swift test
 ```
 
+The iPhone and iPad companion is in development. Test [pairing](COMPANION_PAIRING.md)
+with the default Debug build on a trusted network. Release builds exclude the
+listener and pairing settings regardless of saved preferences. To check the
+release configuration, build the Release bundle above and run
+`swift test -c release --filter 'UserSettingsTests|testSettingsSearchFindsOneDestinationForCommonTasks'`.
+
 Build the iOS companion and its test bundle with Xcode 27:
 
 ```sh

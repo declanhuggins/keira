@@ -2,6 +2,17 @@
 
 [Installation](../README.md#get-keira) · [Compatibility](COMPATIBILITY.md) · [Get help](../README.md#support)
 
+## Your first wallpaper
+
+Open Keira on an Apple silicon Mac running macOS 14 or later. In the Library,
+select an Apple Aerial, press **⇧⌘P** to preview it, then close the preview and
+press **⌘ Return** to apply it. You can also start with a [local video](LOCAL_VIDEO.md).
+
+To try a Workshop wallpaper, turn on **Show Discover in the sidebar** under
+**Settings → Steam Workshop**. You can browse as a guest. Downloading requires
+a Steam account that owns Wallpaper Engine. For a Scene project, check
+**Settings → Scene Wallpapers** for shared assets and enable Scene playback.
+
 ## Mac features
 
 - **File → Wallpaper Editor…** opens an independent [visual editor](WALLPAPER_EDITOR.md). Save editable drafts or export a local Web wallpaper. Right-click a downloaded 2D Scene and choose **Edit a Copy…** to preview changes live, add layers, edit effects and keyframes, and save a local version independent of Steam.
@@ -11,7 +22,7 @@
 - [Steam downloads](STEAM_DOWNLOADS.md) covers one-click access to shared asset setup, supported single-base Workshop presets and optional update checks. [Importing local movies](LOCAL_VIDEO.md) explains the WebM and MKV fallback.
 - [Release preparation](MAC_RELEASES.md) covers signing, notarization, draft releases and optional signed updates. See [licensing](../LICENSING.md) for the scope of the MIT distribution.
 
-## Menu bar
+## Selecting wallpapers and organizing collections
 
 Command-click individual wallpapers or Shift-click a range to manage them
 together. The inspector and right-click menu offer group actions including
@@ -25,6 +36,8 @@ row shows the destination. Keira skips wallpapers already in the collection.
 Right-click a collection in the sidebar to play, edit, change its icon, or
 delete it. Drag between rows to change the sidebar order. Your wallpapers
 stay in the library when you delete a collection.
+
+## Menu bar
 
 Click the Keira menu bar icon to see the current wallpaper and playback status.
 Click a thumbnail to apply it, or choose Favorites or a collection and press
@@ -54,38 +67,11 @@ Wallpaper menu. Command-Return applies the selection.
 | Scene (`*.pkg`) | Built-in first-party Metal renderer helper; experimental compatibility varies by project |
 | Application | Intentionally blocked (Windows executables and untrusted code) |
 
-## iOS companion
-
-The iPhone and iPad companion supports iOS and iPadOS 26 or later. Pairing with the native host built into
-Keira for macOS is required. Discover selects Wallpaper Engine projects, then
-the desktop renders a phone-ready result in an isolated background session and
-sends it through a bounded SHA-256-verified protocol. Keira
-starts, advertises, and stops that service itself; pairing is a QR scan and does
-not require Node.js or a separate command. The portable Node companion remains
-a Windows bridge and protocol-development fixture.
-
-The app provides full-screen foreground playback, Vision-powered subject
-separation with touch/motion parallax and clock occlusion, still/depth-aware
-HEIC candidates, original-video and paired Live Photo exports, Photos handoff,
-and App Intents for Workshop acquisition and user-owned Shortcuts automation.
-Application projects remain blocked. Catalog artwork is never promoted to the
-wallpaper: Keira Desktop renders the original Image, Video, Web, or Scene on
-a phone canvas only when requested. Keira’s Swift scene renderer stays
-on the Mac and iOS receives ordinary encoded media.
-
-iOS exposes no public wallpaper setter or third-party PosterBoard provider, so
-Keira cannot silently replace or continuously render behind the system Lock or
-Home Screen. It exports compatible assets and guides the user through Apple's
-wallpaper editor. Debug/internal builds can include an isolated experimental
-toggle for the undocumented Wallpaper Settings URL; Release builds compile it
-out and never write system databases. See the
-[iOS README](../iOS/README.md) and [mobile architecture](IOS_COMPANION.md).
-
 ## Discover and the library
 
 Keira reads known PKGV0001–0024 containers and loads the package selected by `project.json` without extraction. Scene playback is experimental and off by default. The [renderer guide](SCENE_RENDERER_COMPONENT.md) lists features available in the Swift implementation and remaining compatibility gaps.
 
-Search Settings by category or keyword, such as “battery”, “pairing” or “API key”.
+Search Settings by category or keyword, such as “battery”, “renderer log” or “API key”.
 Select a key combination in Keyboard Shortcuts to edit it. Steam Workshop
 keeps the console commands under Set Up or Repair. In About, open Help to
 contact support or show the renderer log in Finder.
@@ -383,14 +369,6 @@ app_start_validation 431960
 This sequence was verified on macOS on July 14, 2026: Steam installed app 431960, created its app manifest, loaded the signed-in account's Workshop subscription ledger, and began downloading those items. The Steam console behavior is undocumented, so Keira continues to label it experimental. Wallpaper Engine itself remains unlaunchable on macOS; the purpose is only to let Steam populate `steamapps/workshop/content/431960`. Keira scans completed items in that folder automatically.
 
 When Discover is enabled with a user-provided Steam Web API key, an item can also be subscribed or unsubscribed directly from its Keira inspector. These account actions use an undocumented Steam user endpoint and may stop working if Steam changes it; **Open Workshop Page** remains available as a fallback. Steam still performs and authorizes every download.
-
-Keira for macOS also hosts its installed, validated library for iPhone and iPad
-directly. Enable it under **Settings → iPhone & iPad** and scan the QR code; no
-separate server is required. See the exact [pairing and Bonjour
-contract](COMPANION_PAIRING.md). If content lives on a Windows Steam
-installation, the dependency-free [Windows bridge](../Companion/README.md) can
-mirror only Steam's completed downloads over a trusted private network without
-handling Steam credentials.
 
 ## Finding already-downloaded wallpapers
 

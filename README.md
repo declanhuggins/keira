@@ -20,11 +20,11 @@ Play supported Wallpaper Engine projects, build collections and choose what play
 
 **Apple silicon · macOS 14 or later**
 
-Check [GitHub Releases](https://github.com/declanhuggins/keira/releases) for a signed and notarized Mac build. If the list is empty, a public build hasn’t shipped yet.
+1. Check the [installation guide](https://keiraengine.com/guide/#install) for the latest signed and notarized build. On [GitHub Releases](https://github.com/declanhuggins/keira/releases), choose the file ending in `-macOS-arm64.zip` under **Assets**.
+2. Open the ZIP in Finder, drag **Keira.app** into **Applications**, then open Keira.
+3. Select an Aerial in the Library. Press **⇧⌘P** to preview it, then close the preview and press **⌘ Return** to apply it.
 
-To install a release, download the file ending in `-macOS-arm64.zip`. Open the ZIP and drag **Keira.app** into **Applications**. The source archives are for developers.
-
-You can use personal videos, photos and Apple Aerials without Steam. Downloading Wallpaper Engine projects from the Workshop requires a Steam account that owns Wallpaper Engine.
+**Steam is optional.** You can play personal videos, photos and Apple Aerials without it. To download Workshop projects, sign in with the Steam account that owns Wallpaper Engine. [Set up downloads](docs/STEAM_DOWNLOADS.md).
 
 ## What you can do
 
@@ -32,7 +32,7 @@ You can use personal videos, photos and Apple Aerials without Steam. Downloading
 - **Keep a different wallpaper on each display.** Put a collection on your external monitor and keep one wallpaper on your MacBook. Save the layout as a display profile.
 - **Organize your library.** Drag selected wallpapers into a collection. Start it from the menu bar and skip ahead without opening the library.
 - **Browse and edit.** Find a creator in Discover, preview a wallpaper in its own window and [edit a local copy](docs/WALLPAPER_EDITOR.md) without changing the Workshop original.
-- **Take a wallpaper to your phone.** The [iPhone and iPad companion](iOS/README.md) pairs with your Mac to export stills and Live Photos. It requires iOS or iPadOS 26 or later.
+- **Choose when to pause.** Set [playback rules](docs/APPLICATION_RULES.md) for specific apps, or pause motion when windows cover your desktop.
 
 See [supported formats](docs/COMPATIBILITY.md) before importing a project. Keira blocks executable Application wallpapers. The experimental Lock Screen extension is separate from the Mac release.
 
@@ -45,7 +45,7 @@ If a wallpaper is missing, check [Steam downloads](docs/STEAM_DOWNLOADS.md). If 
 | What happened? | Where to go |
 | --- | --- |
 | One wallpaper looks wrong or fails to load | [Report a wallpaper](https://github.com/declanhuggins/keira/issues/new?template=wallpaper.yml) |
-| Something in Keira or the companion stopped working | [Report a bug](https://github.com/declanhuggins/keira/issues/new?template=bug.yml) |
+| Something in Keira for Mac or on the website stopped working | [Report a bug](https://github.com/declanhuggins/keira/issues/new?template=bug.yml) |
 | You have a suggestion | [Request a feature](https://github.com/declanhuggins/keira/issues/new?template=feature.yml) |
 | You found a security or privacy vulnerability | [Report it privately](SECURITY.md) |
 
@@ -60,7 +60,9 @@ Start with the [contributor guide](CONTRIBUTING.md). For a development build on 
 ./script/build_and_run.sh --build-only
 ```
 
-[Development setup](docs/DEVELOPMENT.md) · [Architecture](docs/ARCHITECTURE.md) · [Desktop bridge](Companion/README.md) · [Release process](docs/MAC_RELEASES.md)
+[Development setup](docs/DEVELOPMENT.md) · [Architecture](docs/ARCHITECTURE.md) · [Release process](docs/MAC_RELEASES.md)
+
+The [iPhone and iPad companion](iOS/README.md) is in development. For pairing tests, use a Debug build of the Mac app. The [desktop bridge](Companion/README.md) is a separate development tool.
 
 ## License
 

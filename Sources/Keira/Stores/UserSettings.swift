@@ -58,7 +58,9 @@ final class UserSettings {
   var displayProfiles: [DisplayProfile] { didSet { persist() } }
   var syncSystemWallpaper: Bool { didSet { persist() } }
   var syncScreenSaver: Bool { didSet { persist() } }
+  #if DEBUG
   var allowsMobileCompanionHosting: Bool { didSet { persist() } }
+  #endif
   var automaticallySyncCompanion: Bool { didSet { persist() } }
   var companionBaseURLString: String { didSet { persist() } }
   var sceneRuntimeApplicationPath: String { didSet { persist() } }
@@ -246,8 +248,10 @@ final class UserSettings {
     displayProfiles = Self.decodeDisplayProfiles(defaults.data(forKey: Keys.displayProfiles))
     syncSystemWallpaper = defaults.object(forKey: Keys.syncSystemWallpaper) as? Bool ?? true
     syncScreenSaver = defaults.object(forKey: Keys.syncScreenSaver) as? Bool ?? true
+    #if DEBUG
     allowsMobileCompanionHosting =
       defaults.object(forKey: Keys.allowsMobileCompanionHosting) as? Bool ?? true
+    #endif
     // The Windows companion is intentionally out of product scope for now.
     // Ignore legacy opt-ins so hidden UI can never leave an unsupported
     // network sync running in the background.
@@ -386,7 +390,9 @@ final class UserSettings {
     }
     defaults.set(syncSystemWallpaper, forKey: Keys.syncSystemWallpaper)
     defaults.set(syncScreenSaver, forKey: Keys.syncScreenSaver)
+    #if DEBUG
     defaults.set(allowsMobileCompanionHosting, forKey: Keys.allowsMobileCompanionHosting)
+    #endif
     defaults.set(automaticallySyncCompanion, forKey: Keys.automaticallySyncCompanion)
     defaults.set(companionBaseURLString, forKey: Keys.companionBaseURL)
     defaults.set(sceneRuntimeApplicationPath, forKey: Keys.sceneRuntimeApplicationPath)
@@ -482,7 +488,9 @@ final class UserSettings {
     static let didMigrateDisplayLayoutModes = "playback.didMigrateDisplayLayoutModes.v2"
     static let syncSystemWallpaper = "integration.syncSystemWallpaper"
     static let syncScreenSaver = "integration.syncScreenSaver"
+    #if DEBUG
     static let allowsMobileCompanionHosting = "companion.allowsMobileHosting"
+    #endif
     static let automaticallySyncCompanion = "companion.automaticallySync"
     static let companionBaseURL = "companion.baseURL"
     static let sceneRuntimeApplicationPath = "scene.runtimeApplicationPath"

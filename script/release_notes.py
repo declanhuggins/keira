@@ -34,6 +34,8 @@ def notes(version, updates):
 
 Download **Keira-{version}-macOS-arm64.zip** from Assets. Open the ZIP, drag **Keira.app** into Applications and open it there. This build is signed with Developer ID and notarized by Apple. {update}
 
+To get started, select an Aerial in the Library and press **⌘ Return**. Workshop downloads require a Steam account that owns Wallpaper Engine. Scene playback is experimental and off by default. Some shaders and scripts may render differently.
+
 [Mac guide](https://keiraengine.com/guide/) · [Wallpaper compatibility](https://keiraengine.com/compatibility/) · [Support](https://app.keiraengine.com/support/)
 
 For a source build, use `Keira-{version}-source.tar.gz`. The `SHA256SUMS` file lists checksums for the distribution files. The separate experimental Lock Screen extension is excluded from the app.
