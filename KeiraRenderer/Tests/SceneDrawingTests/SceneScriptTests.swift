@@ -309,6 +309,33 @@ final class SceneScriptTests: XCTestCase {
         XCTAssertEqual(slot.value.x, 2)
     }
 
+    func testSavedPlaybackMayDeferOneInitialDeadlineWithoutLosingProperties() throws {
+        let scripts = SceneScripts(properties: ["amount": "4"], previous: nil, allowInitialHold: true)
+        let source = """
+            export function applyUserProperties(p) { shared.amount = p.amount; }
+            export function update(v) { return v + shared.amount; }
+            """
+        let slot = try scripts.bind(source, field: "alpha", base: .init(repeating: 2), width: 1, overrides: [:])
+        let clock = SceneWallClock()
+        func tick(_ engine: SceneScripts, _ budget: ScriptBudget) throws {
+            try engine.advance(time: 0, canvas: size, size: size, pointer: nil,
+                               spectrum: [], clock: clock, budget: budget)
+        }
+        func expired() -> ScriptBudget { ScriptBudget(duration: .seconds(-1)) }
+        XCTAssertThrowsError(try tick(scripts, ScriptBudget(instructions: 1)))
+        XCTAssertEqual(scripts.heldFrames, 0)
+        try tick(scripts, expired())
+        XCTAssertEqual(scripts.heldFrames, 1)
+        XCTAssertEqual(slot.value.x, 2)
+        XCTAssertFalse(slot.state.initialized)
+        XCTAssertThrowsError(try tick(scripts, expired()))
+        try tick(scripts, ScriptBudget())
+        XCTAssertEqual(slot.value.x, 6)
+        let replacement = SceneScripts(properties: ["amount": "5"], previous: scripts, allowInitialHold: true)
+        _ = try replacement.bind(source, field: "alpha", base: .init(repeating: 2), width: 1, overrides: [:])
+        XCTAssertThrowsError(try tick(replacement, expired()))
+    }
+
     func testManySmallProgramsShareOneFrameBudget() throws {
         let bindings = try Bindings([:], sceneScriptEnabled: true)
         let source = "export function update(v) {" + String(repeating: "v.x++;", count: 96) + "return v;}"

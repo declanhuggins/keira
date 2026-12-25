@@ -525,8 +525,11 @@ at the same output size, the renderer discards that tick's staged writes
 and retains the last complete script state. The next tick has to succeed.
 `SceneComposition.heldScriptFrameCount` records these holds separately from
 skipped bindings and interrupted callbacks.
-Startup, property replacement, resize, rewind and instruction limit errors
-still fail immediately.
+With saved-value playback enabled, a new scene that misses its first
+wall-clock deadline can display the initial track values for one tick.
+Initializers and pending property changes still run on the next tick.
+Strict startup, property replacement, resize, rewind and instruction
+limit errors still fail immediately.
 
 ## Following paths
 

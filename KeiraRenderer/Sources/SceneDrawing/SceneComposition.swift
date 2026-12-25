@@ -214,9 +214,9 @@ public final class SceneComposition {
     static func smallerSurface(_ size: CGSize, after error: Error) -> CGSize? {
         switch error {
         case SceneDrawingError.budget("framebuffer memory"), SceneDrawingError.budget("effect textures"),
-             SceneDrawingError.budget("particle fill"):
-            // Sprite fill is charged in clipped output pixels. Simulation,
-            // birth and draw-call limits cannot be fixed by resizing.
+             SceneDrawingError.budget("particle fill"), SceneDrawingError.budget("model texture samples"):
+            // Sprite fill and projected mesh uploads scale with the viewport.
+            // Source size, simulation and draw-call limits remain strict.
             break
         default: return nil
         }

@@ -542,7 +542,8 @@ struct Bindings {
         self.clock = clock
         overlay = sceneScriptEnabled ? SceneOverlay() : nil
         overlay?.media = previous?.overlay?.media
-        scripts = sceneScriptEnabled ? SceneScripts(properties: properties, previous: previous?.scripts) : nil
+        scripts = sceneScriptEnabled ? SceneScripts(properties: properties, previous: previous?.scripts,
+                                                    allowInitialHold: self.useSavedScriptValues && previous == nil) : nil
     }
 
     func beginFrame(time: Double, canvas: CGSize, size: CGSize, pointer: CGPoint?, spectrum: [Float] = [],

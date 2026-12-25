@@ -111,8 +111,10 @@ queue as `consumingQueue` must submit all reads there before requesting
 another frame. Omit this argument to retain a frame independently.
 
 The provider opts into smaller working surfaces when a draw exceeds the
-framebuffer, effect texture or particle fill pixel budget. Keira reuses the same script
-tick, pointer and logical screen size and retries on a fresh command scope.
+pixel budget for framebuffers, effect textures, projected mesh samples
+or particle fill. Source texture and simulation limits stay fixed. Keira
+reuses the same script tick, pointer and logical screen size and retries
+on a fresh command scope.
 It stops at the 960 × 540 preview area or below and remembers a successful
 size for that display and framing until a property edit or resize. The
 presentation pass scales the actual image extent to the requested viewport.
