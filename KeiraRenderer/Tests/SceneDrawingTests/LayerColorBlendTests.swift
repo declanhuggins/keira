@@ -91,7 +91,7 @@ extension LayerColorBlendTests {
     func testWorkLimitOnlyRetriesScalablePixelBudgets() throws {
         let hd = CGSize(width: 1920, height: 1080)
         let next = CGSize(width: 1536, height: 864)
-        for key in ["framebuffer memory", "effect textures"] {
+        for key in ["framebuffer memory", "effect textures", "particle fill"] {
             let error = SceneDrawingError.budget(key)
             XCTAssertEqual(SceneComposition.smallerSurface(hd, after: error), next)
             let display = CGSize(width: 3600, height: 2338)
@@ -108,7 +108,8 @@ extension LayerColorBlendTests {
             }
             XCTAssertNil(SceneComposition.smallerSurface(size, after: error))
         }
-        for key in ["objects", "layer effects", "SceneScript execution", "text memory", "surface"] {
+        for key in ["objects", "layer effects", "SceneScript execution", "text memory", "surface",
+                    "particle simulation", "particle batches", "active particles"] {
             XCTAssertNil(SceneComposition.smallerSurface(hd, after: SceneDrawingError.budget(key)))
         }
         XCTAssertNil(SceneComposition.smallerSurface(hd, after: SceneDrawingError.invalid("effect textures")))

@@ -223,6 +223,12 @@ the parent rectangle before filtering, tinting and fading the group. With
 opacity can still anchor visible children. A hidden parent hides the group.
 A scene with animated coverage may begin with a blank frame.
 
+When many overlapping sprites exceed the particle fill budget, the
+presenter can retry on a smaller working surface and scale the result to
+the requested display. The same 960 × 540 area floor applies as for
+framebuffer pressure. Exact-size draws, simulation limits and draw-call
+limits remain strict.
+
 A particle instance rate scales simulation time. Simple continuous
 emitters in desktop exports run their authored warmup before that rate
 takes effect. Timed bursts, turbulent launches and animated clocks

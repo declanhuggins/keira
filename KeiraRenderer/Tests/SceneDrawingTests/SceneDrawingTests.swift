@@ -840,6 +840,27 @@ extension SceneDrawingTests {
         XCTAssertEqual(pixel(frame, 70, 40), [0, 0, 255, 255])
     }
 
+    func testOverlappingSpritesCanFitPresentationWithoutRelaxingExactFrameBudget() throws {
+        try requireMetal()
+        try write("fog.json", [
+            "material": "red.png", "maxcount": 70,
+            "emitter": [["name": "boxrandom", "instantaneous": 70, "rate": 0]],
+            "initializer": [["name": "lifetimerandom", "min": 4], ["name": "sizerandom", "min": 300]]
+        ])
+        let particle: Object = ["particle": "fog.json", "origin": "50 40 0"]
+        let path = try write("scene.json", ["general": ["orthogonalprojection": ["width": 100, "height": 80]],
+                                             "objects": [base, particle]])
+        let scene = try SceneComposition(archive: SceneArchive(manifestURL: path), instancedParticles: true)
+        let hd = CGSize(width: 1920, height: 1080)
+        XCTAssertThrowsError(try scene.frame(at: 0, size: hd, pointer: nil)) { error in
+            guard case SceneDrawingError.budget("particle fill") = error else { return XCTFail("\(error)") }
+        }
+        let image = try scene.frame(at: 0, size: hd, pointer: nil, fitWorkingSet: true)
+        XCTAssertEqual(image.extent.size, CGSize(width: 1536, height: 864))
+        XCTAssertEqual(pixel(image, 768, 432), [255, 0, 0, 255])
+        XCTAssertThrowsError(try scene.frame(at: 1, size: hd, pointer: nil))
+    }
+
     func testDenseParticlesUseInstancedDrawAndRemainSeekable() throws {
         try requireMetal()
         try write("particle.json", [

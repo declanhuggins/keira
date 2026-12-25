@@ -111,7 +111,7 @@ queue as `consumingQueue` must submit all reads there before requesting
 another frame. Omit this argument to retain a frame independently.
 
 The provider opts into smaller working surfaces when a draw exceeds the
-framebuffer or effect texture pixel budget. Keira reuses the same script
+framebuffer, effect texture or particle fill pixel budget. Keira reuses the same script
 tick, pointer and logical screen size and retries on a fresh command scope.
 It stops at the 960 × 540 preview area or below and remembers a successful
 size for that display and framing until a property edit or resize. The
@@ -119,6 +119,10 @@ presentation pass scales the actual image extent to the requested viewport.
 This can reduce detail even at a fixed quality setting. Direct composition
 calls still require the exact requested size by default. Other resource
 failures propagate without a retry.
+
+For fused effects, Keira reduces the resolution of coverage and direction
+maps if they would crowd out the source and destination.
+The full texture budget still applies to every allocation and cache hit.
 
 Decoded source and mask uploads each have a limit of 64 MiB and 128 entries.
 The renderer also retains up to 48 MiB of artwork and caption textures

@@ -10,6 +10,21 @@ final class SurfaceSubmissionTests: XCTestCase {
     private let bounds = CGRect(x: 0, y: 0, width: 32, height: 16)
     private let context = CIContext(options: [.cacheIntermediates: false])
 
+    func testLargeWarpMasksShareSpaceWithPortraitArtwork() {
+        let target = CGRect(x: 0, y: 0, width: 960, height: 1242)
+        let mask = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 4096, height: 4096))
+        var maps: [CIImage?] = Array(repeating: [mask, nil, nil] as [CIImage?], count: 8).flatMap { $0 }
+        func limit() -> CGFloat { SurfaceRenderer.mapEdgeLimit(maps[...], destination: target, storage: target) }
+        let edge = limit()
+        XCTAssertGreaterThan(edge, 2400)
+        XCTAssertLessThanOrEqual(8 * edge * edge + 2 * target.width * target.height, 50_331_648)
+        maps[1] = mask
+        XCTAssertLessThan(limit(), edge)
+        maps[1] = nil
+        maps[0] = mask.cropped(to: bounds)
+        XCTAssertEqual(limit(), 2484)
+    }
+
     private func sample(_ image: CIImage, x: Int = 0) -> [UInt8] {
         var bytes = [UInt8](repeating: 0, count: 4)
         context.render(image, toBitmap: &bytes, rowBytes: 4, bounds: CGRect(x: x, y: 8, width: 1, height: 1),

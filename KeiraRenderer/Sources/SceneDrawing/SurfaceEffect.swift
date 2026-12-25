@@ -1117,6 +1117,37 @@ final class SurfaceRenderer {
         return try apply([background, nil, layer, nil], uniforms: values).cropped(to: background.extent)
     }
 
+    // Fused warps can each carry several coverage and direction maps.
+    // Preserve their usual resolution whenever the entire chain fits.
+    // Otherwise reserve the artwork and destination first, then share
+    // the remaining pixels among the maps without changing their UVs.
+    static func mapEdgeLimit(_ images: ArraySlice<CIImage?>, destination: CGRect, storage: CGRect) -> CGFloat {
+        let limit = min(4096, 2 * max(destination.width, destination.height))
+        guard images.count > 3, limit > 1 else { return limit }
+        let available = 50_331_648 - storage.width * storage.height - destination.width * destination.height
+        guard available > 0, available < CGFloat(images.count) * (limit + 2) * (limit + 2) else { return limit }
+        func fits(_ edge: CGFloat) -> Bool {
+            var remaining = available
+            for case let map? in images {
+                let rect = map.extent
+                let scale = min(1, edge / max(rect.width, rect.height))
+                let size = rect.applying(.init(scaleX: scale, y: scale)).integral
+                remaining -= size.width * size.height
+                if remaining < 0 { return false }
+            }
+            return true
+        }
+        guard !fits(limit) else { return limit }
+        // Up to twelve steps. The allocation checks remain authoritative
+        // for every texture, including cached uploads and mip chains.
+        var low = 1, high = Int(limit)
+        while high - low > 1 {
+            let middle = (low + high) / 2
+            if fits(CGFloat(middle)) { low = middle } else { high = middle }
+        }
+        return CGFloat(low)
+    }
+
     func apply(_ images: [CIImage?], uniforms: [SIMD4<Float>], grid: WarpGrid? = nil, target: CGRect? = nil,
                immutableMaps: UInt32 = 0, normalizedMaps: UInt32 = 0, artwork: CIImage? = nil, filtered: Bool = false,
                sourceTint: Vector = .white, normalized: Bool = false, visiblePlane: CGRect? = nil,
@@ -1183,6 +1214,7 @@ final class SurfaceRenderer {
                                 transient: true)
         var staged: [MapKey: (CIImage, MTLTexture)] = [:]
         var stagedBytes = 0
+        let limit = Self.mapEdgeLimit(images.dropFirst(), destination: destination, storage: storage)
         let maps: [MTLTexture?] = try images.dropFirst().enumerated().map { slot, original in
             guard let original else { return nil }
             if slot == 2, uniforms[0].x == Self.refractionMode, let backdrop = stream.texture(for: original) {
@@ -1193,7 +1225,6 @@ final class SurfaceRenderer {
             var item = original
             // UV samplers do not need a full 8K allocation for a small
             // viewport. Keep up to twice the target's linear resolution.
-            let limit = min(4096, 2 * max(destination.width, destination.height))
             let factor = limit / max(item.extent.width, item.extent.height)
             if factor < 1 { item = item.transformed(by: .init(scaleX: factor, y: factor)) }
             let size = item.extent.integral
