@@ -33,23 +33,48 @@ enum MenuPlaybackControl: Equatable {
     var title: String {
         switch self {
         case .idle, .stopped: "Play"
-        case .playing: "Pause Playback"
+        case .playing: "Pause"
         case .starting: "Starting…"
-        case .automatic: "Keep Paused"
-        case .manual: "Resume Playback"
+        case .automatic, .manual: "Resume"
         }
     }
 
     var symbol: String {
         switch self {
-        case .manual, .stopped, .idle: "play.fill"
-        case .automatic: "pause.circle"
+        case .automatic, .manual, .stopped, .idle: "play.fill"
         case .starting: "hourglass"
         default: "pause.fill"
         }
     }
 
-    var canToggle: Bool { self != .idle && self != .starting }
+    func status(action: PlaybackPolicyAction, reason: PlaybackPolicyReason, forced: Bool) -> String {
+        switch self {
+        case .idle: return "No live wallpaper"
+        case .stopped: return "Stopped"
+        case .starting: return "Starting…"
+        case .manual: return "Paused"
+        case .playing where forced: return "Playing until the rule ends"
+        case .playing where action != .mute: return "Playing"
+        case .automatic, .playing: break
+        }
+
+        let state = action == .mute ? "Muted" : "Paused"
+        switch reason {
+        case .visibleApplication: return state + " for another app"
+        case .fullscreenApplication: return state + " for a full-screen app"
+        case .applicationAudio: return state + " for other audio"
+        case .batteryPower: return state + " on battery"
+        case .lowBattery: return state + " for low battery"
+        case .lowPowerMode: return state + " in Low Power Mode"
+        case .applicationRule: return state + " by an app rule"
+        case .systemSleep: return state + " during sleep"
+        case .displaySleep: return state + " while the display sleeps"
+        case .inactiveUserSession: return state + " while away"
+        case .manualPause, .normalPlayback: return state
+        }
+    }
+
+    var canToggle: Bool { self != .idle && self != .starting && self != .automatic }
 
     func primaryAction(canForcePlay: Bool) -> MenuPlaybackAction {
         if self == .automatic && canForcePlay { return .forcePlay }
@@ -61,10 +86,17 @@ enum MenuPlaybackAction: Equatable {
     case control(MenuPlaybackControl)
     case forcePlay
 
+    var isEnabled: Bool {
+        switch self {
+        case .forcePlay: true
+        case .control(let control): control.canToggle
+        }
+    }
+
     var title: String {
         switch self {
         case .control(let control): control.title
-        case .forcePlay: "Force Play"
+        case .forcePlay: "Resume"
         }
     }
 
@@ -93,9 +125,13 @@ extension WallpaperStore {
             if let stoppedProject { applyManually(project: stoppedProject, remember: true) }
         case .forcePlay:
             setForcePlay(true)
-        case .control(.playing), .control(.manual), .control(.automatic):
+        case .control(.manual):
+            // Releasing a manual pause can reveal an automatic pause underneath.
             toggleManualPause()
-        case .control(.idle), .control(.starting): break
+            if primaryPlaybackAction == .forcePlay { setForcePlay(true) }
+        case .control(.playing):
+            toggleManualPause()
+        case .control(.idle), .control(.starting), .control(.automatic): break
         }
     }
 
@@ -107,7 +143,7 @@ extension WallpaperStore {
 // Scope the chrome to panel controls. Commands inside each native menu
 // should retain their system labels, spacing and keyboard highlighting.
 enum PanelControlKind {
-    case playback, transport, playlist, open, utility, quit
+    case playback, playlist, open, utility, quit
 }
 
 private struct PanelIcon: LabelStyle {
@@ -180,11 +216,6 @@ extension View {
                 .frame(height: 32)
         case .open:
             self.lineLimit(1).settingsButton().frame(height: 32)
-        case .transport:
-            self.labelStyle(PanelIcon(size: 18)).buttonStyle(.bordered)
-                .buttonBorderShape(.circle).controlSize(.large)
-                .controlHoverHighlight(in: Circle())
-                .frame(width: 32, height: 32)
         case .utility, .quit:
             self.labelStyle(PanelIcon(size: 32))
                 .imageScale(kind == .quit ? .large : .medium)
@@ -295,23 +326,16 @@ struct MenuBarView: View {
     private var transport: some View {
         HStack(spacing: 8) {
             MenuPauseButton(store: store)
-            Toggle(isOn: store.menuMuteBinding) {
-                Label {
-                    Text("Mute Wallpaper Audio")
-                } icon: {
-                    PanelSpeakerIcon(muted: store.menuMuteBinding.wrappedValue)
-                }
-            }
-            .toggleStyle(.button)
-            .panelControl(.transport)
-            .disabled(store.appliedProjectID == nil)
-            .help(store.menuMuteBinding.wrappedValue ? "Unmute wallpaper audio" : "Mute wallpaper audio")
-            Button("Stop Live Wallpaper", systemImage: "stop.fill") { store.clearWallpaper() }
-                .panelControl(.transport)
-                .disabled(!store.canStopPlayback)
-                .help("Stop live wallpaper and collection rotation")
-            Menu {
+            MenuAudioButton(store: store)
+            Menu("More") {
                 PlaybackRuleCommands(store: store, showSettings: { showSettings($0) })
+                if !store.displayProfiles.isEmpty {
+                    Menu("Display Profiles", systemImage: "display.2") {
+                        ForEach(store.displayProfiles) { profile in
+                            Button(MenuTitle.compact(profile.name)) { _ = store.loadDisplayProfile(id: profile.id) }
+                        }
+                    }
+                }
                 if let project = current, store.appliedProjectID != nil {
                     Divider()
                     addToCollection(project)
@@ -320,12 +344,20 @@ struct MenuBarView: View {
                         store.reveal(project)
                     }
                 }
-            } label: {
-                Label("Wallpaper Actions", systemImage: "ellipsis")
+                Divider()
+                Button("Stop Live Wallpaper", systemImage: "stop.fill") { store.clearWallpaper() }
+                    .disabled(!store.canStopPlayback)
+                    .help("Stop the wallpaper and collection rotation")
+                    .accessibilityHint("Also stops collection rotation")
             }
-            .panelActionMenu()
-            .accessibilityLabel("Wallpaper Actions and Playback Rules")
-            .help("Wallpaper actions and playback rules")
+            .menuStyle(.button)
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.capsule)
+            .controlSize(.large)
+            .fixedSize()
+            .frame(height: 32)
+            .accessibilityHint("Wallpaper actions and playback rules")
+            .help("More wallpaper actions and playback rules")
         }
         .controlSize(.regular)
     }
@@ -457,7 +489,9 @@ struct MenuBarView: View {
                 .help("Show the Keira library window")
             Spacer(minLength: 4)
             libraryMenu
-            settingsMenu
+            Button("Settings…", systemImage: "gearshape") { showSettings() }
+                .panelControl(.utility)
+                .help("Open Settings")
             Divider().frame(height: 18)
             Button("Quit Keira", systemImage: "power") { NSApplication.shared.terminate(nil) }
                 .panelControl(.quit).help("Quit Keira")
@@ -486,30 +520,6 @@ struct MenuBarView: View {
         }
         .panelActionMenu()
         .help("Library actions")
-    }
-
-    private var settingsMenu: some View {
-        Menu("Quick Settings", systemImage: "gearshape") {
-            Button("Settings…") { showSettings() }
-            Divider()
-            if !store.displayProfiles.isEmpty {
-                Menu("Display Profiles", systemImage: "display.2") {
-                    ForEach(store.displayProfiles) { profile in
-                        Button(MenuTitle.compact(profile.name)) { _ = store.loadDisplayProfile(id: profile.id) }
-                    }
-                }
-                Divider()
-            }
-            ForEach(SettingsCategory.groups, id: \.title) { group in
-                Section(group.title) {
-                    ForEach(group.pages) { category in
-                        Button(category.title + "…", systemImage: category.systemImage) { showSettings(category) }
-                    }
-                }
-            }
-        }
-        .panelActionMenu()
-        .help("Settings and display profiles")
     }
 
     private func showLibrary(_ page: MenuNavigation.LibraryPage? = nil) {
@@ -583,11 +593,11 @@ struct PlaybackOverrideActions: View {
     var body: some View {
         if store.playbackDecision.isForced {
             Button("Use Playback Rules") { store.setForcePlay(false) }
-        } else if store.appliedProjectID != nil && store.playbackDecision.canForcePlay {
+        } else if store.appliedProjectID != nil {
             if store.menuControl == .automatic {
                 Button("Keep Paused") { store.toggleManualPause() }
-            } else if store.playbackDecision.action == .mute {
-                Button("Force Play") { store.setForcePlay(true) }
+            } else if store.playbackDecision.action == .mute && store.playbackDecision.canForcePlay {
+                Button("Ignore Audio Rule") { store.setForcePlay(true) }
             }
         }
     }
@@ -603,16 +613,37 @@ private struct MenuPlaybackStatus: View {
     }
 
     private var status: String {
-        switch store.menuControl {
-        case .idle: "No live wallpaper"
-        case .stopped: "Stopped"
-        case .starting: "Starting wallpaper…"
-        case .manual: "Paused manually"
-        case .automatic: store.statusTitle
-        case .playing:
-            store.playbackDecision.isForced ? "Playing · Rules overridden"
-                : (store.playbackDecision.action == .mute ? store.statusTitle : "Playing")
+        let decision = store.playbackDecision
+        return store.menuControl.status(action: decision.action, reason: decision.reason, forced: decision.isForced)
+    }
+}
+
+private struct MenuAudioButton: View {
+    let store: WallpaperStore
+
+    var body: some View {
+        let binding = store.menuMuteBinding
+        let decision = store.playbackDecision
+        let mutedByRule = store.appliedProjectID != nil && decision.action == .mute
+        let muted = binding.wrappedValue || mutedByRule
+        let title = muted ? "Unmute" : "Mute"
+        let help = mutedByRule ? "Unmute until the current rule ends" : title + " wallpaper audio"
+        Button {
+            if mutedByRule { store.setForcePlay(true) }
+            binding.wrappedValue = !muted
+        } label: {
+            Label {
+                Text(title)
+            } icon: {
+                PanelSpeakerIcon(muted: muted)
+            }
+            .frame(maxWidth: .infinity)
         }
+        .panelControl(.playback)
+        .disabled(store.appliedProjectID == nil || (mutedByRule && !decision.canForcePlay))
+        .accessibilityLabel(title + " wallpaper audio")
+        .accessibilityHint(mutedByRule ? "Temporarily ignores the current playback rule" : "")
+        .help(help)
     }
 }
 
@@ -621,13 +652,15 @@ private struct MenuPauseButton: View {
 
     var body: some View {
         let action = store.primaryPlaybackAction
+        let help = action == .forcePlay ? "Resume until the current rule ends" : action.title
         Button { store.performMenuPlaybackAction() } label: {
             Label(action.title, systemImage: action.symbol)
                 .frame(maxWidth: .infinity)
         }
         .panelControl(.playback)
-        .disabled(!store.menuControl.canToggle)
-        .help(action == .forcePlay ? "Play until the current rule clears or you choose Use Playback Rules" : action.title)
+        .disabled(!action.isEnabled)
+        .help(help)
+        .accessibilityHint(action == .forcePlay ? "Temporarily ignores the current playback rule" : "")
     }
 }
 
@@ -640,7 +673,7 @@ struct PlaybackMenuActions: View {
             store.performMenuPlaybackAction()
         }
         .keyboardShortcut("p", modifiers: [.command, .option])
-        .disabled(!store.menuControl.canToggle)
+        .disabled(!action.isEnabled)
         Toggle("Mute Wallpaper Audio", systemImage: "speaker.slash", isOn: store.menuMuteBinding)
             .disabled(store.appliedProjectID == nil)
         Button("Stop Live Wallpaper", systemImage: "stop.fill") {

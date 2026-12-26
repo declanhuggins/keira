@@ -62,21 +62,20 @@ final class MenuInteractionTests: XCTestCase {
     @MainActor
     func testPanelActionsAndMenusKeepStableHitTargets() {
         let expected = CGSize(width: 32, height: 32)
-        let stop = Button("Stop", systemImage: "stop.fill") {}.panelControl(.transport)
-        XCTAssertEqual(NSHostingView(rootView: stop).fittingSize, expected)
-        for muted in [false, true] {
-            let mute = Toggle(isOn: .constant(muted)) {
-                Label { Text("Mute") } icon: { PanelSpeakerIcon(muted: muted) }
-            }
-            .toggleStyle(.button).panelControl(.transport)
-            XCTAssertEqual(NSHostingView(rootView: mute).fittingSize, expected)
+        let gear = Button("Settings…", systemImage: "gearshape") {}.panelControl(.utility)
+        XCTAssertEqual(NSHostingView(rootView: gear).fittingSize, expected)
+        let audio = Button {} label: {
+            Label { Text("Unmute") } icon: { PanelSpeakerIcon(muted: true) }
+        }.panelControl(.playback)
+        let resume = Button("Resume", systemImage: "play.fill") {}.panelControl(.playback)
+        for size in [NSHostingView(rootView: audio).fittingSize, NSHostingView(rootView: resume).fittingSize] {
+            XCTAssertEqual(size.height, expected.height)
+            XCTAssertLessThanOrEqual(size.width, 112, "Leave room for More and both gaps in the 328 pt row")
         }
         let menuSize = CGSize(width: 48, height: 32)
-        for symbol in ["gearshape", "square.grid.2x2", "ellipsis"] {
-            let menu = Menu("Commands", systemImage: symbol) { Button("Command") {} }.panelActionMenu()
-            XCTAssertEqual(NSHostingView(rootView: menu).fittingSize, menuSize)
-            XCTAssertEqual(NSHostingView(rootView: menu.disabled(true)).fittingSize, menuSize)
-        }
+        let menu = Menu("Library", systemImage: "square.grid.2x2") { Button("Command") {} }.panelActionMenu()
+        XCTAssertEqual(NSHostingView(rootView: menu).fittingSize, menuSize)
+        XCTAssertEqual(NSHostingView(rootView: menu.disabled(true)).fittingSize, menuSize)
         let open = Button("Open Keira") {}.panelControl(.open)
         XCTAssertEqual(NSHostingView(rootView: open).fittingSize.height, expected.height)
         let quit = Button("Quit Keira", systemImage: "power") {}.panelControl(.quit)
@@ -108,9 +107,11 @@ final class MenuInteractionTests: XCTestCase {
     func testAutomaticPauseOffersForcePlayOnlyWhenPermitted() {
         let automatic = MenuPlaybackControl.automatic
         XCTAssertEqual(automatic.primaryAction(canForcePlay: true), .forcePlay)
-        XCTAssertEqual(automatic.primaryAction(canForcePlay: true).title, "Force Play")
+        XCTAssertEqual(automatic.primaryAction(canForcePlay: true).title, "Resume")
         XCTAssertEqual(automatic.primaryAction(canForcePlay: true).symbol, "play.fill")
-        XCTAssertEqual(automatic.primaryAction(canForcePlay: false).title, "Keep Paused")
+        XCTAssertTrue(automatic.primaryAction(canForcePlay: true).isEnabled)
+        XCTAssertEqual(automatic.primaryAction(canForcePlay: false).title, "Resume")
+        XCTAssertFalse(automatic.primaryAction(canForcePlay: false).isEnabled)
         for control: MenuPlaybackControl in [.idle, .stopped, .starting, .playing, .manual] {
             XCTAssertEqual(control.primaryAction(canForcePlay: true), .control(control))
         }
@@ -153,6 +154,20 @@ final class MenuInteractionTests: XCTestCase {
         }
     }
 
+    func testMenuPlaybackStatusDistinguishesAutomaticPausesAndTemporaryOverrides() {
+        XCTAssertEqual(MenuPlaybackControl.playing.title, "Pause")
+        XCTAssertEqual(MenuPlaybackControl.playing.status(action: .play, reason: .normalPlayback, forced: false), "Playing")
+        XCTAssertEqual(MenuPlaybackControl.playing.status(action: .play, reason: .normalPlayback, forced: true),
+                       "Playing until the rule ends")
+        XCTAssertEqual(MenuPlaybackControl.manual.status(action: .pause, reason: .manualPause, forced: false), "Paused")
+        XCTAssertEqual(MenuPlaybackControl.automatic.status(action: .pause, reason: .visibleApplication, forced: false),
+                       "Paused for another app")
+        XCTAssertEqual(MenuPlaybackControl.automatic.status(action: .stopAndRelease, reason: .batteryPower, forced: false),
+                       "Paused on battery")
+        XCTAssertEqual(MenuPlaybackControl.playing.status(action: .mute, reason: .applicationAudio, forced: false),
+                       "Muted for other audio")
+    }
+
     func testPauseControlDistinguishesRulesFromUserIntent() {
         func control(_ action: PlaybackPolicyAction, manual: Bool = false) -> MenuPlaybackControl {
             MenuPlaybackControl(hasWallpaper: true, loading: false, manuallyPaused: manual, action: action)
@@ -163,9 +178,9 @@ final class MenuInteractionTests: XCTestCase {
         XCTAssertEqual(control(.mute), .playing)
         XCTAssertEqual(control(.pause), .automatic)
         XCTAssertEqual(control(.stopAndRelease), .automatic)
-        XCTAssertEqual(control(.pause).title, "Keep Paused")
+        XCTAssertEqual(control(.pause).title, "Resume")
         XCTAssertEqual(control(.pause, manual: true), .manual)
-        XCTAssertEqual(control(.pause, manual: true).title, "Resume Playback")
+        XCTAssertEqual(control(.pause, manual: true).title, "Resume")
         XCTAssertFalse(MenuPlaybackControl(hasWallpaper: false, loading: false,
                                           manuallyPaused: false, action: .play).canToggle)
         XCTAssertFalse(MenuPlaybackControl(hasWallpaper: true, loading: true,
