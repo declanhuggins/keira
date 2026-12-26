@@ -15,17 +15,17 @@ See [Developing Keira](docs/DEVELOPMENT.md) for the required tools and how to bu
 | Component | Command |
 | --- | --- |
 | Mac app | `swift test` |
-| Scene renderer | `KEIRA_RENDERER=mit ./script/build_scene_renderer.sh test --configuration Debug` |
+| Scene renderer | `./script/lib/build_scene_renderer.sh test --configuration Debug` |
 | Desktop bridge | `npm test --prefix Companion` |
-| iPhone and iPad app | `swift test --package-path iOS` and `./script/build_ios.sh` |
-| Packaging or changes across components | `KEIRA_RENDERER=mit ./script/check.sh --full` and `./script/Tests/ReleaseTests.sh` |
+| iPhone and iPad app | `swift test --package-path iOS` and `./script/lib/build_ios.sh` |
+| Packaging or changes across components | `./script/test.sh --full` and `./script/Tests/ReleaseTests.sh` |
 
 Use synthetic fixtures in temporary directories. Tests should run without a personal Steam library, production credentials or paired devices. Keep downloaded wallpapers, shared assets, pairing codes and signing material out of commits and reports.
 
 ## Code and assets
 
-Treat wallpaper archives, shaders, URLs and companion responses as untrusted. Preserve file size limits, path checks and network restrictions. Scene playback, scripting and audio access each require the user’s consent.
+Treat wallpaper archives, shaders, URLs and companion responses as untrusted. Preserve file size limits, path checks and network restrictions. Scene playback is enabled by default. Keep SceneScript, system audio response and media sharing opt-in.
 
-Keep external renderer implementations separate from the MIT app. Review [licensing](LICENSING.md) when adding dependencies or assets, and check [bundle identity](docs/IDENTITY.md) before changing identifiers.
+Review [licensing](LICENSING.md) when adding dependencies or assets, and check [bundle identity](docs/IDENTITY.md) before changing identifiers.
 
 Please follow the [code of conduct](docs/CODE_OF_CONDUCT.md) in issues and reviews.

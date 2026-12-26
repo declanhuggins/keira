@@ -6,7 +6,6 @@ import CoreImage
 import CoreMedia
 import CoreVideo
 import Foundation
-import ImageIO
 @preconcurrency import IOSurface
 import Metal
 import os
@@ -39,29 +38,19 @@ enum RemoteSceneBridge {
         let sessionToken: String
     }
 
-    static func session(for choice: String?, displayID: UInt32? = nil) -> RemoteSceneSession? {
-        guard let choice, PathSafety.isValidEntryID(choice) else { return nil }
-        let entryDirectory = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Documents/videos", isDirectory: true)
-            .appendingPathComponent(choice, isDirectory: true)
-        guard entryDirectory.resolvingSymlinksInPath().path == entryDirectory.standardizedFileURL.path else {
-            return nil
-        }
+    static func session(for choice: String?, displayID: UInt32? = nil, store: PublicationStore = .current) -> RemoteSceneSession? {
+        guard let choice, PublicationStore.validID(choice) else { return nil }
         if let displayID, let uuid = CGDisplayCreateUUIDFromDisplayID(displayID)?.takeRetainedValue(),
-           let session = loadSession(in: entryDirectory, suffix: "-" + (CFUUIDCreateString(nil, uuid) as String)) {
+           let session = loadSession(store, choice, suffix: "-" + (CFUUIDCreateString(nil, uuid) as String)) {
             return session
         }
-        return loadSession(in: entryDirectory, suffix: "")
+        return loadSession(store, choice, suffix: "")
     }
 
-    private static func loadSession(in entryDirectory: URL, suffix: String) -> RemoteSceneSession? {
-        let requestURL = entryDirectory.appendingPathComponent("scene-request\(suffix).json")
-        let sessionURL = entryDirectory.appendingPathComponent("scene-session\(suffix).json")
-
-        guard let requestData = safeData(at: requestURL),
-              let sessionData = safeData(at: sessionURL),
-              let request = try? JSONDecoder().decode(Request.self, from: requestData),
-              let session = try? JSONDecoder().decode(RemoteSceneSession.self, from: sessionData),
+    private static func loadSession(_ store: PublicationStore, _ id: String, suffix: String) -> RemoteSceneSession? {
+        let path = ["videos", id]
+        guard let request = store.read(Request.self, path + ["scene-request\(suffix).json"], limit: 16_384),
+              let session = store.read(RemoteSceneSession.self, path + ["scene-session\(suffix).json"], limit: 16_384),
               request.schemaVersion == 1,
               session.schemaVersion == 1,
               request.sessionToken == session.sessionToken,
@@ -83,73 +72,9 @@ enum RemoteSceneBridge {
         return errno == EPERM
     }
 
-    static func image(for entry: VideoEntry) -> CGImage? {
-        guard entry.kind == "image" || entry.kind == "scene" else { return nil }
-        if let fallback = VideoLibrary.shared.fullQualityFallbackImage(for: entry) {
-            return fallback
-        }
-        guard let url = VideoLibrary.shared.catalogMediaURL(for: entry),
-              let source = CGImageSourceCreateWithURL(url as CFURL, [
-                  kCGImageSourceShouldCache: false,
-              ] as CFDictionary) else { return nil }
-        return CGImageSourceCreateImageAtIndex(source, 0, [
-            kCGImageSourceShouldCacheImmediately: true,
-        ] as CFDictionary)
-    }
-
     static func surface(for session: RemoteSceneSession) -> IOSurface? {
         guard let surfaceID = session.surfaceID, surfaceID != 0 else { return nil }
         return IOSurfaceLookup(surfaceID)
-    }
-
-    static func installSurface(
-        _ surface: IOSurface,
-        in rootLayer: CALayer,
-        scaling: String?,
-        displayID: UInt32?,
-        presentation: VideoEntry
-    ) -> RemoteSceneRenderer? {
-        RemoteSceneRenderer(
-            surface: surface,
-            rootLayer: rootLayer,
-            scaling: scaling,
-            displayID: displayID,
-            presentation: presentation
-        )
-    }
-
-    static func installImage(
-        _ image: CGImage,
-        in rootLayer: CALayer,
-        presentation: VideoEntry
-    ) -> Bool {
-        guard let sample = makeStillSampleBuffer(from: image) else { return false }
-        if let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true) {
-            for index in 0 ..< CFArrayGetCount(attachments) {
-                let dictionary = unsafeBitCast(
-                    CFArrayGetValueAtIndex(attachments, index),
-                    to: CFMutableDictionary.self
-                )
-                CFDictionarySetValue(
-                    dictionary,
-                    Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
-                    Unmanaged.passUnretained(kCFBooleanTrue).toOpaque()
-                )
-            }
-        }
-        let layer = AVSampleBufferDisplayLayer()
-        layer.videoGravity = videoGravity(for: presentation.scaling)
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        WallpaperSurfaceGeometry.fit(layer, to: rootLayer)
-        rootLayer.sublayers?.forEach { $0.removeFromSuperlayer() }
-        rootLayer.addSublayer(layer)
-        layer.sampleBufferRenderer.enqueue(sample)
-        RemoteSceneRenderer.updateMediaFraming(presentation, in: rootLayer)
-        WallpaperSurfaceGeometry.layoutContent(rootLayer)
-        CATransaction.commit()
-        CATransaction.flush()
-        return true
     }
 
     static func videoGravity(for scaling: String?) -> AVLayerVideoGravity {
@@ -158,15 +83,6 @@ enum RemoteSceneBridge {
         case "stretch": .resize
         default: .resizeAspectFill
         }
-    }
-
-    private static func safeData(at url: URL) -> Data? {
-        guard let values = try? url.resourceValues(forKeys: [
-            .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey,
-        ]), values.isRegularFile == true, values.isSymbolicLink != true,
-              (values.fileSize ?? Int.max) <= 16 * 1_024
-        else { return nil }
-        return try? Data(contentsOf: url, options: [.mappedIfSafe])
     }
 }
 
@@ -193,6 +109,7 @@ final class RemoteSceneRenderer: @unchecked Sendable {
     private var displayLink: CVDisplayLink?
     private let holdingFrame = OSAllocatedUnfairLock(initialState: false)
     private let firstBlitCompleted = OSAllocatedUnfairLock(initialState: false)
+    @MainActor var onFirstFrame: (@MainActor () -> Void)?
     var hasCompletedFrame: Bool { firstBlitCompleted.withLock { $0 } }
 
     /// Preserve the last presented drawable across sleep. A new context still
@@ -206,14 +123,15 @@ final class RemoteSceneRenderer: @unchecked Sendable {
         if wasHolding && !hold { requestFrame() }
     }
 
-    init?(
+    @MainActor init?(
         surface: IOSurface,
         rootLayer: CALayer,
         scaling: String?,
         displayID: UInt32?,
-        presentation: VideoEntry?
+        presentation: PublishedWallpaper?
     ) {
-        guard surface.width > 0, surface.height > 0,
+        guard (1...16_384).contains(surface.width), (1...16_384).contains(surface.height),
+              surface.width * surface.height <= 100_000_000, surface.bytesPerElement == 4,
               let device = MTLCreateSystemDefaultDevice(),
               let commandQueue = device.makeCommandQueue() else {
             return nil
@@ -297,7 +215,7 @@ final class RemoteSceneRenderer: @unchecked Sendable {
         requestFrame()
     }
 
-    func stop(retainingLastFrame: Bool = false) {
+    @MainActor func stop(retainingLastFrame: Bool = false) {
         let shouldStop = stopped.withLock { value -> Bool in
             guard !value else { return false }
             value = true
@@ -321,7 +239,7 @@ final class RemoteSceneRenderer: @unchecked Sendable {
 
     /// Changes framing and tint on the existing Metal presenter. The display
     /// link, IOSurface, CAContext, and provider process all remain untouched.
-    func updatePresentation(_ presentation: VideoEntry, scaling: String?) {
+    @MainActor func updatePresentation(_ presentation: PublishedWallpaper, scaling: String?) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         Self.applyPresentation(
@@ -388,7 +306,7 @@ final class RemoteSceneRenderer: @unchecked Sendable {
                 commandBuffer.addCompletedHandler { [weak self] buffer in
                     guard buffer.status == .completed, let self,
                           !self.stopped.withLock({ $0 }) else { return }
-                    Lifecycle.queue.async { [weak self] in
+                    DispatchQueue.main.async { [weak self] in
                         guard let self, !self.stopped.withLock({ $0 }), !self.hasCompletedFrame,
                               self.metalLayer.superlayer === self.rootLayer else { return }
                         CATransaction.begin()
@@ -403,7 +321,7 @@ final class RemoteSceneRenderer: @unchecked Sendable {
                         CATransaction.commit()
                         CATransaction.flush()
                         self.firstBlitCompleted.withLock { $0 = true }
-                        WallpaperState.shared.publishHostLiveness()
+                        self.onFirstFrame?()
                     }
                 }
             }
@@ -412,7 +330,7 @@ final class RemoteSceneRenderer: @unchecked Sendable {
         }
     }
 
-    static func updateMediaFraming(_ entry: VideoEntry, in root: CALayer) {
+    @MainActor static func updateMediaFraming(_ entry: PublishedWallpaper, in root: CALayer) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         let transform = framingTransform(entry, in: root.bounds, scaling: entry.scaling)
@@ -428,7 +346,7 @@ final class RemoteSceneRenderer: @unchecked Sendable {
     }
 
     private static func framingTransform(
-        _ presentation: VideoEntry?, in bounds: CGRect, scaling: String?
+        _ presentation: PublishedWallpaper?, in bounds: CGRect, scaling: String?
     ) -> CGAffineTransform {
         WallpaperSurfaceGeometry.framingTransform(
             bounds: bounds, free: scaling == "free",
@@ -439,7 +357,7 @@ final class RemoteSceneRenderer: @unchecked Sendable {
     }
 
     private static func applyPresentation(
-        _ presentation: VideoEntry?,
+        _ presentation: PublishedWallpaper?,
         to contentLayer: WallpaperSceneLayer,
         tintLayer: CALayer,
         in root: CALayer,
@@ -460,7 +378,7 @@ final class RemoteSceneRenderer: @unchecked Sendable {
             .copy(alpha: strength)
     }
 
-    private static func colorAdjustmentFilters(for presentation: VideoEntry?) -> [CIFilter] {
+    static func colorAdjustmentFilters(for presentation: PublishedWallpaper?) -> [CIFilter] {
         WallpaperFilterPipeline.filters(
             forPreset: presentation?.imageFilter ?? "none",
             strength: presentation?.imageFilterStrength ?? 1,
@@ -484,7 +402,10 @@ final class RemoteSceneRenderer: @unchecked Sendable {
         )
     }
 
-    deinit {
+    // The final reference can drop in a display-link callback or at the end
+    // of a blit. Stop on the layer owner's actor so the render queue never
+    // waits on itself and the display link never stops inside its callback.
+    @MainActor deinit {
         stop()
     }
 }

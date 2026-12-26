@@ -22,7 +22,7 @@ struct HostedMediaAcknowledgement: Codable, Hashable, Sendable {
     let isPreview: Bool
 }
 
-/// Immutable state captured under `WallpaperState`'s lock before doing file IO.
+/// Immutable state captured on the main actor before doing file IO.
 /// `revision` is process-local and intentionally not encoded; it only prevents
 /// a delayed writer from replacing a receipt produced by a newer state change.
 struct NativeHostLivenessSnapshot: Sendable {

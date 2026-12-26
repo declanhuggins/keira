@@ -26,7 +26,7 @@ final class KeiraIdentityTests: XCTestCase {
         }
         let license = try String(contentsOf: root.appendingPathComponent("LICENSE"), encoding: .utf8)
         XCTAssertTrue(license.contains("Copyright (c) 2026 Keira contributors"))
-        let mac = try plist("script/Keira-Info.plist")
+        let mac = try plist("script/lib/Keira-Info.plist")
         let mobile = try plist("iOS/Sources/Resources/Info.plist")
         for bundle in [mac, mobile] {
             XCTAssertEqual(bundle["CFBundleDisplayName"] as? String, KeiraBrand.productName)

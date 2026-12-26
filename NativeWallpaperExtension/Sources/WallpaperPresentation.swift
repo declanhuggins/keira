@@ -13,7 +13,7 @@ private final class WallpaperHostingLayer: CALayer {
 /// An owned CAContext's presentation is replaceable; its content root is not.
 /// Video startup tasks and Scene presenters retain the content root, so moving
 /// individual renderer layers to another root would strand those references.
-/// All mutable presentation state is confined to Lifecycle.queue.
+/// All mutable presentation state is confined to the main actor.
 final class WallpaperPresentation: @unchecked Sendable {
     static let layerName = "keira.presentation"
     let contentRoot: CALayer

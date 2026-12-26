@@ -11,7 +11,7 @@ the white circle moves, then use **Refresh presentation 100 times** and verify
 that both coverage and motion persist. Resize the window, move it between displays
 with different backing scales if available, and exercise Pause/Resume and sleep/wake.
 The status label reports the actual renderer timebase, scale, refresh count, and
-last lifecycle event. The fixture runs the production `VideoRenderer`, including
+last lifecycle event. The fixture runs the production `MoviePlayback`, including
 compressed H.264 decode and video-layer configuration, through an actual
 CAContext/CALayerHost. Its host uses WallpaperExtensionKit's origin anchor and
 hosted-context resizing contract. It generates and cleans up its own temporary
@@ -50,8 +50,8 @@ Record the fresh extension PID and `[startup-presentation]` mode/activity; the
 first `[startup-policy]` must reflect that mode and current preferences, without
 requiring a subsequent XPC update to correct stale desktop pause state.
 
-After each event, inspect `extension.log` in the extension's container Documents
-directory. Expect a bounded `[presentation-recovery]` event burst and one settled
+After each event, inspect the unified log with
+`log show --last 5m --predicate 'subsystem == "com.keiraengine.keira.wallpaper-extension"'`. Expect a bounded `[presentation-recovery]` event burst and one settled
 refresh, with the same context ID for a retained surface and the current bounds
 and scale. `transportBounds` must match the content viewport in points;
 `transportPosition` and `transportAnchor` must remain zero, including when a new

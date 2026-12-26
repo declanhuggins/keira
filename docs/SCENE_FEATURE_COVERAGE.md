@@ -1,8 +1,8 @@
 # Scene playback coverage
 
-This map compares the in-tree macOS player with the [Wallpaper Engine editor overview](https://docs.wallpaperengine.io/en/scene/overview.html) and [SceneScript reference](https://docs.wallpaperengine.io/en/scene/scenescript/reference.html). It describes playback of exported projects. A scene can load, animate and still differ from the Windows recording.
+Keira plays exported projects with the features listed below. Follow the links to Wallpaper Engine’s authoring documentation for each feature.
 
-**Supported** means the specific behavior in the row has an implementation and tests. **Partial** identifies limits within a feature family. **Unsupported** means the player has no implementation for that operation. A saved value can keep a layer visible while its script or interaction is missing.
+**Supported** describes the listed behavior. **Partial** means some variants or options are unavailable. **Unsupported** means Keira cannot play that feature. A saved value can keep a layer visible when its script or interaction is missing.
 
 ## Editor features in exported scenes
 
@@ -36,12 +36,3 @@ Script evaluation requires explicit permission. The [bounded Swift interpreter](
 | Other callbacks | Partial | Named puppet animation markers can trigger sound and property timelines on constant positive-rate clips. Destruction, general settings changes, camera events and editor drawing have no handlers. |
 | Language and value types | Partial | Local helpers, bounded loops, numeric smoothing buffers, conditionals, switch statements, break and continue, assignments, selected strings, dates, math and Vec2–Vec4 operations. Transform matrices support component reads and bone translations. General ECMAScript, arbitrary matrix operations, dynamic evaluation, host file access and network access are unavailable. |
 | Built-in modules | Supported | Namespace imports support [WEMath](https://docs.wallpaperengine.io/en/scene/scenescript/reference/module/WEMath.html) angle constants, mixing and smooth steps, and [WEColor](https://docs.wallpaperengine.io/en/scene/scenescript/reference/module/WEColor.html) RGB scaling and HSV conversion. [WEVector](https://docs.wallpaperengine.io/en/scene/scenescript/reference/module/WEVector.html) converts degrees and 2D directions. External module loading is unsupported. |
-
-## Verification backlog
-
-1. **Separate live behavior from saved output.** Record skipped bindings by feature. Test user edits, a resize and a rewind. For clock-driven scenes, match the local day, time zone and day/night interval before comparing frames.
-2. **Check motion and frame cost together.** Compare identical packages at the same dimensions, warmup, timestamps, pointer path and audio state. Inspect masks, composition seams, blur, bloom, particle births and puppet motion. For 120 Hz, measure frame intervals against 8.33 ms and report slow frames separately from averages.
-3. **Extend interaction coverage.** Check button handling and pointer capture, then verify animation markers and permission-aware media updates. Exercise missing inputs, failed frames and rollback.
-4. **Expand asset coverage with fixtures.** Pair unfamiliar material, rig, particle and path layouts with minimal generated tests and matched desktop captures. Keep private recordings outside source control.
-
-Implementation evidence includes the [event parser](../KeiraRenderer/Sources/SceneDrawing/SceneScriptParser.swift), [evaluator](../KeiraRenderer/Sources/SceneDrawing/SceneScriptEvaluator.swift), [binding fallback rules](../KeiraRenderer/Sources/SceneDrawing/SceneValues.swift), [language tests](../KeiraRenderer/Tests/SceneDrawingTests/SceneScriptLanguageTests.swift), [runtime tests](../KeiraRenderer/Tests/SceneDrawingTests/SceneScriptTests.swift) and [renderer checks and comparison procedure](SCENE_RENDERER_COMPONENT.md).

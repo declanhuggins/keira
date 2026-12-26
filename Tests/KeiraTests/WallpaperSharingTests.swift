@@ -358,7 +358,7 @@ extension WallpaperSharingTests {
     func testFinderTypeIsNarrowAndOrdinaryZIPStaysAnImportChoice() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent()
-        let data = try Data(contentsOf: root.appendingPathComponent("script/Keira-Info.plist"))
+        let data = try Data(contentsOf: root.appendingPathComponent("script/lib/Keira-Info.plist"))
         let plist = try XCTUnwrap(PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
         let types = try XCTUnwrap(plist["UTExportedTypeDeclarations"] as? [[String: Any]])
         let documents = try XCTUnwrap(plist["CFBundleDocumentTypes"] as? [[String: Any]])

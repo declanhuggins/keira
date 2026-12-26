@@ -24,7 +24,7 @@ jobs:
         with:
           persist-credentials: false
       - run: ./script/Tests/ReleaseTests.sh
-      - run: python3 -m unittest script/Tests/test_compare_workshop_scenes.py script/Tests/test_recorded_renderer_reference.py
+      - run: python3 -m unittest script/Tests/test_recorded_renderer_reference.py
       - run: npm test --prefix Companion
       - run: node --test script/Tests/app-links.test.mjs
 
@@ -44,8 +44,7 @@ jobs:
         with:
           persist-credentials: false
       - run: xcodebuild -version && ./script/setup.sh
-      - run: python3 -m unittest script/Tests/test_playback_benchmark.py script/Tests/test_profile_desktop_playback.py
       - name: Test native components and build the signed bundles
         env:
           KEIRA_RUNNER: ${{ runner.environment }}
-        run: ./script/check.sh --full
+        run: ./script/test.sh --full

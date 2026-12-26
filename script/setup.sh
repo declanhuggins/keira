@@ -51,7 +51,7 @@ fi
 
 xcrun --sdk macosx --find xcodebuild >/dev/null 2>&1 || fail "Select full Xcode with xcode-select or DEVELOPER_DIR."
 require_command swift "Install the Swift 6 toolchain with Xcode."
-source "$repository_root/script/renderer_selection.sh"
+source "$repository_root/script/lib/renderer_selection.sh"
 select_keira_renderer "$repository_root"
 cmake_minimum=3.15
 if [[ "$RENDERER_MODE" == compatibility ]]; then cmake_minimum=3.25; fi
@@ -70,7 +70,7 @@ version_at_least "$node_version" "20.0" || fail "Node.js 20 or newer is required
 
 cd "$repository_root"
 swift package resolve
-./script/build_scene_renderer.sh prepare
+./script/lib/build_scene_renderer.sh prepare
 swift build
 
 for source_file in Companion/src/*.js Companion/test/*.js; do

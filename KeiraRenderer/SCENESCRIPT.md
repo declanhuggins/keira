@@ -22,8 +22,7 @@ Generated bars can apply the live tint and opacity directly. These
 bindings run with the scene's script budget. They can use
 `init`, `update`, `applyUserProperties`, the scene clock, math, editor
 controls and permitted audio samples. They cannot address a layer, handle
-input, start timers or access `shared` or `localStorage`. See the
-[material tests](Tests/SceneDrawingTests/SceneMaterialScriptTests.swift).
+input, start timers or access `shared` or `localStorage`.
 The cache accepts at most 64 material scripts in total. When the provider
 requests saved values, unsupported material bindings keep their serialized
 value and contribute once to the disabled count. Other asset documents
@@ -159,8 +158,7 @@ sort it and call `destroyLayer` on a later tick. Up to eight definitions and
 32 live instances share the frame's particle and drawing budgets. Each
 instance has a separate start time. Failed ticks publish no changes to
 the particle list. Rewinding clears the list. General model creation and
-arbitrary graph mutations remain unsupported. See the [dynamic layer
-tests](Tests/SceneDrawingTests/SceneScriptDynamicTests.swift).
+arbitrary graph mutations remain unsupported.
 
 A diagnostic `try` block can recover from reading a common property of a
 missing layer by literal name or ID. Its `catch` must contain only
@@ -249,7 +247,7 @@ fail the frame before publishing any of that frame’s script values.
   sample. An already running script retains control of its own property.
   Reads see earlier staged writes, the latest committed script values
   and the current timeline samples. A failed tick discards all staged
-  results. See the [controller tests](Tests/SceneDrawingTests/SceneScriptControllerTests.swift).
+  results.
 - [Image layers](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/IImageLayer.html)
   expose `getEffectCount()` and `getEffect(nameOrIndex)`. The zero-based
   order includes initially hidden effects. Scripts can read an
@@ -263,7 +261,7 @@ fail the frame before publishing any of that frame’s script values.
   translation is applied, for the current tick, before skinning.
   `applyBonePhysicsImpulse` adds velocity to a bounded damped spring.
   It approximates the response without solving authored constraints or
-  collisions. See the [puppet tests](Tests/SceneDrawingTests/ScenePuppetTests.swift).
+  collisions.
 - [Light layers](https://docs.wallpaperengine.io/en/scene/scenescript/reference/class/ILightLayer.html)
   expose the light type and `ILightLayer.TYPE_*` constants. Controllers
   can change intensity, radius, exponent, tube control point, spot cone
@@ -396,8 +394,6 @@ fail the frame before publishing any of that frame’s script values.
 - Empty numeric lists support up to 64 values appended with `push`.
   Audio smoothers can update existing elements by bounded loop index,
   test `Array.isArray` and sum a list with a simple addition reducer.
-  [Buffer tests](Tests/SceneDrawingTests/SceneScriptBufferTests.swift)
-  cover rewinding, size limits and unsupported writes.
 - After audio registration, a declaration may initialize up to 64 numbers
   or empty numeric rows in a single literal of at most 256 bytes. The
   scanner checks every element before treating the table as one data
@@ -409,8 +405,6 @@ fail the frame before publishing any of that frame’s script values.
   64 rows and 32,768 samples per binding. The interpreter recognizes
   side-effect-free loops for nonzero means and peaks excluding one index.
   Frame failures roll back the history along with other script state.
-  [History tests](Tests/SceneDrawingTests/SceneScriptHistoryTests.swift)
-  cover these limits and integer-prefix parsing with `parseInt`.
 - Direct calls can refer to a named top-level helper declared
   anywhere in the same script. The [resize event guide](https://docs.wallpaperengine.io/en/scene/scenescript/reference/event/resizeScreen.html)
   shows this pattern. Helpers see their parameters, their own locals and the
@@ -477,8 +471,7 @@ fail the frame before publishing any of that frame’s script values.
   These callbacks support `switch` on `MediaPlaybackEvent` constants,
   checks against script controls, `Date.now()`, arithmetic, `Math.min`,
   `Math.max` and calls to zero-argument helpers.
-  A track without a known duration has no timeline. See the
-  [interaction tests](Tests/SceneDrawingTests/SceneScriptInteractionTests.swift).
+  A track without a known duration has no timeline.
   The evaluator clears labels when metadata is removed. The same desktop
   opt-in applies. The host reads the player and sends validated data without
   granting scripts access to media controls.
@@ -505,8 +498,7 @@ fail the frame before publishing any of that frame’s script values.
   constant positive rate deliver crossed markers in order, including frame
   zero. Each binding may handle up to 64 crossings per tick within the
   shared instruction budget. Timeline and sound commands commit only
-  after the entire tick succeeds. See the
-  [animation tests](Tests/SceneDrawingTests/SceneScriptAnimationEventTests.swift).
+  after the entire tick succeeds.
 
 ## Resource limits
 
@@ -542,8 +534,7 @@ handles refresh the table once per sample time.
 
 The [public path guide](https://docs.wallpaperengine.io/en/scene/paths/introduction.html)
 describes behavior but leaves the serialized point schema unspecified.
-The following conventions are covered by generated fixtures. They need
-verification with authorized exports.
+Keira accepts the following path layout.
 
 - A `path` object contains `points` and an optional `closed` flag. Points can
   be numeric vectors or objects containing `position`.
@@ -553,6 +544,3 @@ verification with authorized exports.
 - Limits are 256 points per path, 2,048 per scene and 512 across animated
   paths. Progress clamps to the range 0–1. Following a non-parent path,
   deforming a layer along a path, and a shared point timeline are unsupported.
-
-Run the generated fixtures from the repository root with
-`swift test --package-path KeiraRenderer --filter 'SceneScript|ScenePath|SceneBinding'`.

@@ -6,9 +6,7 @@ the name. The Mac app and its executable are both named `Keira`. The packaged
 provider and extension use `KeiraWallpaperProvider` and `KeiraWallpaperExtension`.
 Use `Keira` for the Swift module and shared icon, `KeiraSceneRenderer` for
 the bundled helper and `Keira` in type names, functions and license notices.
-Keep signed identifiers stable. The installer
-normalizes Library folder casing on case-insensitive volumes. Existing data on
-case-sensitive volumes stays in its original directory. The primary domain is
+Keep signed identifiers stable. The primary domain is
 [keiraengine.com](https://keiraengine.com). The app opens stable links on
 [app.keiraengine.com](https://app.keiraengine.com/) for [updates](https://app.keiraengine.com/updates),
 [help](https://app.keiraengine.com/help), [support](https://app.keiraengine.com/support)
@@ -52,13 +50,7 @@ Keira owns these user-visible locations:
 - `%LOCALAPPDATA%\Keira Companion` on Windows
 - `Application Support/Keira` inside the iOS application container
 
-The live updater normalizes the case of existing Library directories,
-the shader cache and the installed screen saver on case-insensitive volumes.
-It preserves distinct paths on case-sensitive volumes. New bundles use
-`KeiraAbsoluteSceneFraming` and the title-case provider marker. The host
-can read the earlier spellings from existing providers. Keep the lowercase
-reverse-DNS identifiers, environment variables and compiler flags stable.
-Recreate any Shortcuts made with prerelease iOS action identifiers.
+On case-sensitive volumes, Keira checks for an existing Library directory under the older capitalization before creating a new one. Keep reverse-DNS identifiers, environment variables and compiler flags stable.
 
 The application does not ship aliases for another product identity. Changing
 any identifier above is a coordinated signing and data-boundary change and must
@@ -82,18 +74,9 @@ Both are signed by the same team and verified independently. This split is a
 lifecycle boundary: replacing or relaunching Keira never changes the signed
 container that WallpaperAgent is actively serving.
 
-Build-only artifacts remain under `dist/`. On launch, Keira requires PluginKit
-to report exactly one provider at the stable provider-host path. A healthy
-record is queried without mutation. Host-only updates fingerprint and discard
-the redundant staged provider, then verify that the exact provider PID survives
-the Keira quit/install/relaunch cycle. If provider code changed while it is
-active, the signed provider update remains pending until the process exits
-naturally, unless an explicit `--restart-provider` requests termination of
-the verified extension. When dormant, the updater replaces and registers the provider before
-arming bounded receipt recovery. An already-installed
-`~/Library/Screen Savers/Keira.saver` is refreshed only when its bytes changed.
+Build-only artifacts remain under `dist/`. The [Mac distribution workflow](MAC_RELEASES.md) packages the separately notarized provider inside Keira. Keira verifies the archive and the signing identities before installing the provider. Updates wait for an active provider to exit.
 
-The [Mac distribution workflow](MAC_RELEASES.md) uses a notarized ZIP and an optional signed Sparkle feed. The experimental provider remains a separate development install. There is no app group, login-item helper or LaunchAgent. Launch at login
+There is no app group, login-item helper or LaunchAgent. Launch at login
 uses `SMAppService.mainApp` from the main app. New distribution surfaces must
 use the Keira identities above.
 

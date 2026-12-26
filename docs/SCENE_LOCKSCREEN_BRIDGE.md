@@ -22,7 +22,7 @@ entry, token and provider PID. Missing acknowledgements trigger up to four
 wake requests with increasing delays. Unlock, pause and sleep cancel recovery.
 These checks never change the user's provider selection.
 
-## What is implemented
+## Playback by format
 
 | Project | macOS 14+ public saver | macOS 26+ private extension |
 | --- | --- | --- |
@@ -77,15 +77,10 @@ record, setup remains complete across app updates, computer restarts, and
 WallpaperAgent relaunches. WallpaperAgent may recreate the extension process
 later than Keira's startup restore; that temporary lack of a live receipt is
 automatic host reacquisition, not a reason to repeat the tile selection.
-The live updater replaces only the visible Keira host during ordinary app
-updates. It leaves the provider's signed containing app and PluginKit record
-untouched, then verifies the exact provider PID remains alive after Keira
-relaunches. A changed provider payload is retained as a pending signed update
-while the old provider is active. Once it exits naturally, a later update run
-installs the provider and verifies its canonical registration. The next launch
-consumes the update marker after checking registration and requesting an
-in-place catalog and selection refresh if the selected provider has no live
-surface. A provider that starts later reads the committed catalog on launch.
+The distributed app carries a separately notarized provider archive. Keira
+verifies its digest, build number, bundle identifiers and signing team before
+installation. When the installed provider is active, an update waits until a
+later installation attempt after that process exits.
 There is no acquisition deadline for retaining the user's selection. Keira
 never restarts WallpaperAgent or force-registers a healthy path on launch.
 Provider implementations must keep the live receipt/catalog contract
@@ -190,12 +185,12 @@ and the wallpaper extension can restart independently; reusing an existing
 entry must never leave WallpaperAgent attached to a descriptor containing a
 dead provider PID or stale IOSurface.
 
-Both providers can publish a live IOSurface. The Swift helper checks the
+The Swift helper checks the
 managed entry UUID, exact display suffix and matching request token before
 publishing the first complete frame. It uses the surface ID as the nonzero
 v1 context key. Only the extension owns the Core Animation tree shown by
 WallpaperAgent. A failed attachment still triggers the host's bounded desktop
-fallback. Physical Lock Screen playback requires separate acceptance testing.
+fallback.
 
 The entry token correlates a local request with its provider. It does not
 protect globally addressable surface IDs from other local processes.
@@ -221,20 +216,9 @@ Spanning stays on the desktop window path. Independent lock-screen content
 selection per monitor and physical multi-display sleep/wake behavior are still
 unverified.
 
-## Build and operational requirements
+## Packaging
 
-- macOS 26 or later for the private extension path;
-- full Xcode with the macOS 26 SDK or later to build the `.appex`;
-- a consistently signed containing app and extension for distribution;
-- the bundled `KeiraSceneRenderer.app` for live Scene handoff; and
-- runtime verification on every macOS release Keira claims to support.
-
-`./script/build_and_run.sh` builds, validates, signs, and embeds the extension
-when the required SDK is available. `NativeWallpaperExtension/script/build.sh`
-builds it directly. Removing the extension or encountering a private API/store
-failure does not disable `Keira.saver` or public system-image synchronization.
-
-## Attribution
-
-The [licensing guide](../LICENSING.md) records the extension's MIT
-attribution. The private remote-context contract can change between releases.
+The [Mac build](DEVELOPMENT.md) signs the extension inside its own provider app.
+The [release workflow](MAC_RELEASES.md) notarizes the provider separately.
+The [extension guide](../NativeWallpaperExtension/README.md) describes its
+implementation. See [licensing](../LICENSING.md) for distribution terms.

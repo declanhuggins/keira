@@ -36,6 +36,7 @@ if [[ ! -d "$PROVIDER_HOST" ]]; then
   exit 0
 fi
 
+cmp "$(dirname "$0")/../../LICENSE" "$EXTENSION_BUNDLE/Contents/Resources/LICENSE" || fail "missing or incorrect provider license"
 [[ -x "$PROVIDER_EXECUTABLE" ]] || fail "provider host executable is missing"
 [[ "$(plutil -extract CFBundleExecutable raw "$PROVIDER_PLIST")" == KeiraWallpaperProvider ]] ||
   fail "provider process name must use Keira casing"

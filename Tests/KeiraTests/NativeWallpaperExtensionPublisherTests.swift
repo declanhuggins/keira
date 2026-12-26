@@ -832,7 +832,7 @@ final class NativeWallpaperExtensionPublisherTests: XCTestCase {
         XCTAssertTrue(publisherSource.contains("case selected"))
 
         let buildScript = try String(
-            contentsOf: repositoryRoot.appendingPathComponent("script/build_and_run.sh"),
+            contentsOf: repositoryRoot.appendingPathComponent("script/build.sh"),
             encoding: .utf8
         )
         XCTAssertFalse(buildScript.contains("pkill -x"))
@@ -848,36 +848,8 @@ final class NativeWallpaperExtensionPublisherTests: XCTestCase {
         )
         XCTAssertFalse(runtimeManagerSource.contains("Darwin.kill(runningProcess.processIdentifier, SIGKILL)"))
         XCTAssertTrue(runtimeManagerSource.contains("providerTerminationTimedOut"))
-
-        let settingsProviderSource = try String(
-            contentsOf: repositoryRoot.appendingPathComponent(
-                "NativeWallpaperExtension/Sources/SettingsProvider.swift"
-            ),
-            encoding: .utf8
-        )
-        XCTAssertTrue(settingsProviderSource.contains("library.refreshActiveSelectionEntry()"))
-        XCTAssertFalse(settingsProviderSource.contains("library.scan()"))
-        XCTAssertTrue(settingsProviderSource.contains("items: [item]"))
-        XCTAssertTrue(settingsProviderSource.contains("id: identifier"))
-        XCTAssertTrue(settingsProviderSource.contains(#"let keiraCurrentChoiceIdentifier = "com.keiraengine.keira.current""#))
-        XCTAssertTrue(settingsProviderSource.contains(#"localizedName: "Keira""#))
-        XCTAssertTrue(settingsProviderSource.contains("disposability: .none"))
-        XCTAssertTrue(settingsProviderSource.contains("files: [mediaURL]"))
-        XCTAssertTrue(settingsProviderSource.contains("configuration: Data(entry.id.utf8)"))
-        XCTAssertTrue(settingsProviderSource.contains("screenSaver: viewModel"))
-        XCTAssertTrue(settingsProviderSource.contains(
-            "GroupID(id: \"com.keiraengine.keira.live-wallpapers\")"
-        ))
-        XCTAssertFalse(settingsProviderSource.contains("screenSaver: nil"))
-        let videoLibrarySource = try String(
-            contentsOf: repositoryRoot.appendingPathComponent(
-                "NativeWallpaperExtension/Sources/VideoLibrary.swift"
-            ),
-            encoding: .utf8
-        )
-        XCTAssertTrue(videoLibrarySource.contains("validatedThumbnailURL"))
-        XCTAssertTrue(videoLibrarySource.contains("makeVideoPlaceholder"))
-        XCTAssertTrue(videoLibrarySource.contains("isSymbolicLinkKey"))
+        // WallpaperCatalogTests decodes the real Settings models with
+        // WallpaperExtensionKit and checks the publication in a temporary store.
     }
 
     func testDevelopmentSigningDoesNotRequireDistributionTimestamp() throws {
@@ -888,7 +860,7 @@ final class NativeWallpaperExtensionPublisherTests: XCTestCase {
             .deletingLastPathComponent()
 
         for path in [
-            "script/build_and_run.sh",
+            "script/build.sh",
             "NativeWallpaperExtension/script/build.sh",
         ] {
             let buildScript = try String(

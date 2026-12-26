@@ -4,7 +4,7 @@ import tarfile
 import tempfile
 import unittest
 from pathlib import Path
-from script import source_archive as archive
+from script.lib import source_archive as archive
 
 
 class PackagingTests(unittest.TestCase):
@@ -16,6 +16,14 @@ class PackagingTests(unittest.TestCase):
                 self.assertNotRegex((archive.ROOT / name).read_text(), r"\bKEIRA\b", name)
             if Path(name).suffix in {".swift", ".h", ".m", ".mm"}:
                 self.assertNotRegex((archive.ROOT / name).read_text(), declaration, name)
+
+    def test_current_provider_ships_with_keira_notice(self):
+        names = set(archive.source_paths(archive.ROOT))
+        self.assertIn("NativeWallpaperExtension/Sources/HostedSurface.swift", names)
+        self.assertEqual({name for name in names if Path(name).name.endswith("LICENSE")}, {"LICENSE"})
+        self.assertFalse(any(name.startswith("HistoricalNotices/") for name in names))
+        with self.assertRaisesRegex(ValueError, "Incomplete MIT notice"):
+            archive.validate("LICENSE", b"MIT License Copyright (c) someone else Permission is hereby granted AS IS")
 
     def test_deterministic_source_and_mode(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -32,10 +32,10 @@ struct WallpaperChoiceRequest: Sendable {
             }
         }
         isCurrent = identifier == keiraCurrentChoiceIdentifier
-        if let identifier, PathSafety.isValidEntryID(identifier) {
+        if let identifier, PublicationStore.validID(identifier) {
             entryID = identifier
         } else if (isCurrent || identifier == nil), let configuration, configuration.count == 36,
-           let id = String(data: configuration, encoding: .utf8), PathSafety.isValidEntryID(id) {
+           let id = String(data: configuration, encoding: .utf8), PublicationStore.validID(id) {
             entryID = id
         } else {
             entryID = nil

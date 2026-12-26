@@ -6,7 +6,8 @@ version="${1:-}"
 if ! [[ "$version" =~ ^(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]?)\.(0|[1-9][0-9]?)$ && "$version" != 0.0.0 ]]; then
   echo 'Expected a release version such as 0.1.0 (up to 999.99.99).' >&2; exit 2
 fi
-build=$(( BASH_REMATCH[1]*10000 + BASH_REMATCH[2]*100 + BASH_REMATCH[3] + 1 ))
+# Reserve builds 1–9 for earlier provider builds. The installer only upgrades.
+build=$(( BASH_REMATCH[1]*10000 + BASH_REMATCH[2]*100 + BASH_REMATCH[3] + 10 ))
 if [[ "${2:-}" == --print-build ]]; then echo "$build"; exit 0; fi
 [[ "$(uname -m)" == arm64 && "${KEIRA_SIGNING_IDENTITY:-}" == "Developer ID Application: "* ]] ||
   { echo 'Requires Apple silicon and a Developer ID Application identity.' >&2; exit 1; }
@@ -27,8 +28,8 @@ export KEIRA_RELEASE_VERSION="$version" KEIRA_RELEASE_BUILD="$build"
 out="$PWD/dist/release-$version"
 mkdir -p dist
 mkdir "$out"
-python3 script/source_archive.py
-./script/build_and_run.sh --release --staged --build-only
+python3 script/lib/source_archive.py
+./script/build.sh --release --staged --build-only
 app="$PWD/dist/Keira.app"
 [[ ! -e "$app" ]] || { echo 'Use a fresh distribution directory.' >&2; exit 1; }
 mv dist/Keira-staged.app "$app"
@@ -96,7 +97,7 @@ extracted="$unpacked/provider/KeiraWallpaperProvider.app"
 xcrun stapler validate "$extracted"
 spctl --assess --type execute --verbose=4 "$extracted"
 if [[ "$with_updates" == 1 ]]; then
-  sparkle="$(./script/prepare_sparkle.sh)"
+  sparkle="$(./script/lib/prepare_sparkle.sh)"
   printf '%s\n' "$key" | "$sparkle/bin/generate_appcast" --ed-key-file - --maximum-deltas 0 \
     --download-url-prefix "https://github.com/declanhuggins/keira/releases/download/v$version/" "$out"
   printf '%s\n' "$key" | "$sparkle/bin/sign_update" --verify --ed-key-file - "$out/appcast.xml"
@@ -105,7 +106,7 @@ if [[ "$with_updates" == 1 ]]; then
   grep -Fq "v$version/$(basename "$archive")" "$out/appcast.xml"
 fi
 (
-  python3 script/source_archive.py --prefix "Keira-$version" --output "$out/Keira-$version-source.tar.gz"
+  python3 script/lib/source_archive.py --prefix "Keira-$version" --output "$out/Keira-$version-source.tar.gz"
   cd "$out"
   files=(*.zip *.tar.gz)
   if [[ "$with_updates" == 1 ]]; then files+=(appcast.xml); fi

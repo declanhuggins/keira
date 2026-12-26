@@ -12,19 +12,12 @@ final class WallpaperLifecycleObserver: @unchecked Sendable {
         let workspace = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.screensDidSleepNotification, NSWorkspace.willSleepNotification] {
             observe(name, on: workspace) { _ in
-                WallpaperState.shared.isDisplayAsleep = true
-                KeiraWallpaperExtension.recomputeAndApplyPolicy()
-                extensionLog("[Extension] Display/system sleep")
+                MainActor.assumeIsolated { WallpaperProvider.shared.sleep(true) }
             }
         }
         for name in [NSWorkspace.screensDidWakeNotification, NSWorkspace.didWakeNotification] {
             observe(name, on: workspace) { _ in
-                WallpaperState.shared.isDisplayAsleep = false
-                Lifecycle.queue.async {
-                    WallpaperState.shared.displayConfigurationChanged(reason: "wake")
-                }
-                KeiraWallpaperExtension.recomputeAndApplyPolicy()
-                extensionLog("[Extension] Display/system wake")
+                MainActor.assumeIsolated { WallpaperProvider.shared.sleep(false) }
             }
         }
         let result = CGDisplayRegisterReconfigurationCallback(Self.displayChanged, nil)
@@ -34,19 +27,10 @@ final class WallpaperLifecycleObserver: @unchecked Sendable {
         }
         let distributed = DistributedNotificationCenter.default()
         observe(.init("com.apple.screenIsLocked"), on: distributed) { _ in
-            WallpaperState.shared.isScreenLocked = true
-            Lifecycle.queue.async {
-                for (key, context) in WallpaperState.shared.activeContexts() where !context.isPreview {
-                    WallpaperState.shared.requestPresentationRecovery(for: key, reason: "screen-lock")
-                }
-            }
-            KeiraWallpaperExtension.recomputeAndApplyPolicy()
-            extensionLog("[Extension] Screen locked")
+            MainActor.assumeIsolated { WallpaperProvider.shared.lock(true) }
         }
         observe(.init("com.apple.screenIsUnlocked"), on: distributed) { _ in
-            WallpaperState.shared.isScreenLocked = false
-            KeiraWallpaperExtension.recomputeAndApplyPolicy()
-            extensionLog("[Extension] Screen unlocked — recomputed policy")
+            MainActor.assumeIsolated { WallpaperProvider.shared.lock(false) }
         }
     }
 
@@ -59,8 +43,8 @@ final class WallpaperLifecycleObserver: @unchecked Sendable {
 
     private static let displayChanged: CGDisplayReconfigurationCallBack = { display, flags, _ in
         guard !flags.contains(.beginConfigurationFlag), !flags.isEmpty else { return }
-        Lifecycle.queue.async {
-            WallpaperState.shared.displayConfigurationChanged(displayID: display, reason: "display-reconfigured")
+        DispatchQueue.main.async {
+            WallpaperProvider.shared.displaysChanged(display, reason: "display-reconfigured")
         }
     }
 

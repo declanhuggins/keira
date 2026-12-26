@@ -2,7 +2,7 @@
 
 [Install Keira](../README.md#get-keira) · [Wallpaper compatibility](COMPATIBILITY.md) · [Get help](../README.md#support)
 
-To try Keira without Steam, turn on **Show macOS wallpapers** in **Settings → General**, choose a built-in wallpaper in the Library and press **⌘Return**. You can also [import a video](LOCAL_VIDEO.md).
+To try Keira without Steam, choose a built-in wallpaper in the Library and press **⌘Return**. If the Library doesn’t show Apple’s wallpapers, turn on **Show macOS wallpapers** in **Settings → General**. You can also [import a video](LOCAL_VIDEO.md).
 
 Already using Keira? [Customize a wallpaper](#preview-and-customize-a-wallpaper) · [Set up displays](#wallpapers-on-each-display) · [Check for updates](STEAM_DOWNLOADS.md#checking-for-updates)
 

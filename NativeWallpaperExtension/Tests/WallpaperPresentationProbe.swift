@@ -4,22 +4,7 @@ import AppKit
 import AVFoundation
 import QuartzCore
 
-// Stub process services only. VideoRenderer and presentation code are production.
-final class WallpaperState: Sendable {
-    static let shared = WallpaperState()
-    func markRendererUnready(_ renderer: VideoRenderer) { extensionLog("Renderer lost readiness") }
-}
-enum PowerMonitor {
-    struct PowerState {
-        var thermalState: ProcessInfo.ThermalState = .nominal
-        var isOnBattery = false
-        var batteryLevel = 100
-        var isGameModeActive = false
-        var displayBrightness: Float = 1
-        static let brightnessPauseThreshold: Float = 0.05
-    }
-}
-func traceLog(_ message: String) {}
+// Stub process services only. MoviePlayback and presentation code are production.
 func extensionLog(_ message: String) { print(message) }
 private struct LayerReference: @unchecked Sendable { let value: CALayer }
 
@@ -47,7 +32,7 @@ private struct LayerReference: @unchecked Sendable { let value: CALayer }
     let content = CALayer()
     var host: CALayer?
     var presentation: WallpaperPresentation?
-    var renderer: VideoRenderer?
+    var renderer: MoviePlayback?
     let status = NSTextField(labelWithString: "Preparing generated H.264 clip…")
     var refreshButton: NSButton!
     var pauseButton: NSButton!
@@ -93,7 +78,7 @@ private struct LayerReference: @unchecked Sendable { let value: CALayer }
         self.host = host
         layoutSurface()
         presentation = WallpaperPresentation(contentRoot: content)
-        guard let remote = CAContext.remoteContext(withOptions: ["displayId": CGMainDisplayID()]) as? CAContext,
+        guard let remote = CAContext.remoteContext(withOptions: ["displayId": CGMainDisplayID()]),
               remote.contextId != 0 else { fail("Cannot create remote context"); return }
         self.remote = remote
         remote.layer = presentation!.hostingRoot
@@ -111,7 +96,10 @@ private struct LayerReference: @unchecked Sendable { let value: CALayer }
                 let movie = directory.appendingPathComponent("generated-motion.mov")
                 try await Self.makeMovie(at: movie)
                 try Task.checkCancellation()
-                let renderer = try await VideoRenderer.create(rootLayer: root.value, videoURL: movie, videoGravity: .resize)
+                let renderer = try await MoviePlayback(url: movie)
+                renderer.layer.videoGravity = .resize
+                WallpaperSurfaceGeometry.fit(renderer.layer, to: root.value)
+                root.value.addSublayer(renderer.layer)
                 if Task.isCancelled { renderer.stop(); return }
                 self.renderer = renderer
                 try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in

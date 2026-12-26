@@ -1,18 +1,5 @@
 import Foundation
 
-// Isolate policy evaluation from IORegistry, persisted preferences and the
-// actual login session. The request decoder and playback policy are production.
-enum PowerMonitor {
-    struct PowerState {
-        var thermalState: ProcessInfo.ThermalState = .nominal
-        var isOnBattery = false
-        var batteryLevel = 100
-        var isGameModeActive = false
-        var displayBrightness: Float = 1
-        static let brightnessPauseThreshold: Float = 0.05
-    }
-}
-
 @main struct WallpaperStartupTests {
     enum Mode { case locked, `default`, idle }
     enum Activity { case active, suspended(reason: String) }
@@ -24,6 +11,7 @@ enum PowerMonitor {
 
     static func main() async throws {
         try await WallpaperCatalogTests.run()
+        try await ProviderTests.run()
         testColdLockScreenStartsWithoutNotification()
         testPreviewCannotSeedPlaybackState()
         testMissingFieldsPreserveState()
@@ -136,14 +124,9 @@ enum PowerMonitor {
         thermal: ProcessInfo.ThermalState = .nominal,
         battery: Int = 100
     ) -> PlaybackPolicy {
-        PlaybackPolicy.compute(
-            presentationMode: state.mode, activityState: state.activity,
-            isScreenLocked: state.isScreenLocked, isDisplayAsleep: state.isDisplayAsleep,
-            userPaused: userPaused, alwaysPauseDesktop: true,
-            alwaysPauseLockScreen: alwaysPauseLockScreen,
-            pauseWhenOccluded: true, desktopOccluded: true,
-            thermalState: thermal, isOnBattery: false, batteryLevel: battery,
-            isGameModeActive: false
-        )
+        MotionPreferences(userPaused: userPaused, alwaysPauseDesktop: true,
+                          alwaysPauseLockScreen: alwaysPauseLockScreen,
+                          pauseWhenOccluded: true, desktopOccluded: true)
+            .policy(for: 1, context: state, power: PowerReading(thermalState: thermal, batteryLevel: battery))
     }
 }

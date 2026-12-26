@@ -51,7 +51,7 @@ jobs:
         run: |
           set -euo pipefail
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
-            python3 script/release_notes.py "$VERSION" --updates "$KEIRA_WITH_SPARKLE" > "$RUNNER_TEMP/notes.md"
+            python3 script/lib/release_notes.py "$VERSION" --updates "$KEIRA_WITH_SPARKLE" > "$RUNNER_TEMP/notes.md"
       - name: Sign, notarize, staple and verify the Mac application
         env:
           CERTIFICATE: ${{ secrets.DEVELOPER_ID_P12_BASE64 }}

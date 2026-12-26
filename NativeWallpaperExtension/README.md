@@ -18,7 +18,7 @@ The script signs with the first available Apple Development identity.
 Use `KEIRA_SIGNING_IDENTITY` to choose a different identity or set it to
 `-` for an ad hoc build. The Xcode project leaves the team unset.
 
-`script/build_and_run.sh` places and signs the resulting extension inside
+`script/build.sh` places and signs the resulting extension inside
 the independently signed `KeiraWallpaperProvider.app/Contents/Extensions`.
 Distribution builds notarize and staple the provider separately, then package
 it inside Keira before signing and notarizing the main app. Keira installs
@@ -30,13 +30,11 @@ matching Xcode's signed build output; omitting it causes WallpaperAgent to
 register but skip the provider. Developer builds intentionally omit a secure
 timestamp because Apple Development identities do not reliably receive one;
 Developer ID/distribution signatures retain timestamping for Gatekeeper and
-notarization. The live installer keeps the containing app at
+notarization. Keira keeps the containing app at
 `~/Library/Application Support/Keira/KeiraWallpaperProvider.app`, preserves a healthy same-path
 PluginKit registration, and does not touch that container during host-only
-updates. Run `./script/update_live.sh --restart-provider` once to migrate an active
-installation from `/Applications`. The updater verifies the old bundle and waits
-for the extension to exit before moving it. After migration, the same flag
-requests a restart only when the staged extension has changed.
+updates. Keira defers provider upgrades while the extension is in use.
+See [Mac releases](../docs/MAC_RELEASES.md) for distribution checks.
 The app-side publisher is
 `Sources/Keira/Services/NativeWallpaperExtensionPublisher.swift`.
 
@@ -90,9 +88,8 @@ surface. Manual and power-safety pauses continue to apply in both contexts.
 
 Cold launch also reads presentation mode and activity from the initial creation
 request, before preparing any renderer. The process does not need to have
-received an earlier lock notification or wait for a later update. Each video
-evaluates the current playback policy after its first frame is enqueued and
-before reporting acquisition readiness, then checks again after installation
+received an earlier lock notification or wait for a later update. Each movie samples the latest playback policy after its first frame is
+enqueued and again when the main actor installs its layer
 to catch events during asynchronous preparation. All video policy paths retain
 per-display manual pauses. Settings previews cannot seed global lock state.
 Run `./NativeWallpaperExtension/script/test_startup.sh` for the hermetic request,
@@ -111,17 +108,23 @@ XPC session before the desktop can acquire its surface.
 `WallpaperSnapshotXPC` must use its native `NSSecureCoding` implementation.
 Changing the encoder's Objective-C class at runtime caused undecodable
 snapshots (Cocoa error 4101). Keira validates the native encoder method,
-secure-coding conformance and `rawValue` ivar bounds at startup.
-Picture/video surfaces are isolated per WallpaperAgent surface. A live Scene
-provider currently exports only one remote context, so simultaneous Scene
-rendering on multiple displays/Spaces remains experimental. See
+secure-coding conformance and single-reference layout before creating each snapshot.
+Picture/video surfaces are isolated per WallpaperAgent surface. A live Scene can publish a separate IOSurface for each display. Physical multi-display and Spaces behavior remains experimental. See
 [`docs/SCENE_LOCKSCREEN_BRIDGE.md`](../docs/SCENE_LOCKSCREEN_BRIDGE.md).
 
-The extension adapts [Phosphene](https://github.com/kageroumado/phosphene)
-by kageroumado, including the native snapshot encoding fix in `edba741`.
-The Xcode target bundles the [original MIT notice](PHOSPHENE-LICENSE) and
-[Keira's MIT notice](../LICENSE) in the extension's `Contents/Resources`.
-The build verifies both files byte for byte after signing.
+## Keira provider
+
+`WallpaperEndpoint` exposes the selectors on the loaded system protocol.
+Before exposing the service, Keira verifies the peer's Apple signature using
+the connection's audit token. Missing or invalid credentials reject the
+connection. ExtensionFoundation can supply a service-backed connection on
+which the libxpc signing-requirement setter crashes. `WallpaperKit`
+uses the system's secure decoders for context IDs and the one-tile catalog.
+`WallpaperProvider` coordinates the main-actor surface table, power and lock
+events and host receipts. Each `HostedSurface` owns a remote context, its
+pending acquisitions, movie clock and Scene presenter. `PublicationStore`
+reads only validated local generations. The extension ships [Keira's MIT
+license](../LICENSE), checked byte for byte after signing.
 
 Remote surfaces refresh their display-local bounds and backing scale on every
 acquire, including same-wallpaper reuse after login or wake. Video and fallback
@@ -133,9 +136,7 @@ Lock Screen and wake presentation updates also reconcile geometry for the exact
 WallpaperID, even when WallpaperAgent reuses its context without an acquire.
 An explicit request destination takes priority; mode-only live updates use the
 assigned display's current point size and backing scale. Preview surfaces never
-inherit full-display geometry. `[geometry]` log entries record the before/after
-frame and scale so Lock Screen recovery can be verified independently of the
-host's desktop window.
+inherit full-display geometry.
 
 Display-derived geometry obtains backing scale from the current display mode's
 backing pixel dimensions divided by that same mode's logical dimensions. The
@@ -197,22 +198,18 @@ They do not establish correctness of the OS compositor. Before shipping a build,
 complete the real-host acceptance checks in
 [`Tests/LOCKSCREEN_ACCEPTANCE.md`](Tests/LOCKSCREEN_ACCEPTANCE.md).
 
-Playback policy, clock, reader and pause-animation state share the renderer's
-serial queue. Resume restores normal clock speed even when an interrupted
-pause animation has not reached its paused flag; repeated hard sleep/wake
-commands also supersede partial animations. Generation guards reject cancelled
-animation/deep-pause timer callbacks. The hermetic AVFoundation regression
-checks generate a temporary video and exercise the actual renderer and control
-timebase, including interrupted ramps, concurrent policy updates, hard sleep,
-first-frame policy, repeated fresh starts, and commands after release. Deferred
-loop and error callbacks carry the reader identity and check that playback is
-still running, so callbacks queued before shutdown or decoder replacement
-cannot restart a cancelled reader. The regression harness also replays a queued
-loop continuation after release. Run the checks with
-`./NativeWallpaperExtension/script/test_video_renderer.sh`; the full project
-check includes them.
+## Video playback
 
-Video layers use AVFoundation's default compositing behavior. Acquisition
-waits for the first enqueued frame. Test compositor changes with the
-production `VideoRenderer`, compressed video and a resizing hosted context.
-An uncompressed sample alone does not exercise that path.
+Each surface has its own playback clock. The decoder requests 10-bit YUV for
+HDR tracks and sources with more than eight bits per component. Other movies
+use 8-bit YUV. Acquisition waits for the first frame before reporting success.
+
+A pause freezes the clock. After 30 seconds Keira releases the asset reader
+and discards queued frames while keeping the displayed frame. Resume seeks
+to the paused position in the clip and preserves the display timeline across
+loops. A short pause can resume without reopening the movie.
+
+Run `./NativeWallpaperExtension/script/test_video_renderer.sh` to exercise
+the production decoder with a generated H.264 movie. The tests cover first
+frame policy, interrupted fades, sustained pauses, loop timing and shutdown.
+Check visible results with the [hosted presentation probe](Tests/LOCKSCREEN_ACCEPTANCE.md).

@@ -77,7 +77,6 @@ trap cleanup EXIT
   "$PRODUCT"
 /usr/bin/codesign --verify --strict "$PRODUCT"
 /usr/bin/cmp "$ROOT_DIR/../LICENSE" "$PRODUCT/Contents/Resources/LICENSE"
-/usr/bin/cmp "$ROOT_DIR/PHOSPHENE-LICENSE" "$PRODUCT/Contents/Resources/PHOSPHENE-LICENSE"
 /usr/bin/plutil -extract CFBundleDisplayName raw "$PRODUCT/Contents/Info.plist" \
   | /usr/bin/grep -qx 'Keira Wallpaper Extension'
 /usr/bin/plutil -extract EXAppExtensionAttributes.EXExtensionPointIdentifier raw "$PRODUCT/Contents/Info.plist" \

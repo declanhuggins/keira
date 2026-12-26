@@ -15,7 +15,7 @@ Choose **Wallpaper → Preview in New Window** (⇧⌘P), or Control-click a lib
 
 **Wallpaper → Start Interactive Saver** opens the selected wallpaper on the active display in an unlocked app window. Press Escape or switch apps to leave. Enable interaction in playback settings for pointer-responsive Scenes. Only events in the preview window are forwarded to that Scene. Web content stays inside the local WebKit host. Audio capture and media integration stay off in previews.
 
-This mode does not lock the Mac, intercept system unlock input or start on an idle timer. [Keira.saver](../ScreenSaver/README.md) still loops muted video and shows image fallbacks for Web and Scene content. The experimental macOS 26 provider can mirror a live Scene separately. Keep the macOS lock timeout configured normally.
+This mode does not lock the Mac, intercept system unlock input or start on an idle timer. [Keira.saver](../ScreenSaver/README.md) still loops muted video and shows image fallbacks for Web and Scene content. The [Lock Screen provider](MAC_GUIDE.md#screen-saver-and-lock-screen) can mirror a live Scene separately. Keep the macOS lock timeout configured normally.
 
 ## Phone exports from Mac
 
@@ -31,5 +31,5 @@ Select a wallpaper and choose **Wallpaper → Automate**. Review or remove assig
 - Sunrise and sunset use the [NOAA solar equations](https://gml.noaa.gov/grad/solcalc/solareqns.PDF) with a location saved on this Mac. Choose **Use Current Location** for a one-time approximate location, search Apple Maps for a city, or enter coordinates offline. City searches do not require location permission. The app evaluates changes about once a minute and after wake.
 - Appearance rules follow macOS light and dark appearance while Keira runs. If both triggers change together, daylight has priority.
 - In **System Settings → Focus**, add Keira as a Focus Filter and choose a wallpaper. A Focus overrides Space changes. When Focus ends Keira restores the active Space or previous wallpaper unless another wallpaper was chosen manually.
-- **Assign to This Space Until Quit** uses AppKit's active Space notification and a transparent marker window for this session. It re-applies a wallpaper on desktop changes. It does not change persistent system Space records or render multiple independent desktops simultaneously. Assignments reset on app restart. Test individual monitor setups separately.
+- **Assign to This Space Until Quit** uses AppKit's active Space notification and a transparent marker window for this session. It re-applies a wallpaper on desktop changes. It does not change persistent system Space records or render multiple independent desktops simultaneously. Assignments reset on app restart.
 - **Set Keira Wallpaper**, **Pause or Resume Keira** and **Next Keira Wallpaper** are App Shortcuts. Use the Shortcuts app, Siri or Spotlight after the system indexes the installed app. Try “Next wallpaper in Keira” with a collection playing. The app exposes a query for eligible wallpapers. It does not index the entire library as Spotlight files.

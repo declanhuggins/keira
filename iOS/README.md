@@ -208,7 +208,7 @@ Requirements are a full Xcode 27 installation and the iOS 27 SDK. The project
 deploys to iOS 26 or newer and has a checked-in shared scheme:
 
 ```sh
-./script/build_ios.sh
+./script/lib/build_ios.sh
 ```
 
 That command runs the portable `KeiraCore` Swift package tests, compiles the app

@@ -10,7 +10,7 @@ fi
 app_bundle=$1
 mode="${2:-}"
 if [[ -z "$mode" ]]; then
-  source "$(dirname "$0")/../renderer_selection.sh"
+  source "$(dirname "$0")/../lib/renderer_selection.sh"
   select_keira_renderer "$(cd "$(dirname "$0")/../.." && pwd)"
   mode="$RENDERER_MODE"
 fi
@@ -57,7 +57,6 @@ done
 [[ "$(find "$app_bundle/Contents/Helpers" -mindepth 1 -maxdepth 1 -name '*.app' | wc -l | tr -d ' ')" == 1 ]] ||
   fail "unexpected helper application"
 [[ -s "$app_bundle/Contents/Resources/Licenses/Keira-MIT.txt" ]] || fail "Missing Keira license"
-[[ -s "$app_bundle/Contents/Resources/Licenses/WallpaperExtension-MIT.txt" ]] || fail "Missing extension notice"
 /usr/bin/codesign --verify --deep --strict "$renderer_bundle"
 /usr/bin/codesign --verify --deep --strict "$app_bundle"
 renderer_entitlements="$(/usr/bin/codesign -d --entitlements - "$renderer_bundle" 2>/dev/null || true)"

@@ -15,12 +15,12 @@ cat > "$bundle/Contents/Info.plist" <<'PLIST'
 </dict></plist>
 PLIST
 xcrun swiftc -swift-version 6 -strict-concurrency=complete \
-  -import-objc-header "$root/Sources/KeiraWallpaperExtension-Bridging-Header.h" \
+  -import-objc-header "$root/Sources/RemoteContext.h" \
   "$root/Sources/WallpaperSurfaceGeometry.swift" \
   "$root/Sources/WallpaperPresentation.swift" \
-  "$root/Sources/PlaybackPolicy.swift" \
-  "$root/Sources/StillFrame.swift" \
-  "$root/Sources/VideoRenderer.swift" \
+  "$root/Sources/MotionPolicy.swift" \
+  "$root/Sources/WallpaperPresentationRequest.swift" \
+  "$root/Sources/MoviePlayback.swift" \
   "$root/Tests/WallpaperPresentationProbe.swift" \
   -o "$bundle/Contents/MacOS/PresentationProbe"
 codesign --force --sign - "$bundle"

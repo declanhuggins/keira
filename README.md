@@ -32,7 +32,7 @@ Some projects need [shared files from Wallpaper Engine](docs/MAC_GUIDE.md#your-f
 Install Xcode, Python 3 and CMake 3.15 or later. From the repository root, run
 
 ```sh
-./script/build_and_run.sh --build-only
+./script/build.sh --build-only
 ```
 
 The script builds `dist/Keira.app` without installing or launching it. If Keira or its renderer is running, look for `dist/Keira-staged.app` instead.

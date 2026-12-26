@@ -92,20 +92,7 @@ registration. The persisted current/root Keira Desktop choice is also durable
 proof that the one-time wallpaper-provider selection was completed: a missing
 live extension receipt during boot, login, or a WallpaperAgent restart is a
 host-reacquisition state and never prompts the user to select Keira again.
-Ordinary in-app maintenance preserves an existing canonical PluginKit
-registration because registering an already-selected healthy path disconnects
-the live context. Host-only updates do not modify the provider host at all and
-verify that the exact provider PID survives Keira's normal quit and relaunch.
-The updater fingerprints the unsigned provider payload; changed provider bytes
-are retained as a pending signed bundle while the provider is active, then
-installed and registered after it becomes naturally dormant. When installation
-or registration changes, the updater leaves a one-shot marker. The app verifies
-registration and refreshes the catalog and selection in place for a selected
-provider awaiting acquisition. It then clears the marker. WallpaperAgent can
-start the extension later and read the same durable selection. Only an explicit
-repair request forces registration of an already canonical path.
-Provider code must keep its live receipt/catalog contract backward-compatible
-and must not depend on version-specific bundle resources after reporting ready.
+Keira preserves a healthy PluginKit registration. The [Lock Screen bridge](SCENE_LOCKSCREEN_BRIDGE.md) keeps the provider in place during active playback. An update waits until the installed provider exits.
 
 ## Workspace window chrome
 
@@ -285,13 +272,13 @@ bounded to 4096 pixels and 12 MiB for the iOS crop editor. This optional v1
 capability is not added to the durable catalog, and older/portable hosts may
 return 404; iOS then labels and uses the already-installed portrait fallback.
 
-## Scene runtime seam
+## Scene playback
 
 The `WallpaperRenderer` boundary distinguishes unavailable, starting, ready, failed, paused, and released Scene states. Playback uses the source-built helper process embedded in Keira and loads the original package selected by `project.json` directly. Extraction remains only an inspection feature.
 
 The implemented local protocol v1 works as follows:
 
-1. Keira locates its bundled helper carrying the protocol marker and locates user-owned shared assets from the Steam installation. A deliberate `KEIRA_ALLOW_EXTERNAL_SCENE_RUNTIME=1` development override can substitute another compatible build.
+1. Keira locates its bundled helper carrying the protocol marker and locates user-owned shared assets from the Steam installation.
 2. Keira validates the regular, non-symlinked `project.json` and the matching package derived from its Scene entry (`scene.json` → `scene.pkg`, `gifscene.json` → `gifscene.pkg`), then launches the provider with the assets path and FPS, quality, scaling, mute, interaction, SceneScript, audio-response, and user-property settings.
 3. Each launch receives a unique status-file path and token. Keira accepts readiness only when the response token, provider PID, and protocol version match and the provider reports ready after presenting its first frame.
 4. `SIGUSR1` pauses and `SIGUSR2` resumes a ready provider. Stop/free-memory terminates the owned child; a later play may relaunch only a previously ready configuration.
@@ -412,8 +399,7 @@ are preserved.
 The SwiftPM packaging script uses an Apple Development identity when
 available and falls back to ad-hoc signing for local development. For Release it enables hardened runtime, accepts an explicit
 Developer ID Application identity through `KEIRA_SIGNING_IDENTITY`, signs the
-nested Scene renderer, screen saver, and extension before sealing the app, and performs strict deep
-verification. Release continuity requires every public build to use the same
+nested Scene renderer and screen saver before sealing the app, and verifies the signatures. The [Lock Screen provider](SCENE_LOCKSCREEN_BRIDGE.md) is signed and notarized separately. Release continuity requires every public build to use the same
 Developer ID team and canonical Keira identifiers. The [distribution workflow](MAC_RELEASES.md) prepares a notarized ZIP and
 optionally signs a Sparkle feed. A local development build skips notarization.
 Direct Steamworks integration would also require publisher authorization and a

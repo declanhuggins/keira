@@ -2,15 +2,13 @@
 
 Keira’s native application sources, the [Swift scene renderer](KeiraRenderer/),
 the desktop bridge, screen saver, companion and build tools are supplied under
-the [MIT license](LICENSE). The experimental wallpaper extension includes
-MIT-licensed adaptations from [Phosphene](https://github.com/kageroumado/phosphene)
-by kageroumado. Preserve [its copyright and permission notice](NativeWallpaperExtension/PHOSPHENE-LICENSE)
-along with Keira’s. Both notices are included in the app and extension builds.
+the [MIT license](LICENSE). The Lock Screen provider uses Keira’s
+own Swift implementation. The app and provider both include Keira’s MIT notice.
 
 ## Source and distribution boundaries
 
 - The stock material implementations in `KeiraRenderer/Sources/SceneDrawing` are Keira's MIT Swift and Metal code. Shader-pair hashes identify supported input layouts. The native source package does not include Wallpaper Engine shader text, project assets, reference frames or the external renderer. Keep local comparison captures outside the package.
-- `python3 script/source_archive.py --output dist/Keira-MIT-source.tar.gz` packages the native working tree, including uncommitted native files. Create `dist/` first. It omits Git history, the website, build products, and local configuration. The checks catch known external paths, unexpected file types, non-MIT SPDX tags, missing notices, symlinks and private keys. Review provenance on every import. A file scan cannot determine authorship.
+- `python3 script/lib/source_archive.py --output dist/Keira-MIT-source.tar.gz` packages the native working tree, including uncommitted native files. Create `dist/` first. It omits Git history, the website, build products, and local configuration. The checks catch known external paths, unexpected file types, non-MIT SPDX tags, missing notices, symlinks and private keys. Review provenance on every import. A file scan cannot determine authorship.
 - Releases select the in-tree Swift renderer. A developer can still select the external compatibility helper locally. That older helper remains GPL-3.0 with its original Apache and third-party notices. The helper, its patches and its toolchain are excluded from this source package. An app built with that helper is a mixed-license build. Keep its exact source, modifications and notices with it. Earlier Git revisions retain their original terms.
 - The default release omits the automatic updater. The optional [Sparkle build](https://github.com/sparkle-project/Sparkle/blob/2.11.0/LICENSE) includes additional third-party components and ships their notices in `Contents/Resources/Sparkle-LICENSE`. Its binary has additional terms.
 - Optional [DepotDownloader](https://github.com/SteamRE/DepotDownloader/tree/DepotDownloader_3.4.0) and FFmpeg executables run separately. Keira does not package or link them. User-initiated DepotDownloader installations retain the upstream license.
@@ -23,7 +21,7 @@ or downloaded Web wallpaper assets in its bundle.
 
 The Mac application includes [MediaRemoteAdapter 0.9.1](https://github.com/ungive/mediaremote-adapter/tree/v0.9.1),
 copyright Jonas van den Berg and contributors, under BSD-3-Clause. The
-[preparation script](script/prepare_now_playing.sh) verifies the source archive
+[preparation script](script/lib/prepare_now_playing.sh) verifies the source archive
 before building the upstream framework with CMake. The app includes its
 unmodified companion script and the original terms in
 `Contents/Resources/Licenses/MediaRemoteAdapter-BSD-3-Clause.txt`.
@@ -36,7 +34,7 @@ Portions of this software are copyright © 2026 The FreeType Project
 (https://freetype.org). All rights reserved.
 
 The renderer build script compiles a subset of FreeType 2.15.0 under the
-FreeType License. The [preparation script](script/prepare_scene_fonts.sh)
+FreeType License. The [preparation script](script/lib/prepare_scene_fonts.sh)
 pins and verifies the source archive. Its build configuration selects
 TrueType and OpenType outlines and disables compressed font support. The
 original source is kept outside the native source archive. Renderer builds
@@ -47,9 +45,9 @@ No Wallpaper Engine font files are distributed.
 
 For a native build without the optional FreeType or Sparkle components,
 leave `KEIRA_SPARKLE_PUBLIC_KEY` unset and run
-`KEIRA_RENDERER=mit KEIRA_SCENE_FONTS=coretext ./script/build_and_run.sh --build-only`.
+`KEIRA_RENDERER=mit KEIRA_SCENE_FONTS=coretext ./script/build.sh --build-only`.
 This selects the system font renderer, which can change glyph metrics and
-hinting. Keep both MIT notices. Run `python3 script/source_archive.py`
+hinting. Run `python3 script/lib/source_archive.py`
 to check the native source inventory before packaging.
 
 The color filters in `Sources/Keira/Filters/` and the Keira glyph bridge

@@ -857,7 +857,7 @@ final class CompanionHostPackagingTests: XCTestCase {
             .deletingLastPathComponent()
             .deletingLastPathComponent()
         let data = try Data(
-            contentsOf: repositoryRoot.appendingPathComponent("script/Keira-Info.plist")
+            contentsOf: repositoryRoot.appendingPathComponent("script/lib/Keira-Info.plist")
         )
         let plist = try XCTUnwrap(
             try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]

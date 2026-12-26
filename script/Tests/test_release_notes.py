@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 import unittest
-from script.release_notes import check_history, notes
+from script.lib.release_notes import check_history, notes
 
 
 class MacReleaseTests(unittest.TestCase):

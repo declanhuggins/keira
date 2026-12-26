@@ -69,45 +69,11 @@ types. The Mac download includes [animated Lock Screen support and a standalone 
   Each display can follow a different [collection schedule](MAC_GUIDE.md#selecting-wallpapers-and-organizing-collections).
   Named display profiles save the layout and assignments.
 
-## Why Scene is different
+## Scene playback
 
-Published Scene projects normally contain a packed `scene.pkg`; some exporters select another matching package name in `project.json`, such as `gifscene.pkg`. The official documentation describes the authoring APIs but does not publish a complete binary package specification or a redistributable macOS runtime. A compatible implementation must reproduce a custom scene graph, assets, particles, models, puppet deformation, audio analysis, SceneScript, and shader translation. This is a rendering-engine project, not a file-extension handler.
+Keira opens the package named by the Scene entry in `project.json`. This is usually `scene.pkg`. Keep the project folder intact and [install the shared assets](STEAM_DOWNLOADS.md#shared-scene-assets) if Keira asks for them.
 
-Keira builds the [Swift scene renderer](SCENE_RENDERER_COMPONENT.md) as a separate helper. The provider loads the package selected by `project.json` directly. Unpacking is available for inspection.
-
-## Scene renderer boundary
-
-Fresh builds use the in-tree MIT implementation. Its [tested subset](SCENE_RENDERER_COMPONENT.md)
-includes selected 3D, material, media, audio and animation features. See
-[stock materials and cameras](SCENE_RENDERER_COMPONENT.md#stock-materials-and-cameras)
-for the supported shader pairs, world-space particles and limitations. The
-following advanced playback notes describe the separate compatibility
-build. Shared assets and Workshop content remain user-owned inputs.
-
-### Wallpaper Engine 2.9 playback
-
-| Authored feature | Keira coverage |
-| --- | --- |
-| Depth Shimmer and Water Overlay | Use the packaged effect passes, parameter defaults, masks and textures through the shared shader pipeline. If the project relies on shared effect files, point Keira at the Steam-installed 2.9 `assets` directory. |
-| Paths | Reads open and closed cubic curves with authored handles. A child of a path layer can follow it by distance, animate progress with a local timeline and align to the tangent. With SceneScript enabled, a bound script or layer assignment can set `pathfollow`, `pathprogress`, and `pathalign`. |
-| Path deformation | 2D strips support stretch, fixed length and reveal for flat image layers and rasterized text. This is limited to layers outside perspective, puppet and composition passes. Reveal feathering, per-character and per-word layout, non-parent path following and animated curve points are pending. |
-| Particle paths | Reads typed path connections, emits along the linked curve and supports exact or additive path motion and path force on primary particle systems. Stationary curves reuse their transformed samples, and force queries skip distant blocks of segments. Nested per-particle child systems and full operator parity still need verification. |
-| Animation | **Time of day** samples supported property timelines using the local clock. Opt-in SceneScript supports `engine.animate` with numeric and vector values. Global timelines, model animation state machines and their new SceneScript APIs are pending. |
-| Wallpaper settings | The inspector displays authored titles, descriptions, dividers, local layout images and explicit group ends. Author-supplied translations use the macOS preferred language and fall back to English. Optional property translation includes menu choices. English translation can reuse the English half of a bilingual heading. Web wallpapers also receive the language code in `applyGeneralProperties`. |
-| Other 3D and puppet features | 2.9 sprite layers, additional model blending, SSAO, PCSS, directional volumetrics, soft particles, blend trees and puppet appearances still need playback support. |
-
-Keira's loader was checked against the two stock effect previews and all three stock particle path previews from Steam build 27291223. The effect shaders translated from GLSL to MSL with masks enabled and disabled. Final Metal playback and visual parity still need a WindowServer and Metal-enabled session. See [Wallpaper Engine's 2.9 changelog](https://steamdb.info/patchnotes/27291223/).
-
-The integration currently has these limits and controls:
-
-- playback uses one isolated helper per assigned display;
-- SceneScript and system-audio response are separate opt-ins and both default to off;
-- Keira supplies the Steam-installed shared assets plus FPS, quality, scaling, mute, interaction, and user-property settings;
-- a Scene is not marked active until a local status response matches a per-launch token, child PID, and protocol version and reports readiness after the first rendered frame;
-- `SIGUSR1` pauses and `SIGUSR2` resumes the provider. The helper stops its display-refresh callback when every Scene surface is suspended. Stop/free-memory terminates the owned provider process;
-- material videos stay silent. Authored loop and single sound layers play their first local clip if decodable with live volume and mute. Random playlists and script-triggered playback are unsupported;
-- the external helper remains unsandboxed and has not passed the broad compatibility acceptance gate.
-
+The [feature map](SCENE_FEATURE_COVERAGE.md) covers motion, lighting, particles, models and scripts. Some custom shaders, effects and 3D models can look different or prevent playback. The [renderer guide](SCENE_RENDERER_COMPONENT.md) explains the supported formats and resource limits.
 
 ## iOS companion boundary
 
@@ -130,10 +96,7 @@ Apple's wallpaper editor. Debug/internal builds may include an
 undocumented Settings URL handoff, but Release builds compile it out; restricted
 PosterKit APIs and entitlements are not part of the app.
 
-The macOS scene renderer cannot run as a separate helper process on
-iOS and cannot be linked into the MIT mobile process without changing the
-licensing boundary. Scene artwork remains useful, but full Scene playback is a
-desktop capability. See [iOS companion architecture](IOS_COMPANION.md).
+The companion uses a still image for Scene projects. Live Scene playback requires the Mac renderer. See [iOS companion architecture](IOS_COMPANION.md).
 
 ## Web runtime boundary
 
