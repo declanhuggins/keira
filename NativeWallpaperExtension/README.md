@@ -20,6 +20,11 @@ Use `KEIRA_SIGNING_IDENTITY` to choose a different identity or set it to
 
 `script/build_and_run.sh` places and signs the resulting extension inside
 the independently signed `KeiraWallpaperProvider.app/Contents/Extensions`.
+Distribution builds notarize and staple the provider separately, then package
+it inside Keira before signing and notarizing the main app. Keira installs
+the provider for the current user when publishing a wallpaper with Lock Screen
+sync enabled. macOS still requires the user to select Keira in Wallpaper settings.
+
 Local Apple Development signatures include `get-task-allow`,
 matching Xcode's signed build output; omitting it causes WallpaperAgent to
 register but skip the provider. Developer builds intentionally omit a secure

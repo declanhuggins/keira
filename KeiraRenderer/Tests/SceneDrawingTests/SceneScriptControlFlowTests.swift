@@ -37,7 +37,9 @@ final class SceneScriptControlFlowTests: XCTestCase {
     }
 
     func testNestedBreakContinueAndReturnTargetTheInnermostConstruct() throws {
-        XCTAssertEqual(try label("""
+        // Test control flow independently of a frame deadline on a busy runner.
+        let scripts = SceneScripts(properties: [:], previous: nil)
+        let slot = try scripts.bind("""
             function show(n) {
                 switch (n) {
                     case 1: return "one";
@@ -56,7 +58,10 @@ final class SceneScriptControlFlowTests: XCTestCase {
                 }
                 return result + "/" + i;
             }
-            """), "one12/3")
+            """, field: "text", base: .zero, width: 1, overrides: [:], text: "saved")
+        try scripts.advance(time: 0, canvas: .zero, size: .zero, pointer: nil, spectrum: [],
+                            clock: SceneWallClock(), budget: ScriptBudget(duration: .seconds(30)))
+        XCTAssertEqual(slot.state.text, "one12/3")
         for source in [
             "break;", "continue;", "switch (1) { default: continue; }",
             "switch (1) { default: break; default: break; }",

@@ -128,6 +128,7 @@ struct InspectorView: View {
                   placement: .inspector,
                   projectTitle: project.title
                 ) { store.toggleFavorite(project) }
+                organizationActions(for: project)
               }
               if let workshopID {
                 WorkshopCreatorByline(publishedFileID: workshopID, creatorID: workshopItem?.creatorID,
@@ -164,8 +165,6 @@ struct InspectorView: View {
               sceneRuntimeEnabled: store.settings.enablesExperimentalSceneRuntime
             )
             .frame(maxWidth: .infinity, alignment: .leading)
-
-            organizationActions(for: project)
 
             WallpaperPropertiesSection(store: store, project: project)
               .frame(maxWidth: .infinity, alignment: .leading)
@@ -366,39 +365,42 @@ struct InspectorView: View {
   }
 
   private func organizationActions(for project: WallpaperProject) -> some View {
-    HStack(spacing: 6) {
+    Menu {
       let create = { creatingCollection = PlaylistCreationRequest(projectIDs: [project.id]) }
       if store.playlists.isEmpty {
-        Button("Create Collection…", action: create)
-          .buttonStyle(.link)
+        Button("Create Collection…", systemImage: "text.badge.plus", action: create)
           .disabled(!store.playlistsAreEditable)
       } else {
         AddWallpapersToPlaylistMenu(store: store, projectIDs: [project.id], create: create)
       }
-      Spacer(minLength: 0)
-      Menu("More Actions") {
-        WallpaperFileActions(store: store, project: project)
+      Divider()
+      WallpaperFileActions(store: store, project: project)
+      if wallpaperPropertiesAreModified(for: project) {
         Divider()
         Menu("Reset") {
-          Button("Presentation") {
-            store.resetPresentation(for: project)
+          if store.presentationIsModified(for: project) {
+            Button("Presentation") { store.resetPresentation(for: project) }
           }
-          .disabled(!store.presentationIsModified(for: project))
-          Button("Wallpaper Settings") {
-            store.resetAllProperties(in: project)
+          if store.hasModifiedProperties(in: project) {
+            Button("Wallpaper Settings") { store.resetAllProperties(in: project) }
           }
-          .disabled(!store.hasModifiedProperties(in: project))
-          Divider()
-          Button("All Wallpaper Properties") {
-            resetWallpaperProperties(for: project)
+          if store.presentationIsModified(for: project) && store.hasModifiedProperties(in: project) {
+            Divider()
+            Button("All Wallpaper Properties") { resetWallpaperProperties(for: project) }
           }
-          .disabled(!wallpaperPropertiesAreModified(for: project))
         }
       }
+    } label: {
+      Image(systemName: "ellipsis")
+        .font(.system(size: 16, weight: .semibold))
+        .frame(width: 28, height: 28)
+        .contentShape(Rectangle())
     }
     .menuStyle(.borderlessButton)
-    .labelStyle(.titleOnly)
-    .controlSize(.small)
+    .menuIndicator(.hidden)
+    .fixedSize()
+    .accessibilityLabel("More actions for \(project.title)")
+    .help("Collections and more actions")
   }
 
   private func primaryActionButton(

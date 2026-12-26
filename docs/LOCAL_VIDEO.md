@@ -1,6 +1,6 @@
 # Local movie wallpapers
 
-In **Import Wallpapers**, select one or more MP4, M4V, MOV, WebM or MKV files.
+In **Import Wallpapers**, select one or more MP4, M4V, MOV, WebM, MKV or WMV files.
 Choose a content rating for the selected videos. Keira creates a project in
 its ImportedWallpapers directory and generates a preview when it can decode
 the first frame. The original movie stays in place. Reimporting an unchanged
@@ -9,12 +9,16 @@ file at the same path skips the duplicate. Importing a project folder or
 
 ## WebM, MKV and WMV playback
 
-Keira checks whether macOS can play the video track. If native decoding fails
-for a local Matroska file or an existing WMV project, Keira looks for the Homebrew
-[FFmpeg formula](https://formulae.brew.sh/formula/ffmpeg) under
-`/opt/homebrew` or `/usr/local`. It never downloads a codec, runs a shell or
-searches the current directory. If the tool is missing, a loose import reports
-the problem. An existing project can still display its validated preview.
+Keira uses macOS playback first. If a WebM, MKV or WMV file won’t play,
+Keira can use FFmpeg to make a compatible copy. You can also import an
+H.264 MP4 instead.
+
+In **Settings → Library Locations → Choose FFmpeg…**, select a trusted
+standalone Mac executable named `ffmpeg` with libx264 and AAC support.
+Keira verifies the file against the copy you approved. If you replace or
+update it, choose it again. Keira also recognizes an existing Homebrew
+installation automatically. It never downloads a converter or searches a
+wallpaper folder for one.
 
 The optional conversion keeps the first video and first available audio
 stream. It produces H.264 video up to 60 fps and stereo AAC in an MP4.

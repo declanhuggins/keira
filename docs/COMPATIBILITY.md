@@ -9,8 +9,7 @@ Some projects won’t play.
 SceneScript and system audio response are separate opt-ins.
 
 See the [format table](MAC_GUIDE.md#current-compatibility) for other wallpaper
-types. The Mac download includes the standalone screen saver. The experimental
-Lock Screen extension requires a separate build.
+types. The Mac download includes [animated Lock Screen support and a standalone screen saver](MAC_GUIDE.md#screen-saver-and-lock-screen).
 
 ## Mac playback support
 

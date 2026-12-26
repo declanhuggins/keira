@@ -8,7 +8,7 @@ When a draft or Scene is active, the **Edit** menu includes Add Layer, Duplicate
 
 | Project menu | Use it for | Save and reopen |
 | --- | --- | --- |
-| **New Scene…** | A layered native 2D Scene, starting with a color or a photo | **Save Copy to Library** writes a packed Scene. Choose **Edit a Copy…** to revise it. |
+| **New Scene…** | A layered native 2D Scene, starting with a color or a photo | **Save Copy to Library** writes a packed Scene. Choose **Edit in Wallpaper Editor…** to revise it. |
 | **New Blank Web Draft** or **New from Northern Lights** | A visual composition with a timeline, masks, audio and WebGL effects | Save a portable `.keira` draft or export an offline Web wallpaper with source. |
 | **New Web Source Project** | HTML, CSS and JavaScript with a working example | Export a folder, then import its `project.json` to revise the code. |
 | **Import Wallpaper Project…** | A local manifest or a Web project's main HTML page | Keira works on a copy. Review the included files before sharing. |
@@ -50,7 +50,7 @@ In Edit mode, use ⌘C, ⌘X and ⌘V to copy, cut and paste layers within the o
 
 ## Edit a downloaded wallpaper
 
-Right-click an installed wallpaper in the library and choose **Edit a Copy…**. The same action appears in the inspector’s More menu. Use wallpapers you have permission to edit.
+Right-click an installed wallpaper in the library and choose **Edit in Wallpaper Editor…**. You can also use the ellipsis beside the heart in the inspector. Edits are saved as a new wallpaper. Use wallpapers you have permission to edit.
 
 - **Packed 2D Scenes** open in a layer editor. When Scene playback is enabled, the canvas streams the edited project from a separate, muted renderer. It leaves the desktop alone. SceneScript, desktop interaction and audio capture stay off. The editor keeps the current frame visible while the helper prepares changes and skips intermediate edits if you drag faster than it renders. Changing the scene can restart an animation. Complex projects and shared assets can take longer to load.
 - Select a layer in the list or click its handle on the canvas. The handles show its base transform. Use **Move**, **Scale** or **Rotate**, or enter exact values in **Transform**. A child layer's coordinates are relative to its parent. Authored scripts, animations and property bindings may override a base value. In **Use Manual Values**, enable an individual field to replace its script or property binding in the saved copy.
@@ -59,7 +59,7 @@ Right-click an installed wallpaper in the library and choose **Edit a Copy…**.
 - The stock effect menu includes Cloud Motion, Water Waves, Water Ripple, Water Overlay, Water Caustics, Cursor Ripple, Light Shafts, Shimmer and Glitter. A new Shake uses a uniform direction until the layer supplies a painted mask. Effects that need scene-specific maps, such as Depth Shimmer, can be edited on imported layers. Keira does not generate depth maps.
 - For [text](https://docs.wallpaperengine.io/en/scene/assets/text.html) and [image](https://docs.wallpaperengine.io/en/scene/assets/image.html) layers, explicitly disabling HDR hides the inactive brightness control. The saved value is preserved if HDR is enabled again.
 - On particle layers, edit emission, time scale, speed, size, lifetime, brightness, opacity, tint and any existing instance [control points](https://docs.wallpaperengine.io/en/scene/particles/component/control_point.html) from 1 to 7. Point 0 follows the origin. Pointer-locked points follow the cursor during playback. Editing one layer leaves other instances of the same system unchanged. Sound layers have clip, volume and playback settings. Test audio by applying the saved copy.
-- **Save Copy to Library** adds a new Scene under **My Wallpapers**. Apply it like any other wallpaper. Choose **Edit a Copy…** on the saved version to revise it. Each save creates another independent version. The library tile keeps the original preview art.
+- **Save Copy to Library** adds a new Scene under **My Wallpapers**. Apply it like any other wallpaper. Choose **Edit in Wallpaper Editor…** on the saved version to revise it. Each save creates another independent version. The library tile keeps the original preview art.
 - **Images and MP4s** become a single media layer in a draft. You can move the entire frame and add overlays. Objects baked into a frame cannot be separated. **Other Web projects** open in the source editor. **Keira Web exports** with a local `Source.keira` reopen as editable drafts. Use **Export & Add…** to put these in your library. Save outside Steam-managed folders.
 
 Keira snapshots packed projects at open and saves under `~/Library/Application Support/Keira/ImportedWallpapers` with a new local ID and no Workshop subscription. Steam updates and unsubscribing leave these copies alone. A Scene can still depend on shared Wallpaper Engine assets and renderer support. Personal playback settings for the original stay with that library item.

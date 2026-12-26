@@ -2,6 +2,10 @@
 
 [Install Keira](../README.md#get-keira) · [Wallpaper compatibility](COMPATIBILITY.md) · [Get help](../README.md#support)
 
+To try Keira without Steam, turn on **Show macOS wallpapers** in **Settings → General**, choose a built-in wallpaper in the Library and press **⌘Return**. You can also [import a video](LOCAL_VIDEO.md).
+
+Already using Keira? [Customize a wallpaper](#preview-and-customize-a-wallpaper) · [Set up displays](#wallpapers-on-each-display) · [Check for updates](STEAM_DOWNLOADS.md#checking-for-updates)
+
 ## Your first Workshop wallpaper
 
 1. In **Settings → Steam Workshop**, turn on **Show Discover in the sidebar**. Open **Discover** and search for a wallpaper or paste its Workshop link. You can browse as a guest.
@@ -11,7 +15,7 @@
 
 If a wallpaper looks different from the Workshop preview, check [compatibility](COMPATIBILITY.md). SceneScript and audio response are separate options in **Settings → Scene Wallpapers**. Turn them on only for projects you trust.
 
-Already have the files? [Import the project](#use-an-existing-workshop-download) and continue from step 3. You can also [import a video](LOCAL_VIDEO.md) or select a built-in macOS wallpaper such as an Apple Aerial without using Steam.
+Already have the files? [Import the project](#use-an-existing-workshop-download) and continue from step 3.
 
 ## Discover and the library
 
@@ -57,7 +61,7 @@ Select a wallpaper and open **Wallpaper Properties** in the inspector. The avail
 
 To try a wallpaper full screen, choose **Wallpaper → Start Interactive Saver**. Press Escape to exit. This preview leaves your Mac unlocked.
 
-For layer edits, right-click a supported 2D wallpaper and choose **Edit a Copy…**. To start a new wallpaper, choose **File → Open Wallpaper Editor**. See the [editor guide](WALLPAPER_EDITOR.md) for layers, keyframes and effects, or [export a wallpaper for your phone](MAC_WORKFLOWS.md#phone-exports-from-mac).
+For layer edits, right-click a supported 2D wallpaper and choose **Edit in Wallpaper Editor…**. To start a new wallpaper, choose **File → Open Wallpaper Editor**. See the [editor guide](WALLPAPER_EDITOR.md) for layers, keyframes and effects, or [export a wallpaper for your phone](MAC_WORKFLOWS.md#phone-exports-from-mac).
 
 ### Image filters
 
@@ -79,15 +83,15 @@ Each display follows its assigned collection’s schedule. For changes at sunset
 
 ## Share a wallpaper
 
-Right-click a wallpaper in the Library and choose **Share…** to send a copy via AirDrop, Messages or another service. To keep the file in Finder, choose **Save a Copy…**. Only share files you have permission to distribute. **Copy → Workshop Link** sends someone to the original listing.
+Right-click a wallpaper in the Library and choose **Share…** to send a copy via AirDrop, Messages or another service. To keep a file in Finder, [export the wallpaper](WALLPAPER_SHARING.md#send-or-save). Only share files you have permission to distribute. **Copy → Workshop Link** sends someone to the original listing.
 
 Double-click a `.keirawallpaper` file to import it. For ZIP files, use **File → Import Wallpapers…**. Opening a file leaves your desktop unchanged. Projects marked **Scene** still need [shared assets](STEAM_DOWNLOADS.md#shared-scene-assets) on the receiving Mac. See [what the file includes](WALLPAPER_SHARING.md).
 
 ## Menu bar
 
-Click the Keira icon to check what’s playing. Choose a thumbnail to apply it, or choose a collection and press **Play**. **Stop Rotation** leaves the current wallpaper running. **Stop Live Wallpaper** also stops playback.
+Click the Keira icon to check what’s playing. Choose a thumbnail to apply it, or choose a collection and press **Play**. **Stop Rotation** leaves the current wallpaper running. Choose **More → Stop Live Wallpaper** to stop playback too.
 
-If a wallpaper pauses unexpectedly, check **Settings → Playback** and [Application Rules](APPLICATION_RULES.md). From the menu bar, choose **Force Play** to override the current rule temporarily or **Use Playback Rules** to restore it. **Settings → Performance** lets you change frame rate and rendering quality.
+If a wallpaper pauses unexpectedly, check **Settings → Playback** and [Application Rules](APPLICATION_RULES.md). Choose **Resume** to play until the current rule ends. Choose **More → Use Playback Rules** to restore it sooner. **Settings → Performance** lets you change frame rate and rendering quality.
 
 ## Keyboard navigation
 
@@ -115,7 +119,9 @@ See **Settings → Keyboard Shortcuts** to configure global shortcuts.
 
 ## Screen saver and Lock Screen
 
-Open **Settings → Lock Screen & Saver** to install the optional [Keira screen saver](../ScreenSaver/README.md). Select it in System Settings. Pictures and muted videos play directly. For **Scene** and **Web** wallpapers, the saver displays a still image. The separate experimental live Lock Screen extension is available only in development builds.
+To animate your Lock Screen, turn on **Sync Lock Screen and screen saver** in **Settings → Lock Screen & Saver** and apply a wallpaper. Open **System Settings → Wallpaper**, select **Keira**, then turn on **Show as Screen Saver**. You only need to select Keira once. macOS controls when the animation runs.
+
+If Keira isn’t listed, check **Troubleshooting** under **Lock Screen & Saver**. The included [standalone screen saver](../ScreenSaver/README.md) can also show pictures and muted videos. It uses a still for interactive wallpapers.
 
 ## Web wallpaper services
 

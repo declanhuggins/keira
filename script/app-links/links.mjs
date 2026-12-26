@@ -17,8 +17,8 @@ const support = `
 <h2>A wallpaper is missing</h2>
 <p>Check that the download has finished and the drive is connected. Open <strong>Settings → Library Locations</strong>, confirm the folder is listed and click <strong>Rescan</strong>.</p>
 <h2>Playback stopped</h2>
-<p>Open Keira in the menu bar. Choose <strong>Resume Playback</strong> if you paused it. If a playback rule paused it, <strong>Force Play</strong> temporarily overrides the rule.</p>
-<h2>A scene won’t start</h2>
+<p>Open Keira in the menu bar. Choose <strong>Resume</strong>. If a rule paused the wallpaper, this overrides it temporarily. Choose <strong>More → Use Playback Rules</strong> to restore it.</p>
+<h2>A wallpaper won’t start</h2>
 <p>Check <strong>Settings → Scene Wallpapers</strong> for missing shared assets. Some Wallpaper Engine effects are still in development. See <a href="/compatibility">wallpaper compatibility</a> for details.</p>`;
 
 const privacy = `

@@ -32,15 +32,15 @@ def notes(version, updates):
 
 **Apple silicon · macOS 26 or later**
 
-Keira plays supported Wallpaper Engine scenes on your Mac. You can also use your own videos and the wallpapers included with macOS.
+Keira brings your Wallpaper Engine library to your Mac. You can also use your own videos and the wallpapers included with macOS.
 
 Download **Keira-{version}-macOS-arm64.zip** from Assets. Open the ZIP, drag **Keira.app** into Applications and open it there. This build is signed with Developer ID and notarized by Apple. {update}
 
-To play a scene, turn on **Settings → Scene Wallpapers**. Workshop downloads require a Steam account that owns Wallpaper Engine. Scene playback is experimental, and some effects may look different.
+Workshop downloads require a Steam account that owns Wallpaper Engine. If a wallpaper needs shared files, Keira can install them from Steam.
 
 [Mac guide](https://keiraengine.com/guide/) · [Wallpaper compatibility](https://keiraengine.com/compatibility/) · [Support](https://app.keiraengine.com/support/)
 
-For a source build, use `Keira-{version}-source.tar.gz`. The `SHA256SUMS` file lists checksums for the distribution files. The separate experimental Lock Screen extension is excluded from the app.
+For a source build, use `Keira-{version}-source.tar.gz`. The `SHA256SUMS` file lists checksums for the distribution files.
 
 <!-- keira-macos-signed-notarized:v{version} -->
 """

@@ -25,7 +25,7 @@ For automatic updates, run `"$(./script/prepare_sparkle.sh)/bin/generate_keys"` 
 
 For version `1.2.3` the release tag is `v1.2.3` and the following files are attached.
 
-- `Keira-1.2.3-macOS-arm64.zip` contains the signed app, Swift scene renderer and screen saver. The experimental wallpaper provider stays separate. Release builds omit the companion listener and pairing UI.
+- `Keira-1.2.3-macOS-arm64.zip` contains the signed app, Swift scene renderer and screen saver. The signed app includes the separately notarized Lock Screen provider. Verify both stapled tickets and test the first wallpaper selection in System Settings. Release builds omit the companion listener and pairing UI.
 - `Keira-1.2.3-source.tar.gz` contains the corresponding [source](../script/source_archive.py) and both [MIT notices](../LICENSING.md).
 - `appcast.xml` is present only when Sparkle is enabled.
 - `SHA256SUMS` covers the archives and any update feed. Verify the downloaded files with `shasum -a 256 -c SHA256SUMS`.

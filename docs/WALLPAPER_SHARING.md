@@ -2,9 +2,9 @@
 
 ## Send or save
 
-1. In the Library, right-click a wallpaper or select one and open **More Actions**. For several wallpapers, select them together and right-click one of the selected tiles.
+1. In the Library, right-click a wallpaper or select one and click the ellipsis beside the heart. For several wallpapers, select them together and right-click one of the selected tiles.
 2. Choose **Share…**. Review any files and requirements Keira lists. Choose a destination in the macOS share picker, such as AirDrop or Messages. The available services depend on the Mac and the selected files.
-3. To keep files in Finder instead, choose **Save a Copy…**. Select **Keira Wallpaper (.keirawallpaper)** or **ZIP Archive (.zip)** in the format menu. For one wallpaper choose a filename and click **Save**. For several, choose a destination folder and click **Save Copies**. Use a fresh name or folder. Keira keeps existing copies.
+3. To keep files in Finder instead, choose **Export Wallpaper File…** or **Export → Wallpaper File…**. For a selection, choose **Export Wallpaper Files…**. Select **Keira Wallpaper (.keirawallpaper)** or **ZIP Archive (.zip)** in the format menu. For one wallpaper choose a filename and click **Export**. For several, choose a destination folder and click **Export**. Use a fresh name or folder. Keira keeps existing copies.
 
 Each wallpaper gets its own file. Right-clicking leaves the current selection and desktop alone. For a Workshop page, use **Copy → Workshop Link** separately. Only share content you have permission to redistribute.
 
