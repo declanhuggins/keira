@@ -38,17 +38,10 @@ struct CacheSettingsView: View {
                 }
 
                 Section("Storage") {
-                    HStack {
-                        if let snapshot {
-                            let summary = KeiraDiskUsageSummary(cache: snapshot, libraries: librarySnapshot)
-                            Text("\(format(summary.totalByteCount)) used")
-                        } else {
-                            Text("Disk usage")
-                        }
-                        Spacer()
-                        if isWorking { ProgressView().controlSize(.small) }
-                        Button("Refresh", action: refresh).settingsButton().disabled(isWorking)
-                    }
+                    let summary = snapshot.map { KeiraDiskUsageSummary(cache: $0, libraries: librarySnapshot) }
+                    SettingsActionRow(summary.map { "\(format($0.totalByteCount)) used" } ?? "Disk usage",
+                                      "Refresh", "Refresh Disk Usage", progress: isWorking ? "Working…" : nil,
+                                      action: refresh)
                     if let snapshot {
                         ForEach(snapshot.categories.filter { $0.byteCount > 0 }) { category in
                             usageRow(category.title, category.directoryURL, category.byteCount)
@@ -149,17 +142,22 @@ struct CacheSettingsView: View {
     }
 
     private func usageRow(_ title: String, _ directory: URL, _ bytes: Int64) -> some View {
-        LabeledContent(title) {
-            Text(format(bytes))
-            Button { NSWorkspace.shared.open(directory) } label: {
-                Image(systemName: "folder")
+        Button { NSWorkspace.shared.open(directory) } label: {
+            HStack {
+                Text(title)
+                Spacer()
+                Text(format(bytes)).foregroundStyle(.secondary)
+                Image(systemName: "folder").foregroundStyle(.tint)
             }
-            .buttonStyle(.borderless)
-            .controlHoverHighlight(in: .rect(cornerRadius: 5).inset(by: -4))
-            .disabled(!FileManager.default.fileExists(atPath: directory.path))
-            .help(directory.path)
-            .accessibilityLabel("Show \(title) in Finder")
+            .frame(minHeight: 22)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .controlHoverHighlight(in: .rect(cornerRadius: 6).inset(by: -4))
+        .disabled(!FileManager.default.fileExists(atPath: directory.path))
+        .help(directory.path)
+        .accessibilityLabel("Show \(title) in Finder")
+        .accessibilityValue(format(bytes))
     }
 }
 

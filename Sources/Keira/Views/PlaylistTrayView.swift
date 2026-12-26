@@ -414,13 +414,8 @@ private struct PlaylistManagerPopover: View {
   var body: some View {
     VStack(spacing: 0) {
       HStack(spacing: 12) {
-        VStack(alignment: .leading, spacing: 2) {
-          Text("Collections")
-            .font(.title3.weight(.semibold))
-          Text("Choose, play, or edit a wallpaper sequence.")
-            .font(.caption)
-            .foregroundStyle(.secondary)
-        }
+        Text("Collections")
+          .font(.title3.weight(.semibold))
 
         Spacer(minLength: 16)
 
@@ -439,73 +434,17 @@ private struct PlaylistManagerPopover: View {
 
       List(selection: $selectedPlaylistID) {
         ForEach(store.playlists) { playlist in
-          HStack(spacing: 10) {
-            Image(systemName: playlist.icon.rawValue)
-              .symbolVariant(store.activePlaylistID == playlist.id ? .fill : .none)
-            .symbolRenderingMode(.hierarchical)
-            .foregroundStyle(
-              store.activePlaylistID == playlist.id ? Color.accentColor : Color.secondary
-            )
-            .frame(width: 18)
-
-            VStack(alignment: .leading, spacing: 2) {
-              Text(playlist.name)
-                .lineLimit(1)
-              Text(playlistDetail(playlist))
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+          PlaylistManagerRow(playlist: playlist, playing: store.activePlaylistID == playlist.id) {
+            if store.activePlaylistID == playlist.id {
+              store.stopPlaylist()
+            } else {
+              selectedPlaylistID = playlist.id
+              store.startPlaylist(playlist.id)
             }
-
-            Spacer(minLength: 8)
-
-            Menu {
-              Button {
-                if store.activePlaylistID == playlist.id {
-                  store.stopPlaylist()
-                } else {
-                  selectedPlaylistID = playlist.id
-                  store.startPlaylist(playlist.id)
-                }
-              } label: {
-                Label(
-                  store.activePlaylistID == playlist.id ? "Stop Collection" : "Start Collection",
-                  systemImage: store.activePlaylistID == playlist.id ? "stop.fill" : "play.fill"
-                )
-              }
-              .disabled(playlist.items.isEmpty)
-
-              Divider()
-
-              Button {
-                edit(playlist.id)
-              } label: {
-                Label("Edit Collection", systemImage: "slider.horizontal.3")
-              }
-            } label: {
-              Label("Collection Actions", systemImage: "ellipsis")
-                .labelStyle(.iconOnly)
-            }
-            .menuStyle(.borderlessButton)
-            .controlSize(.regular)
-            .help("Actions for \(playlist.name)")
+          } edit: {
+            edit(playlist.id)
           }
-          .padding(.vertical, 4)
           .tag(playlist.id)
-          .contextMenu {
-            Button(store.activePlaylistID == playlist.id ? "Stop Collection" : "Start Collection") {
-              if store.activePlaylistID == playlist.id {
-                store.stopPlaylist()
-              } else {
-                selectedPlaylistID = playlist.id
-                store.startPlaylist(playlist.id)
-              }
-            }
-            .disabled(playlist.items.isEmpty)
-            Button("Edit Collection") {
-              edit(playlist.id)
-            }
-          }
         }
       }
       .listStyle(.inset)
@@ -520,11 +459,52 @@ private struct PlaylistManagerPopover: View {
     }
     .frame(width: 370, height: min(420, CGFloat(132 + (store.playlists.count * 54))))
   }
+}
 
-  private func playlistDetail(_ playlist: WallpaperPlaylist) -> String {
+/// The List owns selection. Only the two explicit actions may play or edit.
+struct PlaylistManagerRow: View {
+  let playlist: WallpaperPlaylist
+  let playing: Bool
+  let togglePlayback: () -> Void
+  let edit: () -> Void
+
+  var body: some View {
+    HStack(spacing: 10) {
+      Image(systemName: playlist.icon.rawValue)
+        .symbolVariant(playing ? .fill : .none)
+        .symbolRenderingMode(.hierarchical)
+        .foregroundStyle(playing ? Color.accentColor : Color.secondary)
+        .frame(width: 18)
+        .accessibilityHidden(true)
+
+      VStack(alignment: .leading, spacing: 2) {
+        Text(playlist.name).lineLimit(1).help(playlist.name)
+        Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+      }
+
+      Spacer(minLength: 8)
+      actions
+        .buttonStyle(.borderless)
+        .labelStyle(.titleOnly)
+        .fixedSize()
+    }
+    .padding(.vertical, 4)
+    .contextMenu { actions }
+  }
+
+  @ViewBuilder
+  private var actions: some View {
+    Button(playing ? "Stop" : "Play", systemImage: playing ? "stop.fill" : "play.fill", action: togglePlayback)
+      .disabled(playlist.items.isEmpty)
+      .accessibilityLabel(playing ? "Stop \(playlist.name)" : "Play \(playlist.name)")
+    Button("Edit…", systemImage: "slider.horizontal.3", action: edit)
+      .accessibilityLabel("Edit \(playlist.name)")
+  }
+
+  private var detail: String {
     let count = playlist.items.count
     let countTitle = "\(count) wallpaper\(count == 1 ? "" : "s")"
-    return store.activePlaylistID == playlist.id ? "Playing · \(countTitle)" : countTitle
+    return playing ? "Playing · \(countTitle)" : countTitle
   }
 }
 

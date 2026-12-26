@@ -83,12 +83,16 @@ private struct ApplicationRuleRow: View {
 
     var body: some View {
         if let rule {
-            HStack {
-                ApplicationRuleLabel(rule: rule)
-                Button("Edit…") { editing = true }
-                    .settingsButton()
-                    .disabled(!store.applicationRulesAreEditable)
+            Button { editing = true } label: {
+                HStack {
+                    ApplicationRuleLabel(rule: rule)
+                    Text("Edit…").foregroundStyle(.tint)
+                }
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .controlHoverHighlight(in: .rect(cornerRadius: 6).inset(by: -4))
+            .disabled(!store.applicationRulesAreEditable)
             .help(rule.bundleIdentifier)
             .sheet(isPresented: $editing) {
                 VStack(alignment: .leading, spacing: 16) {

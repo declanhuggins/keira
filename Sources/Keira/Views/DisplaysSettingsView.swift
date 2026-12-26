@@ -21,41 +21,51 @@ struct DisplaysSettingsView: View {
 
                 Section("Connected Displays") {
                     ForEach(displays) { display in
-                        HStack(spacing: 10) {
-                            Image(systemName: "display").foregroundStyle(.secondary)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(display.name)
-                                Text(store.displayAssignmentTitle(for: display.id))
-                                    .font(.callout)
-                                    .foregroundStyle(.secondary)
+                        Menu {
+                            Button("Use Default Wallpaper") {
+                                store.clearDisplayAssignment(for: display.id)
                             }
-                            .lineLimit(1)
-                            .help(display.detail)
-                            Spacer()
-                            if display.isPrimary && displays.count > 1 {
-                                Text("Main").foregroundStyle(.secondary)
+                            Button("Use Selected Wallpaper") {
+                                store.assignSelectedWallpaper(to: display.id)
                             }
-                            Menu("Assign") {
-                                Button("Use Default Wallpaper") {
-                                    store.clearDisplayAssignment(for: display.id)
-                                }
-                                Button("Use Selected Wallpaper") {
-                                    store.assignSelectedWallpaper(to: display.id)
-                                }
-                                .disabled(store.selectedProject?.canApply != true || store.selectedProjectIDs.count > 1)
-                                if !store.playlists.isEmpty {
-                                    Divider()
-                                    ForEach(store.playlists) { playlist in
-                                        Button("Collection: \(playlist.name)") {
-                                            store.assignPlaylist(playlist.id, to: display.id)
-                                        }
-                                        .disabled(playlist.items.isEmpty)
+                            .disabled(store.selectedProject?.canApply != true || store.selectedProjectIDs.count > 1)
+                            if !store.playlists.isEmpty {
+                                Divider()
+                                ForEach(store.playlists) { playlist in
+                                    Button("Collection: \(playlist.name)") {
+                                        store.assignPlaylist(playlist.id, to: display.id)
                                     }
+                                    .disabled(playlist.items.isEmpty)
                                 }
                             }
-                            .fixedSize()
-                            .accessibilityLabel("Assign wallpaper to \(display.name)")
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "display").foregroundStyle(.secondary)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(display.name)
+                                    Text(store.displayAssignmentTitle(for: display.id))
+                                        .font(.callout)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .lineLimit(1)
+                                Spacer()
+                                if display.isPrimary && displays.count > 1 {
+                                    Text("Main").foregroundStyle(.secondary)
+                                }
+                                Text("Assign").foregroundStyle(.tint).fixedSize()
+                                Image(systemName: "chevron.down").font(.caption).foregroundStyle(.secondary)
+                            }
+                            .contentShape(Rectangle())
                         }
+                        .menuStyle(.button)
+                        .menuIndicator(.hidden)
+                        .buttonStyle(.plain)
+                        .controlHoverHighlight(in: .rect(cornerRadius: 6).inset(by: -4))
+                        .accessibilityLabel("Assign wallpaper to \(display.name)")
+                        .accessibilityValue(display.isPrimary && displays.count > 1
+                            ? "Main, \(store.displayAssignmentTitle(for: display.id))"
+                            : store.displayAssignmentTitle(for: display.id))
+                        .help(display.detail)
                     }
                     SettingsActionRow("macOS Display Settings", "Open…", "Open macOS Display Settings",
                                       action: store.openDisplaySettings)

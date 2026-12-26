@@ -171,9 +171,10 @@ struct SteamWorkshopDiscoverView: View {
 
   private var discoverContent: some View {
     VStack(spacing: 0) {
-      if showPublicHeader && store.items.isEmpty && !store.showsInitialProgress { publicHeader }
-      if store.showsInitialProgress {
-        ProgressView("Loading Workshop wallpapers…")
+      let pending = store.showsInitialProgress
+      if showPublicHeader && !pending && store.items.isEmpty { publicHeader }
+      if pending {
+        ProgressView(store.isBrowsingCollections ? "Loading collections…" : "Loading wallpapers…")
           .frame(maxWidth: .infinity, maxHeight: .infinity)
       } else if store.items.isEmpty, let cursor = store.nextCursor {
         VStack(spacing: 12) {
@@ -194,7 +195,7 @@ struct SteamWorkshopDiscoverView: View {
           }
           .keiraProminentGlassButtonStyle()
 
-          Button("Open Steam Workshop Settings") {
+          Button("Steam Workshop Settings…") {
             openSteamSettings()
           }
         }
@@ -204,30 +205,27 @@ struct SteamWorkshopDiscoverView: View {
         } description: {
           Text("Check the item type, content rating and active filters.")
         } actions: {
-          if store.hasWallpaperFilters { Button("Clear Filters") { store.clearFilters() } }
+          recoveryActions
         }
       } else if store.items.isEmpty && !store.searchText.isEmpty && store.titleIndex.isIndexing {
         ProgressView("Checking translated titles…")
-      } else if store.items.isEmpty && store.isBrowsingCollections && store.activeFilterCount > 0 {
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+      } else if store.items.isEmpty {
         ContentUnavailableView {
-          Label("No Matching Collections", systemImage: "rectangle.stack")
+          if store.isBrowsingCollections {
+            Label("No Matching Collections", systemImage: "rectangle.stack")
+          } else if !store.querySignature.searchText.isEmpty {
+            Label("No Search Results", systemImage: "magnifyingglass")
+          } else {
+            Label("No Matching Wallpapers", systemImage: "line.3.horizontal.decrease.circle")
+          }
         } description: {
-          if !store.showsMatureContent {
+          if store.isBrowsingCollections && !store.showsMatureContent {
             Text("Hide mature content limits collections to those rated Everyone.")
           }
         } actions: {
-          if store.hasWallpaperFilters {
-            Button("Clear Filters") { store.clearFilters() }
-          }
+          recoveryActions
         }
-      } else if store.items.isEmpty && store.hasWallpaperFilters && (!credentials.hasAPIKey || store.showsRecommendations || store.isViewingCollection || store.isViewingYear || store.isViewingCreator) {
-        ContentUnavailableView {
-          Label("No Matching Wallpapers", systemImage: "line.3.horizontal.decrease.circle")
-        } actions: {
-          Button("Clear Filters") { store.clearFilters() }
-        }
-      } else if store.items.isEmpty {
-        ContentUnavailableView.search(text: store.searchText)
       } else {
         workshopGrid
       }
@@ -296,6 +294,16 @@ struct SteamWorkshopDiscoverView: View {
         )
         WorkshopCopyActions(id: item.id)
       }
+    }
+  }
+
+  @ViewBuilder
+  private var recoveryActions: some View {
+    if !store.querySignature.searchText.isEmpty {
+      Button("Clear Search") { store.searchText = "" }
+    }
+    if store.hasWallpaperFilters {
+      Button("Clear Filters") { store.clearFilters() }
     }
   }
 
@@ -554,6 +562,30 @@ struct WorkshopPageControl: View {
   }
 }
 
+struct WorkshopShelfHeading: View {
+  let title: String
+  let showAll: () -> Void
+
+  var body: some View {
+    Button(action: showAll) {
+      HStack(spacing: 6) {
+        Text(title)
+          .font(.title3.weight(.semibold))
+          .multilineTextAlignment(.leading)
+          .lineLimit(2)
+          .fixedSize(horizontal: false, vertical: true)
+        Spacer(minLength: 0)
+        Text("Show All").foregroundStyle(.tint).fixedSize()
+      }
+      .frame(minHeight: 28)
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .help(title)
+    .accessibilityLabel("Show all \(title)")
+  }
+}
+
 private struct WorkshopShelf<Card: View>: View {
   let row: WorkshopFeed.Shelf
   let size: CGFloat
@@ -569,18 +601,11 @@ private struct WorkshopShelf<Card: View>: View {
     let upcoming = SteamWorkshopPreviewImages.lookahead(row.items, after: index + page)
     VStack(alignment: .leading, spacing: 8) {
       HStack(spacing: 8) {
-        Text(row.title).font(.title3.weight(.semibold)).lineLimit(2)
-        Spacer()
         if let category = row.category {
-          Button { showAll(category) } label: {
-            Text("Show All").font(.body.weight(.medium))
-              .padding(.horizontal, 3).frame(minHeight: 20)
-          }
-            .keiraGlassButtonStyle()
-            .buttonBorderShape(.capsule)
-            .controlSize(.regular)
-            .fixedSize()
-            .accessibilityLabel("Show all \(row.title)")
+          WorkshopShelfHeading(title: row.title) { showAll(category) }
+        } else {
+          Text(row.title).font(.title3.weight(.semibold)).lineLimit(2)
+          Spacer(minLength: 0)
         }
         if row.items.count > page {
           ForEach([-1, 1], id: \.self) { step in
@@ -1007,10 +1032,7 @@ private struct WorkshopInformation: View {
             value: updatedAt.formatted(date: .abbreviated, time: .omitted)
           )
         }
-        InspectorMetadataRow(
-          "Workshop ID",
-          value: displayedItem.publishedFileID
-        )
+        WorkshopIDRow(id: displayedItem.publishedFileID)
       }
       .font(.callout)
     }
@@ -1178,22 +1200,10 @@ private struct SteamWorkshopItemInspectorContent: View {
 
         WorkshopInformation(displayedItem: displayedItem, ageRating: ageRating)
 
-        Menu {
-          Button("Open Workshop Page") {
-            SteamWorkshopItemOpener.open(displayedItem)
-          }
-          Divider()
-          Button("Copy Workshop ID") {
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(
-              displayedItem.publishedFileID,
-              forType: .string
-            )
-          }
-        } label: {
-          Label("More Actions", systemImage: "ellipsis.circle")
+        Button("Open Workshop Page", systemImage: "arrow.up.right") {
+          SteamWorkshopItemOpener.open(displayedItem)
         }
-        .menuStyle(.borderlessButton)
+        .buttonStyle(.link)
       }
       .padding(.horizontal, inspectorHorizontalInset)
       .padding(.top, contentTopInset)

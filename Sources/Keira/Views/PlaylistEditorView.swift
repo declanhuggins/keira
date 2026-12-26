@@ -153,9 +153,11 @@ struct PlaylistEditorView: View {
   private var wallpapers: some View {
     VStack(spacing: 0) {
       HStack {
-        Text(items.isEmpty ? "Choose wallpapers from your library." : "Drag wallpapers to reorder.")
-          .font(.callout)
-          .foregroundStyle(.secondary)
+        if items.count > 1 {
+          Text("Drag wallpapers to reorder.")
+            .font(.callout)
+            .foregroundStyle(.secondary)
+        }
         Spacer()
         if !store.selectedProjects.isEmpty && !selectedProjectsAreAlreadyIncluded {
           Button("Add Selection", action: addSelectedProjects)
@@ -171,8 +173,8 @@ struct PlaylistEditorView: View {
       .padding(.vertical, 12)
 
       if items.isEmpty {
-        ContentUnavailableView("No Wallpapers", systemImage: "rectangle.stack",
-                               description: Text("Click Add Wallpapers to get started."))
+        ContentUnavailableView("No Wallpapers", systemImage: "rectangle.stack")
+          .frame(maxHeight: .infinity)
       } else {
         List {
           ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
@@ -193,9 +195,11 @@ struct PlaylistEditorView: View {
   private func playlistItemRow(_ item: WallpaperPlaylistItem, at index: Int) -> some View {
     let project = store.project(withID: item.wallpaperID)
     HStack(spacing: 10) {
-      Image(systemName: "line.3.horizontal")
-        .foregroundStyle(.tertiary)
-        .accessibilityHidden(true)
+      if items.count > 1 {
+        Image(systemName: "line.3.horizontal")
+          .foregroundStyle(.tertiary)
+          .accessibilityHidden(true)
+      }
       if let project {
         PlaylistRowThumbnail(project: project, revision: store.libraryContentGeneration)
       } else {
@@ -218,21 +222,23 @@ struct PlaylistEditorView: View {
 
       Spacer()
 
-      HStack(spacing: 8) {
-        Button { moveItem(from: index, offset: -1) } label: {
-          Label("Move Earlier", systemImage: "chevron.up")
-        }
-        .disabled(index == items.startIndex)
-        .help("Move earlier")
+      if items.count > 1 {
+        HStack(spacing: 8) {
+          Button { moveItem(from: index, offset: -1) } label: {
+            Label("Move Earlier", systemImage: "chevron.up")
+          }
+          .disabled(index == items.startIndex)
+          .help("Move earlier")
 
-        Button { moveItem(from: index, offset: 1) } label: {
-          Label("Move Later", systemImage: "chevron.down")
+          Button { moveItem(from: index, offset: 1) } label: {
+            Label("Move Later", systemImage: "chevron.down")
+          }
+          .disabled(index == items.index(before: items.endIndex))
+          .help("Move later")
         }
-        .disabled(index == items.index(before: items.endIndex))
-        .help("Move later")
+        .labelStyle(.iconOnly)
+        .buttonStyle(.borderless)
       }
-      .labelStyle(.iconOnly)
-      .buttonStyle(.borderless)
 
       Button { removeItem(at: index) } label: {
         Label("Remove from Collection", systemImage: "minus.circle")
@@ -330,23 +336,10 @@ private struct PlaylistLibraryPicker: View {
       TextField("Search wallpapers", text: $query)
         .textFieldStyle(.roundedBorder)
       List(matches) { project in
-        HStack {
-          PlaylistRowThumbnail(project: project, revision: store.libraryContentGeneration)
-          WallpaperText(project.title, allowsTranslation: project.translatesTitle).lineLimit(2)
-          Spacer()
-          if included.contains(project.id) {
-            Image(systemName: "checkmark").foregroundStyle(.secondary)
-              .accessibilityLabel("In collection")
-          } else {
-            Button {
-              guard !items.contains(where: { $0.wallpaperID == project.id }) else { return }
-              items.append(WallpaperPlaylistItem(wallpaperID: project.id))
-            } label: {
-              Label("Add \(project.title)", systemImage: "plus.circle").labelStyle(.iconOnly)
-            }
-            .buttonStyle(.borderless)
-            .help("Add to collection")
-          }
+        PlaylistPickerRow(project: project, revision: store.libraryContentGeneration,
+                          included: included.contains(project.id)) {
+          guard !items.contains(where: { $0.wallpaperID == project.id }) else { return }
+          items.append(WallpaperPlaylistItem(wallpaperID: project.id))
         }
       }
       .listStyle(.inset)
@@ -354,8 +347,11 @@ private struct PlaylistLibraryPicker: View {
         if matches.isEmpty {
           if !search.isEmpty && store.titleIndex.isIndexing {
             ProgressView("Checking translated titles…")
+          } else if search.isEmpty {
+            ContentUnavailableView("No Available Wallpapers", systemImage: "photo",
+                                   description: Text("Import a wallpaper or unhide one in the Library."))
           } else {
-            ContentUnavailableView.search(text: query)
+            ContentUnavailableView.search(text: search)
           }
         }
       }
@@ -367,5 +363,41 @@ private struct PlaylistLibraryPicker: View {
     }
     .padding(14)
     .frame(width: 365, height: 360)
+  }
+}
+
+/// Only the add picker has one action per row. The editor and tray keep their
+/// separate selection, reordering and playback controls.
+struct PlaylistPickerRow: View {
+  let project: WallpaperProject
+  let revision: UInt64
+  let included: Bool
+  let add: () -> Void
+
+  var body: some View {
+    if included {
+      label
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(project.title), in collection")
+        .help("In collection")
+    } else {
+      Button(action: add) { label }
+        .buttonStyle(.plain)
+        .help("Add to collection")
+        .accessibilityLabel("Add \(project.title) to collection")
+    }
+  }
+
+  private var label: some View {
+    HStack {
+      PlaylistRowThumbnail(project: project, revision: revision)
+      WallpaperText(project.title, allowsTranslation: project.translatesTitle).lineLimit(2)
+      Spacer()
+      Image(systemName: included ? "checkmark" : "plus.circle")
+        .foregroundStyle(included ? Color.secondary : Color.accentColor)
+        .frame(width: 18)
+        .accessibilityHidden(true)
+    }
+    .contentShape(Rectangle())
   }
 }
