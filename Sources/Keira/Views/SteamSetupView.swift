@@ -92,7 +92,15 @@ struct SteamSetupView: View {
                 ForEach(store.projects.filter { updates.pending.contains($0.id) && !store.isHidden($0)
                     && (store.settings.showsMatureContent || $0.contentRating == .everyone) }) { project in
                     if let links = WorkshopLinks(project.id) {
-                        LabeledContent(project.title) { Link("View Update", destination: links.page) }
+                        Link(destination: links.page) {
+                            HStack {
+                                Text(verbatim: project.title).foregroundStyle(.primary).lineLimit(2)
+                                Spacer()
+                                Text("View Update").fixedSize()
+                            }
+                            .frame(minHeight: 22)
+                            .contentShape(Rectangle())
+                        }
                     }
                 }
             }
@@ -124,9 +132,9 @@ struct SteamSetupView: View {
                     systemImage: copiedCommand == command ? "checkmark" : "doc.on.doc"
                 )
             }
-            .labelStyle(.iconOnly)
             .buttonStyle(.borderless)
-            .help(copiedCommand == command ? "Copied" : "Copy command")
+            .fixedSize()
+            .accessibilityLabel(copiedCommand == command ? "Copied command \(number)" : "Copy command \(number)")
         }
     }
 

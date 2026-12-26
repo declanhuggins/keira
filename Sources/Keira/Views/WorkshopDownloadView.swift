@@ -26,7 +26,7 @@ struct WorkshopDownloadActions: View {
                     Text("Waiting for Steam to download…")
                 }.font(.callout).foregroundStyle(.secondary)
             } else if credentials.access == .guest {
-                Text("Browse freely. Sign in with Steam when you’re ready to download or subscribe.")
+                Text("Sign in to download a local copy or subscribe through Steam.")
                     .font(.callout).foregroundStyle(.secondary)
             }
         } else {

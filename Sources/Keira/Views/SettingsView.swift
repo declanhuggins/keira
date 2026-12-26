@@ -566,19 +566,25 @@ struct SettingsActionRow: View {
   }
 
   var body: some View {
-    LabeledContent(title) {
+    Button(action: action) {
       HStack(spacing: 8) {
+        Text(title)
+          .multilineTextAlignment(.leading)
+        Spacer(minLength: 4)
         if let progress {
           ProgressView().controlSize(.small)
-            .accessibilityLabel(Text(progress))
+          Text(progress).foregroundStyle(.secondary)
+        } else {
+          Text(button).foregroundStyle(.tint).fixedSize()
         }
-        Button(action: action) {
-          Text(button).frame(minWidth: 52)
-        }
-        .settingsButton()
-        .disabled(progress != nil)
-        .accessibilityLabel(Text(accessibilityLabel))
       }
+      .frame(maxWidth: .infinity, minHeight: 22)
+      .contentShape(Rectangle())
     }
+    .buttonStyle(.plain)
+    .controlHoverHighlight(in: .rect(cornerRadius: 6).inset(by: -4))
+    .disabled(progress != nil)
+    .accessibilityLabel(Text(accessibilityLabel))
+    .accessibilityValue(Text(progress ?? title))
   }
 }

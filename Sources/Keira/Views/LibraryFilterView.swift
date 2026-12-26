@@ -4,7 +4,10 @@ struct SidebarFiltersHeader: View {
   let activeCount: Int
   let clearHelp: String
   let clearAccessibilityLabel: String
+  var canClear = true
   let onClear: () -> Void
+
+  private var showsClear: Bool { canClear && activeCount > 0 }
 
   var body: some View {
     HStack(spacing: 7) {
@@ -30,9 +33,9 @@ struct SidebarFiltersHeader: View {
         .fixedSize()
         .help(clearHelp)
         .accessibilityLabel(clearAccessibilityLabel)
-        .disabled(activeCount == 0)
-        .opacity(activeCount > 0 ? 1 : 0)
-        .accessibilityHidden(activeCount == 0)
+        .disabled(!showsClear)
+        .opacity(showsClear ? 1 : 0)
+        .accessibilityHidden(!showsClear)
     }
   }
 }
@@ -47,28 +50,28 @@ struct SidebarFilterCategoryRow: View {
   let onChange: (SidebarFilterSelectionState) -> Void
 
   var body: some View {
-    HStack(spacing: 6) {
-      Text(title)
-        .font(.callout.weight(.medium))
-      Spacer(minLength: 4)
-      Menu {
-        categoryAction("Any", systemImage: "circle", state: .any)
-        categoryAction("Include All", systemImage: "checkmark.circle", state: .included)
-        categoryAction("Exclude All", systemImage: "minus.circle", state: .excluded)
-      } label: {
+    Menu {
+      categoryAction("Any", systemImage: "circle", state: .any)
+      categoryAction("Include All", systemImage: "checkmark.circle", state: .included)
+      categoryAction("Exclude All", systemImage: "minus.circle", state: .excluded)
+    } label: {
+      HStack(spacing: 4) {
+        Text(title).font(.callout.weight(.medium))
+        Spacer(minLength: 0)
         Image(systemName: state.systemImage)
           .symbolRenderingMode(.hierarchical)
           .frame(width: 15)
+        Image(systemName: "chevron.down").font(.caption2).foregroundStyle(.secondary)
       }
-      .menuIndicator(.hidden)
-      .menuStyle(.borderlessButton)
-      .controlSize(.small)
-      .fixedSize()
-      .help("\(title): \(state.title). Choose how to filter this category.")
-      .accessibilityLabel("\(title) Resolution Category")
-      .accessibilityValue(state.title)
+      .contentShape(Rectangle())
     }
-    .frame(maxWidth: .infinity, alignment: .leading)
+    .menuStyle(.button)
+    .menuIndicator(.hidden)
+    .buttonStyle(.plain)
+    .controlSize(.small)
+    .help("\(title): \(state.title). Choose how to filter this category.")
+    .accessibilityLabel("\(title) Resolution Category")
+    .accessibilityValue(state.title)
   }
 
   @ViewBuilder
