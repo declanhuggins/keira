@@ -67,7 +67,10 @@ enum LibraryShellMetrics {
   }
 
   struct NativeToolbarLayout: Equatable {
+    let content: ModernTitlebarContent
     let showsActions: Bool
+    let showsHistory: Bool
+    let showsSort: Bool
     // How far Search can expand before it needs the title's space.
     let titleClearance: CGFloat
 
@@ -88,27 +91,53 @@ enum LibraryShellMetrics {
     return max(0, windowWidth - 2 * (max(titleEnd, trailing) + unifiedToolbarControlSpacing))
   }
 
+  // The native viewer still occupies a 36 pt slot when its title fades to 1 pt.
+  // The flexible spacer, accessory gaps and trailing inset also have real minima.
+  private static let toolbarMargins = 3 * unifiedToolbarControlSpacing + unifiedToolbarTrailingInset
+    + ToolbarSearchMotion.pressInset
+  private static let toolbarHistory = 2 * (unifiedToolbarControlDiameter + unifiedToolbarControlSpacing)
+  private static let toolbarSort = 48 + unifiedToolbarControlSpacing
+  private static let toolbarGroup = 3 * unifiedToolbarControlDiameter + unifiedToolbarControlSpacing
+  private static let toolbarMenu: CGFloat = 52
+  private static let toolbarEditor: CGFloat = 112
+
+  private static func toolbarRoom(windowWidth: CGFloat, sidebarWidth: CGFloat) -> CGFloat {
+    let toggle = sidebarButtonLeadingEdge + unifiedToolbarControlDiameter + unifiedToolbarTrailingInset
+    return windowWidth - max(sidebarWidth, toggle) - toolbarMargins
+  }
+
   static func nativeToolbarLayout(
     windowWidth: CGFloat, sidebarWidth: CGFloat, content: ModernTitlebarContent
   ) -> NativeToolbarLayout {
-    let pitch = unifiedToolbarControlDiameter + unifiedToolbarControlSpacing
-    let leading = max(sidebarWidth, sidebarButtonLeadingEdge + unifiedToolbarControlDiameter)
-    let history = content == .discover ? 2 * pitch : 0
-    let sortWidth: CGFloat = 48
-    let menuWidth: CGFloat = 52
-    let groupWidth = 3 * unifiedToolbarControlDiameter + unifiedToolbarControlSpacing
-    let available = windowWidth - leading - history - unifiedToolbarTrailingInset
-      - sortWidth - 2 * unifiedToolbarControlSpacing
-
-    // Swapping a menu for three buttons mid-animation moves Sort backwards.
-    // Choose the action group once for both endpoints and let the title yield.
-    let showsActions = available >= groupWidth + modernTitlebarExpandedSearchWidth
-    let clearance = available - unifiedToolbarControlDiameter
-      - (showsActions ? groupWidth : menuWidth) - content.titleWidth
+    let room = toolbarRoom(windowWidth: windowWidth, sidebarWidth: sidebarWidth)
+    let history = content == .discover ? toolbarHistory : 0
+    // Choose once for both search endpoints. Never swap part of a glass group
+    // during the animation. At the smallest widths use the same View Actions menu.
+    let showsActions = room >= history + toolbarSort + toolbarGroup
+      + unifiedToolbarControlDiameter + modernTitlebarExpandedSearchWidth
+    let showsSort = room >= history + toolbarSort + toolbarMenu + toolbarEditor
+    let showsHistory = content == .discover && room >= history + toolbarMenu + toolbarEditor
+    let clearance = room - history - toolbarSort - (showsActions ? toolbarGroup : toolbarMenu)
+      - unifiedToolbarControlDiameter - content.titleWidth
     return NativeToolbarLayout(
-      showsActions: showsActions,
+      content: content, showsActions: showsActions, showsHistory: showsHistory, showsSort: showsSort,
       titleClearance: min(clearance, modernTitlebarExpandedSearchWidth - unifiedToolbarControlDiameter)
     )
+  }
+
+  /// Follow the live divider, including frames before SwiftUI publishes the new
+  /// pane widths. Keep the editor continuous when a native slot moves into the menu.
+  static func nativeToolbarSearchWidth(
+    windowWidth: CGFloat, sidebarWidth: CGFloat, layout: NativeToolbarLayout
+  ) -> CGFloat {
+    let room = toolbarRoom(windowWidth: windowWidth, sidebarWidth: sidebarWidth)
+    let history = layout.content == .discover ? toolbarHistory : 0
+    let preferred = room - history - toolbarSort - toolbarMenu - unifiedToolbarControlDiameter
+    let installed = room - (layout.showsHistory ? toolbarHistory : 0)
+      - (layout.showsSort ? toolbarSort : 0) - (layout.showsActions ? toolbarGroup : toolbarMenu)
+      - (layout.titleClearance > 0 ? unifiedToolbarControlDiameter : 0)
+    return max(modernTitlebarMinimumExpandedSearchWidth,
+               min(modernTitlebarExpandedSearchWidth, installed, max(toolbarEditor, preferred)))
   }
 
   enum ModernTitlebarLeadingActionSet: Equatable {
@@ -604,11 +633,14 @@ enum LibraryShellMetrics {
     isSidebarPresented: Bool,
     isInspectorPresented: Bool
   ) -> CGFloat {
-    minimumLibraryContentWidth
+    // With both panes hidden the grid alone is narrower than the traffic
+    // lights, sidebar toggle, View Actions and a usable search editor.
+    let panes = minimumLibraryContentWidth
       + (isSidebarPresented ? minimumSidebarWidth : 0)
       + (isInspectorPresented ? minimumModernInspectorWidth : 0)
       + (isSidebarPresented ? nativeSplitDividerWidth : 0)
       + (isInspectorPresented ? nativeSplitDividerWidth : 0)
+    return max(minimumModernCompactContentWidth, panes)
   }
 
   /// Resolves an AppKit target frame while preserving the current upper-right

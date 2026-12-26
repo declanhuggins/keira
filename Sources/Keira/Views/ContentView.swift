@@ -71,10 +71,12 @@ struct ContentView: View {
   @State private var commandDialogs = WallpaperActionDialogs()
   @State private var creatingCollection = false
   @State private var isToolbarSearchExpanded = false
-  @State private var searchGeometry = ToolbarSearchGeometry()
+  private var searchGeometry: ToolbarSearchGeometry { modernTitlebarGeometryRelay.search }
   @State private var noticeCoversTitle = false
   @State private var toolbarTitleWidth: CGFloat = 0
-  @State private var toolbarLayout = LibraryShellMetrics.NativeToolbarLayout(showsActions: true, titleClearance: .infinity)
+  @State private var toolbarLayout = LibraryShellMetrics.nativeToolbarLayout(
+    windowWidth: 0, sidebarWidth: 0, content: .library
+  )
   @State private var modernInspectorWidthCache = ModernInspectorWidthCache()
   @State private var frozenModernInspectorWidth: CGFloat?
   @State private var compactTransitionInspectorWidth: CGFloat?
@@ -209,8 +211,8 @@ struct ContentView: View {
     guard showsWorkshopDiscovery else { return "Search wallpapers" }
     if workshopDiscoveryStore.isViewingCollection || workshopDiscoveryStore.isViewingYear { return "Search this collection" }
     if workshopDiscoveryStore.isViewingCreator { return "Search this creator" }
-    if workshopDiscoveryStore.showingFeaturedFallback { return "Search featured or paste a Workshop link" }
-    return workshopDiscoveryStore.isBrowsingCollections ? "Search collections" : "Search Workshop or paste a link"
+    if workshopDiscoveryStore.showingFeaturedFallback { return "Search featured or paste a link" }
+    return workshopDiscoveryStore.isBrowsingCollections ? "Search collections" : "Search or paste a link"
   }
 
   private func setLibraryDestination(_ destination: LibraryDestination) {
@@ -228,7 +230,8 @@ struct ContentView: View {
       // window. Doing so changes the root safe-area proposal for one frame,
       // which is what made the compact controls clip above the window and the
       // full inspector jump downward on expansion.
-      let sidebar = isSidebarPresented ? sidebarWidth : 0
+      // Keep the old reservation until the outgoing sidebar has actually left.
+      let sidebar = isSidebarPresented || isSidebarVisibilityTransitioning ? sidebarWidth : 0
       let expandedWidth = showsFullModernToolbar ? nil : frozenExpandedContentWidth
       let content: LibraryShellMetrics.ModernTitlebarContent = showsWorkshopDiscovery ? .discover : .library
       libraryWindowContent
@@ -305,7 +308,8 @@ struct ContentView: View {
               leadingControls: AnyView(modernSidebarTitlebarButton),
               // AppKit starts the next group 6 pt after the accessory.
               // Bridge the 8 pt sidebar inset and leave 8 pt before Back.
-              navigationClearance: showsWorkshopDiscovery ? 10 : 0,
+              navigationClearance: toolbarLayout.showsHistory ? 10 : 0,
+              toolbarLayout: toolbarLayout,
               contentLeadingEdge: modernTitlebarContentLeadingEdge,
               trailingWidth: modernTitlebarTrailingControlsWidth,
               controlsRevision: modernTitlebarControlsRevision,
@@ -472,6 +476,22 @@ struct ContentView: View {
       onDividerDragChange: { isDividerDragging = $0 },
       onContentLeadingEdgeChange: { leadingEdge in
         modernTitlebarGeometryRelay.updateContentLeadingEdge(leadingEdge)
+        // The split view intentionally saves divider widths only at mouse-up.
+        // During a drag, publish just the changes that add or remove native slots.
+        if isDividerDragging, let window = fullScreenState.window {
+          let layout = LibraryShellMetrics.nativeToolbarLayout(
+            windowWidth: window.frame.width, sidebarWidth: leadingEdge,
+            content: showsWorkshopDiscovery ? .discover : .library
+          )
+          if layout.showsActions != toolbarLayout.showsActions
+            || layout.showsHistory != toolbarLayout.showsHistory
+            || layout.showsSort != toolbarLayout.showsSort
+            || (layout.titleClearance > 0) != (toolbarLayout.titleClearance > 0) {
+            DispatchQueue.main.async {
+              if isDividerDragging { toolbarLayout = layout }
+            }
+          }
+        }
       },
       onSidebarWidthChange: { width in
         guard compactWidth == nil, !isSidebarVisibilityTransitioning else { return }
@@ -598,10 +618,10 @@ struct ContentView: View {
   @available(macOS 26.0, *)
   @ToolbarContentBuilder
   private var liquidGlassToolbar: some ToolbarContent {
-    // Let AppKit group adjacent toolbar items and own their hit regions,
-    // press feedback and overflow. The accessory only tracks the split edge.
+    // Keep native glass groups intact. View Actions replaces the whole group
+    // before AppKit can peel off individual buttons into a second menu.
     if showsFullModernToolbar {
-      workshopHistoryControls
+      if toolbarLayout.showsHistory { workshopHistoryControls }
       if toolbarLayout.titleClearance > 0 {
         ToolbarItem(placement: .navigation) {
           FadingToolbarTitle(
@@ -618,10 +638,12 @@ struct ContentView: View {
       }
       ToolbarSpacer(.flexible, placement: .primaryAction)
 
-      ToolbarItem(placement: .primaryAction) {
-        sortMenu
+      if toolbarLayout.showsSort {
+        ToolbarItem(placement: .primaryAction) {
+          sortMenu
+        }
+        ToolbarSpacer(.fixed, placement: .primaryAction)
       }
-      ToolbarSpacer(.fixed, placement: .primaryAction)
       if toolbarLayout.showsActions {
         ToolbarItemGroup(placement: .primaryAction) {
           modernPrimaryAction
@@ -656,7 +678,7 @@ struct ContentView: View {
     if showsFullModernToolbar {
       KeiraToolbarSearch(
         text: activeSearchText, expanded: $isToolbarSearchExpanded, prompt: searchPrompt,
-        onTransition: modernTitlebarGeometryRelay.setSearchExpanded
+        geometry: searchGeometry, onTransition: modernTitlebarGeometryRelay.setSearchExpanded
       )
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { searchGeometry.width = $0 }
         .onDisappear { searchGeometry.width = LibraryShellMetrics.unifiedToolbarControlDiameter }
@@ -763,6 +785,17 @@ struct ContentView: View {
 
   private var viewActionsMenu: some View {
     Menu("View Actions", systemImage: "square.grid.3x2") {
+      if showsWorkshopDiscovery && !toolbarLayout.showsHistory {
+        Button("Back", action: workshopDiscoveryStore.goBack)
+          .disabled(!workshopDiscoveryStore.canGoBack)
+        Button("Forward", action: workshopDiscoveryStore.goForward)
+          .disabled(!workshopDiscoveryStore.canGoForward)
+        Divider()
+      }
+      if !toolbarLayout.showsSort {
+        sortMenu
+        Divider()
+      }
       Button(isInspectorPresented ? "Hide Inspector" : "Show Inspector") {
         setInspectorPresented(!isInspectorPresented)
       }
@@ -1397,12 +1430,6 @@ struct ContentView: View {
     SteamWorkshopItemOpener.open(item)
   }
 
-}
-
-// Only the title observes the animated width, keeping display ticks out of the library grid.
-@Observable
-private final class ToolbarSearchGeometry {
-  var width = LibraryShellMetrics.unifiedToolbarControlDiameter
 }
 
 private struct FadingToolbarTitle: View {

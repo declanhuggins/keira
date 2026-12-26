@@ -5,6 +5,32 @@ import XCTest
 
 final class WallpaperStoreRefreshPublicationTests: XCTestCase {
     @MainActor
+    func testSelectionAndInspectorShareValidatedAvailabilityOnTheFirstFrame() async throws {
+        try await withTemporaryDirectory { root in
+            let library = root.appendingPathComponent("library", isDirectory: true)
+            let first = try makeProject(in: library, name: "First", previewBytes: "a")
+            let other = try makeProject(in: library, name: "Other", previewBytes: "b")
+            let store = try makeStore(root: root, library: library, startsAutomatically: false)
+            await store.refreshAndWait()
+            let a = try XCTUnwrap(store.project(withID: first.id))
+            let b = try XCTUnwrap(store.project(withID: other.id))
+            store.select(project: a)
+            XCTAssertTrue(store.selectedProjectCanApply)
+            store.select(project: b)
+            XCTAssertEqual(store.selectedProjectID, b.id)
+            XCTAssertTrue(store.selectedProjectCanApply)
+            try FileManager.default.removeItem(at: XCTUnwrap(a.entryURL))
+            store.select(project: a)
+            XCTAssertEqual(store.selectedProjectID, a.id)
+            XCTAssertFalse(a.canApply)
+            XCTAssertFalse(store.selectedProjectCanApply)
+            try FileManager.default.createSymbolicLink(at: XCTUnwrap(a.entryURL), withDestinationURL: XCTUnwrap(b.entryURL))
+            XCTAssertFalse(a.canApply)
+            XCTAssertNil(store.appliedProjectID)
+        }
+    }
+
+    @MainActor
     func testUnchangedRefreshDoesNotRepublishCatalogOrAdvancePreviewRevision() async throws {
         try await withTemporaryDirectory { root in
             let library = root.appendingPathComponent("library", isDirectory: true)

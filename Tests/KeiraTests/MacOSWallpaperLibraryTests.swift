@@ -206,7 +206,7 @@ final class MacOSWallpaperLibraryTests: XCTestCase {
                   "localizedNameKey": "YOSEMITE_FALLS_NAME",
                   "shotID": "YOSEMITE_FALLS",
                   "categories": ["landscapes"],
-                  "subcategories": ["yosemite"],
+                  "subcategories": ["yosemite", "region"],
                   "url-4K-SDR-240FPS": "https://sylvan.apple.com/itunes-assets/Aerials126/Yosemite.mov",
                   "variant": {"orientation": "landscape"}
                 },
@@ -231,7 +231,8 @@ final class MacOSWallpaperLibraryTests: XCTestCase {
                   "id": "landscapes",
                   "localizedNameKey": "AerialCategoryLandscapes",
                   "subcategories": [
-                    {"id": "yosemite", "localizedNameKey": "AerialSubcategoryYosemite"}
+                    {"id": "yosemite", "localizedNameKey": "AerialSubcategoryYosemite"},
+                    {"id": "region", "localizedNameKey": "AerialSubcategoryAfricaandtheMiddleEast"}
                   ]
                 }
               ]
@@ -261,6 +262,16 @@ final class MacOSWallpaperLibraryTests: XCTestCase {
             XCTAssertTrue(project.canApply)
             XCTAssertTrue(project.tags.contains("Landscape"))
             XCTAssertTrue(project.tags.contains("Yosemite"))
+            XCTAssertTrue(project.tags.contains("Africaandthe Middle East"))
+            let about = try XCTUnwrap(project.description)
+            XCTAssertFalse(about.contains("Africaandthe"))
+            XCTAssertFalse(about.contains("Yosemite"))
+            XCTAssertTrue(about.contains("4K"))
+            XCTAssertTrue(about.contains("Lock Screen"))
+            XCTAssertEqual(WallpaperDescriptionDocument.immediatePlainText(about),
+                           WallpaperDescriptionParser().parse(about))
+            XCTAssertNil(WallpaperDescriptionDocument.immediatePlainText("[img]local.jpg[/img]"))
+            XCTAssertNil(WallpaperDescriptionDocument.immediatePlainText(String(repeating: "x", count: 513)))
             XCTAssertTrue(project.tags.contains("Dynamic"))
         }
     }

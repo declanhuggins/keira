@@ -220,8 +220,8 @@ struct MacOSWallpaperLibrary: Sendable {
                 directoryURL: roots.desktopPictures,
                 title: descriptorURL.deletingPathExtension().lastPathComponent,
                 description: localEntryURL == nil
-                    ? "Included with macOS. Keira downloads Apple's full-resolution picture when first applied. \(orderedTags.joined(separator: ", "))."
-                    : "Included with macOS. \(orderedTags.joined(separator: ", ")).",
+                    ? "Included with macOS. Keira downloads the full-resolution picture the first time you apply it."
+                    : "Included with macOS.",
                 kind: .image,
                 entryURL: entryURL,
                 previewURL: previewCandidate,
@@ -327,7 +327,7 @@ struct MacOSWallpaperLibrary: Sendable {
                 id: "macos-aerial:\(asset.id.lowercased())",
                 directoryURL: canonicalResources,
                 title: title,
-                description: "Included with macOS. Full 4K Aerial video; streams for desktop playback and is cached on demand for Lock Screen use. \(orderedTags.joined(separator: ", ")).",
+                description: "This 4K Aerial streams on the desktop. Keira caches the video when you use it on the Lock Screen.",
                 kind: .video,
                 entryURL: asset.videoURL,
                 previewURL: previewURL,
@@ -425,7 +425,7 @@ struct MacOSWallpaperLibrary: Sendable {
             id: "macos:\(fileURL.path)",
             directoryURL: fileURL.deletingLastPathComponent(),
             title: title,
-            description: "Included with macOS. \(orderedTags.joined(separator: ", ")).",
+            description: "Included with macOS.",
             kind: kind,
             entryURL: fileURL,
             previewURL: previewURL(for: fileURL, kind: kind),

@@ -43,10 +43,8 @@ final class LibraryTransitionTests: XCTestCase {
     func testDetachedSearchKeepsTheButtonGapAndProtectsTheExpandedRing() {
         let diameter = LibraryShellMetrics.unifiedToolbarControlDiameter
         XCTAssertEqual(ToolbarSearchMotion.accessoryWidth(for: diameter), diameter + 8)
-        XCTAssertEqual(ToolbarSearchMotion.leadingOverflow(for: diameter, fullScreen: true),
-                       ToolbarSearchMotion.leadingOverflow(for: diameter, fullScreen: false))
         for width: CGFloat in [36, 64, 138, 213, 240, 92, 36] {
-            let overflow = ToolbarSearchMotion.leadingOverflow(for: width, fullScreen: true)
+            let overflow = ToolbarSearchMotion.leadingOverflow(for: width)
             let inset = ToolbarSearchMotion.pressInset - overflow
             XCTAssertGreaterThanOrEqual(width - inset, diameter)
             if width == LibraryShellMetrics.modernTitlebarExpandedSearchWidth {

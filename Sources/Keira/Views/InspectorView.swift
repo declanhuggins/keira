@@ -81,11 +81,7 @@ struct InspectorView: View {
         .contentMargins(.top, inspectorScrollerTopInset, for: .scrollIndicators)
         .keiraTopScrollEdgeEffect(isEnabled: usesSoftTopScrollEdge)
       } else if let project = inspectedProject {
-        let canApply =
-          applyAvailability?.projectID == project.id
-            && applyAvailability?.contentRevision == store.libraryContentGeneration
-          ? applyAvailability?.canApply
-          : nil
+        let canApply = applyAvailability(for: project)
         let metadata = store.metadata(for: project)
         let workshopID = discoverableID(for: project)
         let resolution = metadata.dimensionsDescription
@@ -300,7 +296,7 @@ struct InspectorView: View {
       QuickPlaylistCreationView(store: store, projectIDs: request.projectIDs)
     }
     .task(id: applyAvailabilityRequest) {
-      guard previewLoadingPolicy.permitsHighResolution,
+      guard workshopItem != nil, previewLoadingPolicy.permitsHighResolution,
         let project = inspectedProject
       else { return }
       guard
@@ -336,9 +332,17 @@ struct InspectorView: View {
     modernScrollerTopInset
   }
 
+  private func applyAvailability(for project: WallpaperProject) -> Bool? {
+    // Discover can inspect an installation independently of Library selection.
+    if workshopItem == nil { return store.selectedProjectCanApply }
+    guard applyAvailability?.projectID == project.id,
+      applyAvailability?.contentRevision == store.libraryContentGeneration else { return nil }
+    return applyAvailability?.canApply
+  }
+
   private var applyAvailabilityRequest: InspectorApplyAvailabilityRequest {
     InspectorApplyAvailabilityRequest(
-      projectID: inspectedProject?.id,
+      projectID: workshopItem == nil ? nil : inspectedProject?.id,
       contentRevision: store.libraryContentGeneration,
       permitsValidation: previewLoadingPolicy.permitsHighResolution
     )

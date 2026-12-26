@@ -651,7 +651,7 @@ struct LibraryGridView: View {
               scrollProxy: scrollProxy
             )
           },
-          apply: store.selectedProjectIDs.count <= 1 && store.selectedProject?.canApply == true
+          apply: store.selectedProjectIDs.count <= 1 && store.selectedProjectCanApply
             ? { store.applySelectedWallpaper() } : nil,
           changeSelection: { command in
             hasKeyboardNavigationFocus = true
@@ -1503,9 +1503,7 @@ enum ProjectPreviewRetentionPolicy: Sendable {
 
 /// Window-scoped continuity for persistent hero surfaces such as the Library
 /// inspector. The native split-view bridge may republish its hosting root when
-/// selection or compact mode changes; keeping the last decoded frame above
-/// that replaceable subtree prevents a valid wallpaper from falling back to a
-/// neutral background while the replacement decode starts.
+/// compact mode changes. Preserve a decoded frame for the same source only.
 @MainActor
 final class ProjectPreviewContinuity {
   struct Snapshot {
@@ -1514,7 +1512,12 @@ final class ProjectPreviewContinuity {
     let quality: ThumbnailImageLoader.Quality
   }
 
-  private(set) var snapshot: Snapshot?
+  private var snapshot: Snapshot?
+
+  func snapshot(for sourceURL: URL?) -> Snapshot? {
+    guard let sourceURL, snapshot?.sourceURL == sourceURL else { return nil }
+    return snapshot
+  }
 
   func retain(
     _ image: CGImage,
@@ -1716,24 +1719,18 @@ struct ProjectPreview: View {
     let memoryHit = initialPreviewURL.flatMap {
       Self.cachedImage(for: $0, retentionPolicy: retentionPolicy)
     }
-    let continuitySnapshot = continuity?.snapshot
-    let expectsResolvedFallback = project.previewURL == nil
-      && !(project.kind == .image && project.entryURL != nil)
-    // Even when the incoming thumbnail is already cached, start a rebuilt
-    // inspector from its last visible frame. The loading task applies the
-    // cached replacement on the next update, preserving the same crossfade as
-    // an uncached decode instead of cutting directly to the new wallpaper.
-    let startsFromContinuity = continuitySnapshot != nil
-      && (initialPreviewURL != nil || expectsResolvedFallback)
-      && continuitySnapshot?.sourceURL != initialPreviewURL
-    let initialMemoryHit = startsFromContinuity ? nil : memoryHit
+    // A rebuilt inspector already shows the incoming title. Seed its first
+    // frame from that source, never from a different wallpaper. Preserve the
+    // decoded still across compact/full remounts of the same project.
+    let snapshot = continuity?.snapshot(for: initialPreviewURL)
     _previewState = State(
       initialValue: ProgressiveProjectPreviewState(
         request: request,
-        cachedImage: initialMemoryHit?.image,
-        cachedQuality: initialMemoryHit?.quality,
-        retainedImage: startsFromContinuity ? continuitySnapshot?.image : nil,
-        retainedURL: startsFromContinuity ? continuitySnapshot?.sourceURL : nil
+        cachedImage: memoryHit?.image,
+        cachedQuality: memoryHit?.quality,
+        // A retained frame is not a validated cache hit for this revision.
+        retainedImage: snapshot?.image,
+        retainedURL: snapshot?.sourceURL
       )
     )
     let mountsInitialAnimation =

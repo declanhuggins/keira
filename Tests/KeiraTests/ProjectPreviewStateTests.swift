@@ -4,29 +4,23 @@ import XCTest
 
 final class ProjectPreviewStateTests: XCTestCase {
     @MainActor
-    func testRebuiltInspectorSeedsFromWindowScopedDecodedPreview() {
-        let previousURL = URL(fileURLWithPath: "/tmp/previous.png")
-        let incoming = ProjectPreviewRequestID(
-            url: URL(fileURLWithPath: "/tmp/incoming.png"),
-            contentRevision: 1
-        )
+    func testRebuiltInspectorOnlyRestoresItsOwnPreview() {
+        let url = URL(fileURLWithPath: "/tmp/previous.png")
         let continuity = ProjectPreviewContinuity()
-        let previousImage = makeTestImage()
-        continuity.retain(previousImage, sourceURL: previousURL, quality: .high)
+        let image = makeTestImage()
+        continuity.retain(image, sourceURL: url, quality: .high)
 
-        let snapshot = continuity.snapshot
+        let retained = continuity.snapshot(for: url)
+        let request = ProjectPreviewRequestID(url: url, contentRevision: 2)
         let state = ProgressiveProjectPreviewState(
-            request: incoming,
-            cachedImage: Optional<CGImage>.none,
-            cachedQuality: nil,
-            retainedImage: snapshot?.image,
-            retainedURL: snapshot?.sourceURL
+            request: request, cachedImage: Optional<CGImage>.none, cachedQuality: nil,
+            retainedImage: retained?.image, retainedURL: retained?.sourceURL
         )
-
-        XCTAssertTrue(state.image === previousImage)
-        XCTAssertEqual(state.representedURL, previousURL)
-        XCTAssertTrue(state.isActive(incoming))
-        XCTAssertNil(state.quality(for: incoming))
+        XCTAssertTrue(state.image === image)
+        XCTAssertEqual(state.representedURL, url)
+        XCTAssertNil(state.quality(for: request))
+        XCTAssertNil(continuity.snapshot(for: URL(fileURLWithPath: "/tmp/incoming.png")))
+        XCTAssertNil(continuity.snapshot(for: nil))
     }
 
     func testLayerPlanKeepsSwiftUIStillBehindMountedAnimationForGlassSampling() {

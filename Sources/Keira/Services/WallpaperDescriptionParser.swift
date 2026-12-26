@@ -38,6 +38,11 @@ struct WallpaperDescriptionDocument: Equatable, Sendable {
     }
 
     var blocks: [Block]
+
+    static func immediatePlainText(_ text: String) -> Self? {
+        guard text.utf8.prefix(513).count <= 512, !text.contains("[") else { return nil }
+        return WallpaperDescriptionParser().parse(text)
+    }
 }
 
 enum WallpaperDescriptionRemoteImagePolicy {

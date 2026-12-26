@@ -28,6 +28,14 @@ private struct DescriptionContent: View {
     @State private var translation: (WallpaperTitleIndex.Configuration, WallpaperDescriptionDocument)?
     @State private var showsOriginal = false
 
+    init(request: DescriptionRequest) {
+        self.request = request
+        // Short plain descriptions (including macOS catalog entries) can be
+        // laid out immediately. Keep markup, media and large documents off the
+        // main actor, including any path checks the rich parser might perform.
+        _document = State(initialValue: WallpaperDescriptionDocument.immediatePlainText(request.text))
+    }
+
     private var configuration: WallpaperTitleIndex.Configuration? {
         guard #available(macOS 26, *), enabled, included else { return nil }
         return .init(target: target, revision: revision)

@@ -513,6 +513,13 @@ struct KeiraNativeSearchField: NSViewRepresentable {
   }
 }
 
+// Only the search accessory and title observe display ticks, never the grid.
+@Observable
+final class ToolbarSearchGeometry {
+  var width = LibraryShellMetrics.unifiedToolbarControlDiameter
+  var expandedWidth = LibraryShellMetrics.modernTitlebarExpandedSearchWidth
+}
+
 enum ToolbarSearchMotion {
   // Interactive glass swells beyond the hit region during a press.
   static let pressInset: CGFloat = 6
@@ -520,14 +527,15 @@ enum ToolbarSearchMotion {
   static let focusRingWidth: CGFloat = 3.5
 
   static func accessoryWidth(for width: CGFloat) -> CGFloat {
-    width + LibraryShellMetrics.unifiedToolbarTrailingInset
+    width + LibraryShellMetrics.unifiedToolbarTrailingInset + pressInset - leadingOverflow(for: width)
   }
 
-  // The detached fullscreen toolbar clips the accessory at its leading edge.
-  // Reserve the ring inside the expanding field without moving the button group.
-  static func leadingOverflow(for width: CGFloat, fullScreen: Bool) -> CGFloat {
-    guard fullScreen else { return pressInset }
-    return pressInset - ceil(focusRingWidth) * progress(width: width)
+  // Either titlebar can clip at the accessory boundary, even with an
+  // unclipped host. Borrow the gap only for the resting button's press.
+  // Bring the full inset inside the accessory before the editor appears.
+  static func leadingOverflow(for width: CGFloat) -> CGFloat {
+    let travel = max(0, width - LibraryShellMetrics.unifiedToolbarControlDiameter)
+    return max(0, pressInset - travel / 3)
   }
 
   static let duration: TimeInterval = 0.16
@@ -542,15 +550,18 @@ enum ToolbarSearchMotion {
     return (max(0, 1 - progress / handoff), min(1, max(0, (progress - handoff) / 0.32)))
   }
 
-  static func width(_ progress: CGFloat) -> CGFloat {
+  static func width(
+    _ progress: CGFloat, expandedWidth: CGFloat = LibraryShellMetrics.modernTitlebarExpandedSearchWidth
+  ) -> CGFloat {
     let diameter = LibraryShellMetrics.unifiedToolbarControlDiameter
-    return diameter + (LibraryShellMetrics.modernTitlebarExpandedSearchWidth - diameter) * progress
+    return diameter + (expandedWidth - diameter) * progress
   }
 
-  static func progress(width: CGFloat) -> CGFloat {
+  static func progress(
+    width: CGFloat, expandedWidth: CGFloat = LibraryShellMetrics.modernTitlebarExpandedSearchWidth
+  ) -> CGFloat {
     let diameter = LibraryShellMetrics.unifiedToolbarControlDiameter
-    return min(1, max(0, (width - diameter) /
-      (LibraryShellMetrics.modernTitlebarExpandedSearchWidth - diameter)))
+    return min(1, max(0, (width - diameter) / max(1, expandedWidth - diameter)))
   }
 }
 
@@ -560,12 +571,14 @@ struct KeiraToolbarSearch: View {
   @Binding var text: String
   @Binding var expanded: Bool
   let prompt: String
+  let geometry: ToolbarSearchGeometry
   let onTransition: (Bool) -> Void
   private let diameter = LibraryShellMetrics.unifiedToolbarControlDiameter
 
   var body: some View {
     GeometryReader { proxy in
-      control(progress: ToolbarSearchMotion.progress(width: proxy.size.width))
+      let progress = ToolbarSearchMotion.progress(width: proxy.size.width, expandedWidth: geometry.expandedWidth)
+      control(width: proxy.size.width, progress: progress)
         .frame(width: proxy.size.width, height: proxy.size.height, alignment: .trailing)
     }
   }
@@ -576,8 +589,11 @@ struct KeiraToolbarSearch: View {
     expanded = value
   }
 
-  private func control(progress: CGFloat) -> some View {
+  private func control(width: CGFloat, progress: CGFloat) -> some View {
     let (iconOpacity, fieldOpacity) = ToolbarSearchMotion.searchOpacities(progress: progress)
+    // At the bare window minimum, keep the query and Clear button apart.
+    // Use the endpoint so the magnifier never switches mid-animation.
+    let showsMagnifier = geometry.expandedWidth >= 104
     // Keep the glass mounted as it widens. The text editor overlays the
     // button so editing and clearing never trigger a second press.
     return Button { setExpanded(true) } label: {
@@ -587,7 +603,7 @@ struct KeiraToolbarSearch: View {
         .frame(width: diameter, height: diameter)
         .scaleEffect(0.48 + 0.52 * iconOpacity)
         .opacity(iconOpacity)
-        .frame(width: ToolbarSearchMotion.width(progress), alignment: .trailing)
+        .frame(width: max(diameter, width), alignment: .trailing)
         .contentShape(Capsule())
     }
     .buttonStyle(TitlebarAccessoryButtonStyle(interactive: !expanded))
@@ -601,13 +617,16 @@ struct KeiraToolbarSearch: View {
           .modifier(TitlebarSymbolActivity())
           .font(.system(size: 14))
           .foregroundStyle(.secondary)
-          .frame(width: diameter)
+          .frame(width: showsMagnifier ? diameter : 12)
+          .opacity(showsMagnifier ? 1 : 0)
           .accessibilityHidden(true)
         KeiraToolbarSearchTextField(
-          text: $text, placeholder: prompt, requestsFocus: expanded,
+          text: $text, placeholder: geometry.expandedWidth < 200 ? "Search" : prompt, requestsFocus: expanded,
           onCancel: { text = ""; setExpanded(false) }
         )
         .frame(maxWidth: .infinity, minHeight: 22)
+        .accessibilityLabel(prompt)
+        .padding(.trailing, 4)
         if !text.isEmpty {
           Button { text = "" } label: {
             Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)

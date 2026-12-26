@@ -133,8 +133,10 @@ interpolates the layout width for its flexible tracks. The scroll area stays
 full height and card titles and badges stay at their normal point sizes.
 Manual divider drags reflow the grid directly. Compact mode clips the same split view to its
 inspector, preserving its preview, scroll position and controls. Offscreen
-panes leave keyboard navigation while compact. The fullscreen search accessory
-reserves space for its focus ring inside the detached toolbar. Search
+panes leave keyboard navigation while compact. Windowed and fullscreen search
+reserve the focus ring inside the accessory. The native toolbar budgets for
+the title slot even after it fades, moves whole groups into View Actions and
+sizes the editor from the live split boundary. Search
 refreshes the window's key view loop before requesting focus after a toolbar
 change. The grid scrolls under the toolbar so the existing diffuse material
 can sample the artwork. In fullscreen the source list softens rows just below

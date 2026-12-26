@@ -103,7 +103,11 @@ extension WallpaperProject {
     }
 
     private func isSafeRegularFile(_ url: URL) -> Bool {
-        guard let values = try? url.resourceValues(forKeys: [
+        // A catalog URL can outlive its file. Recheck both removal and
+        // replacement by a symlink, even within the same run-loop turn.
+        var current = url
+        current.removeAllCachedResourceValues()
+        guard let values = try? current.resourceValues(forKeys: [
             .isRegularFileKey,
             .isSymbolicLinkKey,
         ]) else {

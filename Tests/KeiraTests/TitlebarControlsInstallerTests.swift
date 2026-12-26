@@ -44,16 +44,21 @@ final class TitlebarControlsInstallerTests: XCTestCase {
         let host = NSHostingView(rootView: AnyView(EmptyView()))
         let shell = KeiraTitlebarControlsInstaller<EmptyView>.InstallingView
             .TrailingAccessoryShell(host: host)
-        shell.leadingOverflow = ToolbarSearchMotion.pressInset
         for width: CGFloat in [36, 120, 240, 36] {
+            shell.leadingOverflow = ToolbarSearchMotion.leadingOverflow(for: width)
             shell.contentWidth = ToolbarSearchMotion.accessoryWidth(for: width)
             shell.frame = CGRect(x: 0, y: 0, width: shell.contentWidth, height: 52)
             shell.layoutSubtreeIfNeeded()
-            XCTAssertEqual(shell.bounds.width, width + 8)
-            XCTAssertEqual(host.frame.minX + ToolbarSearchMotion.pressInset, 0)
             XCTAssertEqual(host.frame.maxX, shell.bounds.maxX)
-            XCTAssertFalse(shell.clipsToBounds)
-            XCTAssertFalse(shell.layer?.masksToBounds == true)
+            let leadingInset = host.frame.minX + ToolbarSearchMotion.pressInset
+            XCTAssertEqual(host.frame.width - ToolbarSearchMotion.pressInset - 8, width)
+            if width == 36 {
+                XCTAssertEqual(leadingInset, 0)
+                XCTAssertFalse(shell.clipsToBounds)
+                XCTAssertFalse(shell.layer?.masksToBounds == true)
+            } else {
+                XCTAssertGreaterThanOrEqual(leadingInset, ToolbarSearchMotion.focusRingWidth)
+            }
         }
         shell.leadingOverflow = 0
         shell.layoutSubtreeIfNeeded()

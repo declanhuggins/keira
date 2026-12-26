@@ -40,6 +40,7 @@ protocol KeiraTitlebarGeometryConsumer: AnyObject {
 /// SwiftUI library tree observe every divider frame.
 @MainActor
 final class KeiraTitlebarGeometryRelay {
+  let search = ToolbarSearchGeometry()
   private(set) var contentLeadingEdge: CGFloat?
   private weak var consumer: (any KeiraTitlebarGeometryConsumer)?
 
@@ -85,6 +86,7 @@ struct KeiraTitlebarControlsInstaller<TrailingControls: View>: NSViewRepresentab
   let searchExpanded: Binding<Bool>?
   let leadingControls: AnyView?
   let navigationClearance: CGFloat
+  let toolbarLayout: LibraryShellMetrics.NativeToolbarLayout?
   let contentLeadingEdge: CGFloat?
   let trailingWidth: CGFloat
   let leadingControlsRevision: AnyHashable?
@@ -99,6 +101,7 @@ struct KeiraTitlebarControlsInstaller<TrailingControls: View>: NSViewRepresentab
     searchExpanded: Binding<Bool>? = nil,
     leadingControls: AnyView? = nil,
     navigationClearance: CGFloat = 0,
+    toolbarLayout: LibraryShellMetrics.NativeToolbarLayout? = nil,
     contentLeadingEdge: CGFloat? = nil,
     trailingWidth: CGFloat,
     leadingControlsRevision: AnyHashable? = nil,
@@ -112,6 +115,7 @@ struct KeiraTitlebarControlsInstaller<TrailingControls: View>: NSViewRepresentab
     self.searchExpanded = searchExpanded
     self.leadingControls = leadingControls
     self.navigationClearance = navigationClearance
+    self.toolbarLayout = toolbarLayout
     self.contentLeadingEdge = contentLeadingEdge
     self.trailingWidth = trailingWidth
     self.leadingControlsRevision = leadingControlsRevision
@@ -134,6 +138,7 @@ struct KeiraTitlebarControlsInstaller<TrailingControls: View>: NSViewRepresentab
       trailingControls: AnyView(trailingControls),
       onToggleSidebar: onToggleSidebar
     )
+    view.toolbarLayout = toolbarLayout
     view.navigationClearance = navigationClearance
     view.updateSearch(searchExpanded?.wrappedValue)
     view.connect(to: geometryRelay)
@@ -141,6 +146,7 @@ struct KeiraTitlebarControlsInstaller<TrailingControls: View>: NSViewRepresentab
   }
 
   func updateNSView(_ nsView: InstallingView, context: Context) {
+    nsView.toolbarLayout = toolbarLayout
     nsView.navigationClearance = navigationClearance
     nsView.connect(to: geometryRelay)
     nsView.updateSearch(searchExpanded?.wrappedValue)
@@ -162,6 +168,11 @@ struct KeiraTitlebarControlsInstaller<TrailingControls: View>: NSViewRepresentab
   }
 
   final class InstallingView: NSView, KeiraTitlebarGeometryConsumer {
+    var toolbarLayout: LibraryShellMetrics.NativeToolbarLayout? {
+      didSet {
+        if oldValue != toolbarLayout { updateAccessoryFrames() }
+      }
+    }
     var navigationClearance: CGFloat = 0 {
       didSet {
         if oldValue != navigationClearance { updateAccessoryFrames() }
@@ -285,7 +296,7 @@ struct KeiraTitlebarControlsInstaller<TrailingControls: View>: NSViewRepresentab
           let width = ToolbarSearchMotion.accessoryWidth(for: searchWidth)
           trailingAccessoryShell?.contentWidth = width
           trailingHost?.setFrameSize(NSSize(
-            width: width + ToolbarSearchMotion.pressInset,
+            width: width + ToolbarSearchMotion.leadingOverflow(for: searchWidth),
             height: LibraryShellMetrics.unifiedToolbarHeight
           ))
         }
@@ -695,15 +706,18 @@ struct KeiraTitlebarControlsInstaller<TrailingControls: View>: NSViewRepresentab
         : LibraryShellMetrics.trafficLightReservedWidth
       let resolvedTrailingWidth: CGFloat
       let rawSurfaceLeadingEdge: CGFloat?
+      var leadingOverflow: CGFloat = 0
       if let searchWidth {
-        let available = windowWidth - max(minimumLeadingEdge, contentLeadingEdge ?? 0)
-        let minimum = ToolbarSearchMotion.accessoryWidth(
-          for: LibraryShellMetrics.unifiedToolbarControlDiameter
-        )
-        resolvedTrailingWidth = min(
-          ToolbarSearchMotion.accessoryWidth(for: searchWidth),
-          max(minimum, available)
-        )
+        let limit = toolbarLayout.map {
+          LibraryShellMetrics.nativeToolbarSearchWidth(
+            windowWidth: windowWidth, sidebarWidth: contentLeadingEdge ?? 0, layout: $0
+          )
+        } ?? LibraryShellMetrics.modernTitlebarExpandedSearchWidth
+        let progress = ToolbarSearchMotion.progress(width: searchWidth)
+        let width = ToolbarSearchMotion.width(progress, expandedWidth: limit)
+        geometryRelay?.search.expandedWidth = limit
+        resolvedTrailingWidth = ToolbarSearchMotion.accessoryWidth(for: width)
+        leadingOverflow = ToolbarSearchMotion.leadingOverflow(for: width)
         rawSurfaceLeadingEdge = nil
       } else if let contentLeadingEdge {
         let maximumLeadingEdge = max(
@@ -761,11 +775,7 @@ struct KeiraTitlebarControlsInstaller<TrailingControls: View>: NSViewRepresentab
         width: resolvedTrailingWidth,
         height: LibraryShellMetrics.unifiedToolbarHeight
       )
-      trailingAccessoryShell?.leadingOverflow = searchWidth.map {
-        ToolbarSearchMotion.leadingOverflow(
-          for: $0, fullScreen: installedWindow?.styleMask.contains(.fullScreen) == true
-        )
-      } ?? 0
+      trailingAccessoryShell?.leadingOverflow = leadingOverflow
       trailingAccessoryShell?.contentWidth = resolvedTrailingWidth
       // Settings centers its heading over the detail pane. Once the toggle
       // reaches the traffic lights, the native accessory stops growing, but

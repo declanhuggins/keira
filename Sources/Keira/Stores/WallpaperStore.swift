@@ -171,7 +171,10 @@ final class WallpaperStore {
     private(set) var libraryContentGeneration: UInt64 = 0
     var selectedProjectID: String? {
         didSet {
-            if selectedProjectID != oldValue { retainedWorkshopProject = nil }
+            if selectedProjectID != oldValue {
+                retainedWorkshopProject = nil
+                selectedApplyAvailability = nil
+            }
         }
     }
     private var retainedWorkshopProject: WallpaperProject?
@@ -607,6 +610,23 @@ final class WallpaperStore {
         // project is absent from the current grid because it is hidden or
         // excluded by a search/filter.
         return project(withID: selectedProjectID)
+    }
+
+    // The grid already validates Return for the current selection. Share that
+    // check with the inspector so both are correct on the first frame and a
+    // split-view remount or animation never repeats file probes. Applying still
+    // validates the actual files independently.
+    @ObservationIgnored private var selectedApplyAvailability: (id: String, revision: UInt64, allowed: Bool)?
+
+    var selectedProjectCanApply: Bool {
+        guard let project = selectedProject else { return false }
+        let revision = libraryContentGeneration
+        if let cached = selectedApplyAvailability, cached.id == project.id, cached.revision == revision {
+            return cached.allowed
+        }
+        let allowed = project.canApply
+        selectedApplyAvailability = (project.id, revision, allowed)
+        return allowed
     }
 
     var selectedProjects: [WallpaperProject] {
