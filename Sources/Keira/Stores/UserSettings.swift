@@ -262,7 +262,7 @@ final class UserSettings {
     enablesExperimentalSceneRuntime =
       defaults.object(
         forKey: Keys.enablesExperimentalSceneRuntime
-      ) as? Bool ?? false
+      ) as? Bool ?? true
     allowsSceneScripts = defaults.object(forKey: Keys.allowsSceneScripts) as? Bool ?? false
     allowsSceneMediaIntegration = defaults.object(forKey: Keys.allowsSceneMediaIntegration) as? Bool ?? false
     allowsSceneAudioResponse =

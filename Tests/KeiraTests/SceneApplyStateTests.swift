@@ -4,6 +4,20 @@ import XCTest
 
 final class SceneApplyStateTests: XCTestCase {
     @MainActor
+    func testPlaybackDefaultsOnWithoutGrantingScriptsOrAudioAndRespectsExplicitOptOut() throws {
+        let suite = "Keira.PlaybackDefaults.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = UserSettings(defaults: defaults)
+        XCTAssertTrue(settings.enablesExperimentalSceneRuntime)
+        XCTAssertFalse(settings.allowsSceneScripts)
+        XCTAssertFalse(settings.allowsSceneAudioResponse)
+        XCTAssertFalse(settings.allowsSceneMediaIntegration)
+        settings.enablesExperimentalSceneRuntime = false
+        XCTAssertFalse(UserSettings(defaults: defaults).enablesExperimentalSceneRuntime)
+    }
+
+    @MainActor
     func testBurstKeepsIssuedSceneCommandAndOnlyNewestWaitingSelection() async {
         let handoff = SceneApplyHandoff()
         let (stream, events) = AsyncStream<String>.makeStream()

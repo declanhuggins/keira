@@ -5,10 +5,8 @@ projects marked **Scene** use Keira’s [native renderer](SCENE_RENDERER_COMPONE
 Some effects may look different from the Windows version or be missing.
 Some projects won’t play.
 
-[Scene playback](MAC_GUIDE.md#your-first-workshop-wallpaper) is experimental and
-off by default. It requires Wallpaper Engine’s [shared assets](STEAM_DOWNLOADS.md#shared-scene-assets).
-SceneScript and system audio response are separate opt-ins. Keira blocks
-executable Application wallpapers.
+[Scene playback](MAC_GUIDE.md#your-first-workshop-wallpaper) is on by default. It requires Wallpaper Engine’s [shared assets](STEAM_DOWNLOADS.md#shared-scene-assets).
+SceneScript and system audio response are separate opt-ins.
 
 See the [format table](MAC_GUIDE.md#current-compatibility) for other wallpaper
 types. The Mac download includes the standalone screen saver. The experimental
@@ -18,7 +16,7 @@ Lock Screen extension requires a separate build.
 
 - Wallpaper Engine video projects use AVFoundation on macOS. Desktop and
   independent preview playback can also prepare local WebM, MKV and WMV projects through
-  an installed Homebrew FFmpeg. [Loose video import](LOCAL_VIDEO.md) saves a
+  an optional copy of FFmpeg. [Loose video import](LOCAL_VIDEO.md) saves a
   playable project copy. For existing projects, the public screen saver,
   system image and native Lock Screen still use the original media or a
   validated preview when macOS lacks the codec. Desktop playback also falls
@@ -49,8 +47,7 @@ Lock Screen extension requires a separate build.
 - Built-in entries in macOS's Other screen-saver category are not ingested into
   Keira's wallpaper library. Apple does not expose a public API for hosting
   those ExtensionKit processes as desktop wallpaper, so Keira does not load,
-  execute, catalogue, or present the `.appex` screen saver bundles. Generic
-  executable Application wallpapers remain blocked.
+  execute, catalogue, or present the `.appex` screen saver bundles.
 - Web projects run as local HTML, CSS, and JavaScript. Default preformatted code uses Windows console cell widths when possible. For missing Bahnschrift, the host uses local substitutes including Helvetica Neue Condensed Bold for bold condensed text and DIN Alternate for bold normal-width text. Missing Consolas falls back to Menlo. Glyph shapes and wrapping can differ. Author font declarations take priority. The bridge delivers authored property metadata and defaults on load, then sends changed values, including the author's slider bounds and combo options for changed controls.
 - `project.json`, preview media, user-property definitions, the local Workshop directory structure, and known PKGV0001–PKGV0025 container tables can be read without launching Wallpaper Engine.
 - macOS desktop windows, a shared or independently assigned Image/Video/Web wallpaper across connected displays, display-local pause/stop policies, and hardware-aware video playback are implemented independently of the Scene renderer. Scene playback uses one first-party helper per assigned display.
@@ -77,7 +74,7 @@ Lock Screen extension requires a separate build.
 
 Published Scene projects normally contain a packed `scene.pkg`; some exporters select another matching package name in `project.json`, such as `gifscene.pkg`. The official documentation describes the authoring APIs but does not publish a complete binary package specification or a redistributable macOS runtime. A compatible implementation must reproduce a custom scene graph, assets, particles, models, puppet deformation, audio analysis, SceneScript, and shader translation. This is a rendering-engine project, not a file-extension handler.
 
-Keira builds the [Swift scene renderer](SCENE_RENDERER_COMPONENT.md) as a separate helper. Scene playback is opt-in. The provider loads the package selected by `project.json` directly. Unpacking is available for inspection.
+Keira builds the [Swift scene renderer](SCENE_RENDERER_COMPONENT.md) as a separate helper. The provider loads the package selected by `project.json` directly. Unpacking is available for inspection.
 
 ## Scene renderer boundary
 
@@ -104,7 +101,7 @@ Keira's loader was checked against the two stock effect previews and all three s
 
 The integration currently has these limits and controls:
 
-- playback is opt-in and uses one isolated helper per assigned display;
+- playback uses one isolated helper per assigned display;
 - SceneScript and system-audio response are separate opt-ins and both default to off;
 - Keira supplies the Steam-installed shared assets plus FPS, quality, scaling, mute, interaction, and user-property settings;
 - a Scene is not marked active until a local status response matches a per-launch token, child PID, and protocol version and reports readiness after the first rendered frame;
@@ -112,7 +109,6 @@ The integration currently has these limits and controls:
 - material videos stay silent. Authored loop and single sound layers play their first local clip if decodable with live volume and mute. Random playlists and script-triggered playback are unsupported;
 - the external helper remains unsandboxed and has not passed the broad compatibility acceptance gate.
 
-Application wallpapers remain blocked regardless of the Scene-provider setting. The provider accepts Scene projects only and is not a general route for executing Workshop applications.
 
 ## iOS companion boundary
 
@@ -125,7 +121,6 @@ source target for contributors. The Mac release omits the pairing service.
 | Video | Native foreground loop, interactive Live Photo export cropping, original-video export, and paired Live Photo authoring |
 | Web | Local WKWebView with off-root navigation and remote transports blocked |
 | Scene | Mac-rendered still when available (authored preview fallback), plus depth/export treatment |
-| Application | Rejected and never executed |
 
 iOS 27 exposes no public wallpaper setter, third-party PosterBoard provider,
 clock-layer API, or way to force Depth Effect/Spatial Scene eligibility. It
@@ -219,7 +214,3 @@ Steam's public `ISteamUGC` subscription enumeration runs in the current applicat
 - A Windows companion can mirror only the files that the official Steam client has already completed. It does not sign in, scrape a session, or request a Steam password.
 
 Keira also safely scans existing or manually copied Workshop folders. None of these paths bypass ownership checks: the user's authenticated Steam client performs the downloads.
-
-## Unsupported application wallpapers
-
-Application wallpapers are typically Windows executables. Running arbitrary Workshop executables would be both incompatible with native macOS and an unacceptable code-execution boundary. They remain visible in the library with a clear explanation but cannot be applied.

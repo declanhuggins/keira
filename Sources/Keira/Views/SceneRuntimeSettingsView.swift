@@ -10,7 +10,6 @@ struct SceneRuntimeSettingsView: View {
         Form {
             Section("Scene Playback") {
                 Toggle("Enable Scene wallpapers", isOn: $settings.enablesExperimentalSceneRuntime)
-                    .disabled(!availability.isReady)
                 Toggle("Allow SceneScript", isOn: $settings.allowsSceneScripts)
                     .disabled(!settings.enablesExperimentalSceneRuntime)
                 Toggle("Share Now Playing details", isOn: $settings.allowsSceneMediaIntegration)

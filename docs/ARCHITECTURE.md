@@ -16,7 +16,7 @@ remain useful while Scene compatibility evolves independently.
    While Wallpaper Studio is open, the paired Mac can separately render an
    uncropped desktop-sized frame so iOS can choose a portrait crop before final
    export instead of being confined to that installed portrait rendition.
-5. **Renderers** are isolated by type. AVFoundation handles video, WKWebView handles local web projects, AppKit handles images, and the bundled `KeiraSceneRenderer.app` helper handles experimental Scene playback outside the Swift UI process.
+5. **Renderers** are isolated by type. AVFoundation handles video, WKWebView handles local web projects, AppKit handles images, and the bundled `KeiraSceneRenderer.app` helper handles Scene playback outside the Swift UI process.
 6. **Mobile app** owns standalone discovery, a composite iOS-local library,
    bounded still installation and optional selective desktop transfer,
    image/video/local-Web playback, Scene artwork, Vision depth interaction,
@@ -34,8 +34,7 @@ in a bounded private staging directory, rejects links and unexpected nodes, and
 commits the largest validated full-resolution image to Keira's cache. It does
 not catalogue built-in `com.apple.screensaver` ExtensionKit bundles because
 Apple exposes no public API for hosting those procedural extensions as
-third-party desktop wallpapers. Generic executable Application wallpapers
-remain outside this process boundary.
+third-party desktop wallpapers.
 
 The Apple catalog retains original names and skips title translation, even when a
 Workshop project with the same title has a cached translation. Dynamic pictures
@@ -308,7 +307,7 @@ scene remains available when loading or drawing the first frame fails.
 An opt-in [property interpreter](../KeiraRenderer/SCENESCRIPT.md) operates
 on bounded expressions. There is no shell, unrestricted JavaScript or
 system audio tap in the helper. See the [renderer guide](SCENE_RENDERER_COMPONENT.md)
-for the current limits. Application wallpapers remain blocked.
+for the current limits.
 
 ## Playlist foundation
 

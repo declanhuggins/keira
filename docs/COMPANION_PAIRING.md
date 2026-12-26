@@ -68,8 +68,7 @@ result plus a synthesized `project.json`. The authored or Workshop preview may
 be catalog artwork, but it is never substituted for a failed engine rendition.
 The manifest retains the desktop `type` for presentation and adds
 `mobileType` plus `mobileOptimized=true`; the installed phone project uses the
-mobile type. Packed Scene assets, shaders, Web runtimes, unused dependencies,
-and Application projects are never copied to iOS.
+mobile type. Packed Scene assets, shaders, Web runtimes and unused dependencies are never copied to iOS.
 
 The native Mac additionally supports authenticated
 `POST /v1/renditions/preview` with `{"itemId":"…"}`. It renders a fresh,

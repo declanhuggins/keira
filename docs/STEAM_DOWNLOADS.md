@@ -12,8 +12,7 @@ If Keira can’t find them, it offers to install them with the scene. You can al
 choose **Install from Steam…** in **Settings → Scene Wallpapers** or select
 an existing Wallpaper Engine `assets` folder there.
 
-Once the assets are ready, turn on **Enable Scene wallpapers** in
-**Settings → Scene Wallpapers**. Select the scene in your Library and press **⌘Return** to apply it.
+Once the assets are ready, select the wallpaper in your Library and press **⌘Return** to apply it.
 [Scene compatibility](COMPATIBILITY.md) varies by project.
 
 ### What Keira downloads
@@ -48,7 +47,7 @@ generated names. WebKit can resolve these names inside its existing read root.
 It never treats a preset as permission to read an external file.
 
 Private or unavailable dependencies, nested presets, self references,
-multiple dependencies, incompatible kinds and Application wallpapers are
+multiple dependencies and incompatible formats are
 unsupported. Grouped downloads are limited to 8 GiB of reported size.
 Published projects must pass the normal checks for size, 20,000 entries,
 depth, regular files, links and playable content. The original Workshop

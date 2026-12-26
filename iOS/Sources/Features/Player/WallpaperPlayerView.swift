@@ -96,7 +96,7 @@ struct WallpaperPlayerView: View {
             ContentUnavailableView(
                 "Playback unavailable",
                 systemImage: "nosign.app",
-                description: Text("Keira never executes application wallpapers on iPhone.")
+                description: Text("This file type can’t play on iPhone.")
             )
             .foregroundStyle(.white)
         }

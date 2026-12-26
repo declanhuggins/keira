@@ -64,7 +64,7 @@ counts and byte sizes; every relative path is decoded and contained; symlinks,
 non-regular files, redirects, origin changes, duplicate canonical paths,
 SHA-256 mismatches, and manifest changes during transfer are rejected. Each
 item is parsed in a private staging directory before an atomic library swap.
-Application projects are rejected. Re-downloadable payloads and generated
+Re-downloadable payloads and generated
 exports are excluded from backups. Each export receives an isolated session
 directory so a Photos save, share sheet, and App Intent cannot invalidate one
 another's files. Old sessions are pruned by age and a small retention cap.

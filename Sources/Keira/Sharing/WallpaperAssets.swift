@@ -8,7 +8,7 @@ final class WallpaperAssets {
     static let media = images.union(LocalVideoImport.extensions).union(["mp3", "wav", "ogg", "m4a", "flac", "aac"])
     static let web = media.union(["html", "htm", "css", "js", "mjs", "json", "svg", "wasm", "woff", "woff2", "otf", "ttf", "ico", "glb", "gltf", "bin", "webmanifest"])
     static let scene = media.union(["json", "tex", "mdl", "obj", "vtx", "vtf", "ttf", "otf", "vert", "frag", "glsl", "h", "js", "bin", "fbx", "vmd", "bsp", "gifscene"])
-    static let sceneNotice = "Scene playback requires the recipient’s own Wallpaper Engine shared assets in Settings → Scene Wallpapers and opt-in Scene playback."
+    static let sceneNotice = "Recipients need their own Wallpaper Engine shared assets. They can install them in Settings → Scene Wallpapers."
     let root: URL
     private let source: URL
     private let exporting: Bool

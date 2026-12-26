@@ -14,8 +14,7 @@ Keira separates four claims:
 2. **Container support** safely inspects known PKGV0001–PKGV0025 packages.
 3. **Rendering** is isolated in a separate process and
    executed by the bundled `KeiraSceneRenderer.app` helper.
-4. **Compatibility** remains experimental and is not official Wallpaper Engine
-   compatibility.
+4. **Compatibility** varies by project and effect.
 
 Unpacking is optional and is never required for playback.
 
@@ -100,7 +99,7 @@ See the [comparison procedure](SCENE_RENDERER_COMPONENT.md) and the
 
 ## Runtime protocol
 
-Scene playback is disabled by default. The user supplies Wallpaper Engine's
+Scene playback is on by default. The user supplies Wallpaper Engine's
 shared `assets` directory, then can separately opt into SceneScript and system
 audio response.
 
@@ -991,5 +990,3 @@ the reference resolution, timing, input path and recording format.
 - host-fed audio spectrum and pointer input;
 - golden-image, GPU/memory, sleep/wake and broad corpus tests;
 - release signing, notarization, and corresponding-source publication.
-
-Application wallpapers remain outside this boundary and are never executed.

@@ -30,7 +30,7 @@ extension WallpaperKind {
         case .image:
             "Uses Keira's native image runtime."
         case .application:
-            "Legacy executable wallpapers are no longer part of Wallpaper Engine's supported wallpaper types."
+            "Keira can’t play this file type."
         case .unknown:
             "Keira could not identify a safe renderer for this project."
         }

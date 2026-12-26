@@ -6,10 +6,10 @@
 
 1. In **Settings → Steam Workshop**, turn on **Show Discover in the sidebar**. Open **Discover** and search for a wallpaper or paste its Workshop link. You can browse as a guest.
 2. Choose **Download**. [Sign in for downloads](#download-a-local-copy-without-the-steam-desktop-app) with a Steam account that owns Wallpaper Engine. If Keira offers to install shared assets, leave that option on.
-3. For projects marked **Scene**, open **Settings → Scene Wallpapers** and turn on **Enable Scene wallpapers**. If the switch is unavailable, choose **Install from Steam…** or select your existing Wallpaper Engine `assets` folder. [What are shared assets?](STEAM_DOWNLOADS.md#shared-scene-assets)
+3. If a wallpaper needs shared assets, open **Settings → Scene Wallpapers**. Choose **Install from Steam…** or select your existing Wallpaper Engine `assets` folder. [What are shared assets?](STEAM_DOWNLOADS.md#shared-scene-assets)
 4. Select the wallpaper in **Library**. Press **⇧⌘P** to preview it in a window or **⌘Return** to apply it to your desktop.
 
-Keira draws the layers of a **Scene** project in real time. Support for this format is experimental. If a wallpaper looks different from the Workshop preview, check [compatibility](COMPATIBILITY.md). SceneScript and audio response are separate options in **Settings → Scene Wallpapers**. Turn them on only for projects you trust.
+If a wallpaper looks different from the Workshop preview, check [compatibility](COMPATIBILITY.md). SceneScript and audio response are separate options in **Settings → Scene Wallpapers**. Turn them on only for projects you trust.
 
 Already have the files? [Import the project](#use-an-existing-workshop-download) and continue from step 3. You can also [import a video](LOCAL_VIDEO.md) or select a built-in macOS wallpaper such as an Apple Aerial without using Steam.
 
@@ -108,11 +108,10 @@ See **Settings → Keyboard Shortcuts** to configure global shortcuts.
 
 | Wallpaper | Playback on Mac |
 | --- | --- |
-| Scene | Experimental. Requires shared assets and opt-in playback. Some effects and scripts may differ or be missing. |
+| Scene | Playback is on by default and requires shared assets. Some effects and scripts may differ or be missing. |
 | Image | Includes still pictures and supported dynamic macOS wallpapers. |
 | Video | Includes MP4, M4V, MOV and Apple Aerials. Some formats require [FFmpeg](LOCAL_VIDEO.md). |
 | Web | Plays local HTML, CSS and JavaScript with [restricted network access](WEB_WALLPAPER_NETWORK.md). Web Workers are disabled. |
-| Application | Keira won’t run executable wallpapers. |
 
 ## Screen saver and Lock Screen
 

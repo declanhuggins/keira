@@ -25,7 +25,7 @@ Keira requires **macOS 26 or later**. Open the downloaded ZIP and drag **Keira.a
 
 You can browse as a guest. To download wallpapers from Steam Workshop, sign in with a Steam account that owns Wallpaper Engine. If you already have a project, choose **File → Import Wallpapers…**.
 
-For wallpapers marked **Scene**, [set up playback](docs/MAC_GUIDE.md#your-first-workshop-wallpaper) to install the shared assets and enable the renderer. Support for this format is experimental. Some projects look different or won’t run. See [compatibility](docs/COMPATIBILITY.md) for details.
+Some projects need [shared files from Wallpaper Engine](docs/MAC_GUIDE.md#your-first-workshop-wallpaper). Keira can install them when you download a wallpaper. [Check compatibility](docs/COMPATIBILITY.md) if an effect looks different or a wallpaper won’t play.
 
 ## Build from source
 
