@@ -1,4 +1,4 @@
-# Keira for Mac
+# Using Keira
 
 [Install Keira](../README.md#get-keira) · [Wallpaper compatibility](COMPATIBILITY.md) · [Get help](../README.md#support)
 

@@ -17,7 +17,7 @@ older installations when the website changes.
 
 The [app link Worker](../script/app-links/links.mjs) only accepts known paths.
 It checks the production website for the support and privacy pages and the
-installation section of the Mac guide. If a page is unavailable, the Worker serves a short fallback page.
+installation section of the guide. If a page is unavailable, the Worker serves a short fallback page.
 
 Test changes with `node --test script/Tests/app-links.test.mjs`. To preview the
 bundle use `npx wrangler deploy --dry-run --config script/app-links/wrangler.json`.

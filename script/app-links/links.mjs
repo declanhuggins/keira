@@ -57,7 +57,7 @@ nav a{padding:.5rem 0}
 </style></head><body>
 <header><a href="${site}/" aria-label="Keira homepage">${wordmark}</a></header>
 <main>${content}</main>
-<nav aria-label="Keira"><a href="/help">Mac guide</a><a href="/updates">Updates</a><a href="/support">Support</a><a href="/privacy">Privacy</a></nav>
+<nav aria-label="Keira"><a href="/help">Guide</a><a href="/updates">Updates</a><a href="/support">Support</a><a href="/privacy">Privacy</a></nav>
 </body></html>`;
 }
 

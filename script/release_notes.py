@@ -38,7 +38,7 @@ Download **Keira-{version}-macOS-arm64.zip** from Assets. Open the ZIP, drag **K
 
 Workshop downloads require a Steam account that owns Wallpaper Engine. If a wallpaper needs shared files, Keira can install them from Steam.
 
-[Mac guide](https://keiraengine.com/guide/) · [Wallpaper compatibility](https://keiraengine.com/compatibility/) · [Support](https://app.keiraengine.com/support/)
+[Guide](https://keiraengine.com/guide/) · [Wallpaper compatibility](https://keiraengine.com/compatibility/) · [Support](https://app.keiraengine.com/support/)
 
 For a source build, use `Keira-{version}-source.tar.gz`. The `SHA256SUMS` file lists checksums for the distribution files.
 

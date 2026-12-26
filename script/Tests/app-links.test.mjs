@@ -36,7 +36,7 @@ test("fallback privacy explains optional wallpaper services", async () => {
 
 test("no public download is inferred from a legacy guide or a network failure", async () => {
   for (const [get, message] of [
-    [() => html("<h1>Mac guide</h1>"), /macOS 26 or later.*Download Keira for Mac/],
+    [() => html("<h1>Guide</h1>"), /macOS 26 or later.*Download Keira for Mac/],
     [() => { throw Error("offline"); }, /try again/],
   ]) {
     const body = await (await request("/updates", get)).text();
