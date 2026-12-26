@@ -44,3 +44,13 @@ Check the draft’s target commit and version against the signed app and its sou
 Describe user-visible changes, migration steps and known compatibility gaps above the [generated notes](../.github/release.yml). Retain the installation instructions and the single hidden `keira-macos-signed-notarized` marker used to identify verified downloads.
 
 After publication, check the [Mac download](https://keiraengine.com/download/), release notes and optional update feed. Compare the downloaded ZIP with `SHA256SUMS`. Keep published archives and matching sources available. Ship fixes under a new version.
+
+## Test a clean installation
+
+On a disposable Apple silicon Mac running macOS 26 or later, extract the signed ZIP and run the following from the repository root. Use a build without Sparkle. Replace the app path and version with the values for the build under test.
+
+```sh
+python3 script/Tests/smoke_mac_install.py /path/to/Keira.app 1.0.0 --disposable-mac
+```
+
+The test checks Gatekeeper and the bundle metadata, installs Keira in Applications, launches it and opens a sample wallpaper through Finder’s document handler. It checks the imported copy after removing the sample archive. It leaves the app and imported wallpaper on the test Mac.

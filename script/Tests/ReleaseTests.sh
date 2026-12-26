@@ -10,4 +10,4 @@ for invalid in 00.1.0 0.0.0 1.2.3-beta v1.2.3 1.100.0 "1.2.3/foo" 1.2; do
 done
 echo "Distribution version checks passed."
 python3 script/source_archive.py
-python3 -m unittest script/Tests/test_source_archive.py script/Tests/test_release_notes.py
+python3 -m unittest script/Tests/test_source_archive.py script/Tests/test_release_notes.py script/Tests/test_mac_install.py
