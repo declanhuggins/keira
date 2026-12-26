@@ -2,7 +2,7 @@
 
 ## What this repository is
 
-Keira is a native macOS 14+ animated-wallpaper host with an iOS 26+ companion.
+Keira is a native macOS 26+ animated-wallpaper host with an iOS 26+ companion.
 The primary application is Swift 6/AppKit/SwiftUI, with an isolated Swift
 and Metal scene renderer and a dependency-free Node.js desktop bridge.
 

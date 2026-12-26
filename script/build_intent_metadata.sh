@@ -22,7 +22,7 @@ fi
 "$tool" --toolchain-dir "$(dirname "$(dirname "$(dirname "$tool")")")" \
   --module-name Keira --sdk-root "$(xcrun --sdk macosx --show-sdk-path)" \
   --xcode-version "$(xcodebuild -version | awk '/Build version/ {print $NF}')" \
-  --platform-family macOS --deployment-target 14.0 --target-triple "$arch-apple-macos14.0" \
+  --platform-family macOS --deployment-target 26.0 --target-triple "$arch-apple-macos26.0" \
   --output "$dest" --source-file-list "$objects/Keira.SwiftFileList" \
   --swift-const-vals-list "$list" --force --deployment-aware-processing
 test -s "$dest/Metadata.appintents/extract.actionsdata"

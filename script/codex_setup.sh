@@ -32,10 +32,10 @@ version_at_least() {
 }
 
 [[ "$(uname -s)" == "Darwin" ]] ||
-  fail "the native application requires macOS 14 or newer"
+  fail "the native application requires macOS 26 or newer"
 macos_version="$(sw_vers -productVersion)"
-version_at_least "$macos_version" "14.0" ||
-  fail "macOS 14 or newer is required (found $macos_version)"
+version_at_least "$macos_version" "26.0" ||
+  fail "macOS 26 or newer is required (found $macos_version)"
 
 require_command xcode-select "Install Xcode 16 or newer."
 require_command xcrun "Install Xcode 16 or newer."

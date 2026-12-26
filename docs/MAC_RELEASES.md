@@ -4,8 +4,8 @@ The [MIT source package](../LICENSING.md) includes the Swift renderer. Releases 
 
 ## Mac release scope
 
-Keira ships for Apple silicon Macs running macOS 14 or later. The iPhone and
-iPad companion is in development with no announced release date. Keep its source
+Keira ships for Apple silicon Macs running macOS 26 or later. The iPhone and
+iPad companion is in development for iOS 26 and iPadOS 26 or later. Keep its source
 and tests in the repository. Release builds omit the pairing page in Settings, QR codes,
 Bonjour advertisement and mobile listener. Mac Scene exports still work locally.
 
@@ -14,11 +14,13 @@ Bonjour advertisement and mobile listener. Mac Scene exports still work locally.
 
 ## Release files
 
-The following names use `0.1.0` as an example.
+Use `0.0.2` for the private rehearsal draft. Reserve `1.0.0` for the first public release. Run the workflow again on the reviewed commit with the official version before publishing. The version and build number are embedded in the signed app, so renaming rehearsal files cannot produce the official build.
 
-- Tag `v0.1.0`, release title `Keira 0.1.0`, application `Keira.app`, display name Keira, bundle identifier `com.keiraengine.keira`.
-- `Keira-0.1.0-macOS-arm64.zip` contains the signed and stapled Mac app with the renderer and public screen saver. The separate experimental macOS 26 wallpaper provider is a source-build option. It stays outside this archive and is never replaced by Sparkle.
-- `Keira-0.1.0-source.tar.gz` is a deterministic native source archive, built by `script/source_archive.py` from a clean checkout. Verify both MIT notices before distributing.
+The first public release uses these names.
+
+- Tag `v1.0.0`, release title `Keira 1.0.0`, application `Keira.app`, display name Keira, bundle identifier `com.keiraengine.keira`.
+- `Keira-1.0.0-macOS-arm64.zip` contains the signed and stapled Mac app with the renderer and public screen saver. The separate experimental macOS 26 wallpaper provider is a source-build option. It stays outside this archive and is never replaced by Sparkle.
+- `Keira-1.0.0-source.tar.gz` is a deterministic native source archive, built by `script/source_archive.py` from a clean checkout. Verify both MIT notices before distributing.
 - `SHA256SUMS` covers both archives. Leaving **Include Sparkle** off keeps the binary free of the updater and its additional third-party components. Selecting the option (`KEIRA_WITH_SPARKLE=1` locally) signs and includes `appcast.xml` and adds it to the checksums. Only that build uses the [public update feed](https://github.com/declanhuggins/keira/releases/latest/download/appcast.xml). A private draft cannot serve the public feed.
 
 ## One-time setup for the maintainer

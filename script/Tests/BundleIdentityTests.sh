@@ -60,7 +60,9 @@ minimum_os="$(printf '%s\n' "$build_version" | awk '$1 == "minos" { print $2; ex
 expected_sdk="$(xcrun --sdk macosx --show-sdk-version)"
 [[ "$linked_sdk" == "$expected_sdk" ]] ||
   fail "host linked SDK is $linked_sdk, expected $expected_sdk for native AppKit chrome"
-[[ "$minimum_os" == "14.0" ]] || fail "host minimum OS changed to $minimum_os"
+[[ "$(plutil -extract LSMinimumSystemVersion raw "$app_bundle/Contents/Info.plist")" == "$minimum_os" ]] ||
+  fail "host minimum OS differs between Info.plist and the executable"
+[[ "$minimum_os" == "26.0" ]] || fail "host minimum OS changed to $minimum_os"
 [[ "$(/usr/bin/plutil -extract LSUIElement raw "$app_bundle/Contents/Info.plist")" == "true" ]] ||
   fail "host app is not configured for a Dock-free menu-bar launch"
 assert_identifier \

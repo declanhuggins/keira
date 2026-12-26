@@ -4,7 +4,7 @@
 
 ## Your first wallpaper
 
-Open Keira on an Apple silicon Mac running macOS 14 or later. In the Library,
+Open Keira on an Apple silicon Mac running macOS 26 or later. In the Library,
 select an Apple Aerial, press **⇧⌘P** to preview it, then close the preview and
 press **⌘ Return** to apply it. You can also start with a [local video](LOCAL_VIDEO.md).
 
@@ -308,7 +308,7 @@ build and test each version and when it is safe to switch.
 
 ## Screen saver and Lock Screen
 
-Keira builds and packages a public `Keira.saver` module. On macOS 14 and later,
+Keira builds and packages a public `Keira.saver` module. On macOS 26 and later,
 it shows native pictures and muted/looping videos on the system-owned screen
 saver surface; Scene projects use a validated GPU-completed first-frame
 snapshot and Web projects use a bounded WebKit snapshot, with authored previews

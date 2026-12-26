@@ -36,7 +36,7 @@ const privacy = `
 
 const updates = `
 <h1>Keira for Mac</h1>
-<p>The first public download will appear here when it’s ready. You’ll need a Mac with Apple silicon running macOS 14 or later.</p>
+<p>The first public download will appear here when it’s ready. You’ll need a Mac with Apple silicon running macOS 26 or later.</p>
 <p><a href="/compatibility">Check wallpaper compatibility →</a></p>`;
 
 function page(wordmark, content, title) {
@@ -44,8 +44,8 @@ function page(wordmark, content, title) {
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${title} · Keira</title>
 <style>
-:root{color-scheme:light dark;--ink:#151e32;--link:#254fb7;--rule:#dbe1eb;background:#fafbfd;color:var(--ink)}
-@media(prefers-color-scheme:dark){:root{background:#10141d;--ink:#eef2fc;--link:#99baff;--rule:#343d50}}
+:root{color-scheme:light dark;--ink:#231c17;--link:#924719;--rule:#e7dad0;background:#fffaf4;color:var(--ink)}
+@media(prefers-color-scheme:dark){:root{background:#171411;--ink:#fffaf4;--link:#ffc598;--rule:#443a32}}
 body{font:1.08rem/1.6 system-ui,sans-serif;max-width:39rem;margin:0 auto;padding:clamp(1.25rem,6vw,5rem) 1.4rem}
 svg{display:block;width:6rem;height:auto}svg [fill]{fill:var(--ink)}
 h1{font-size:clamp(2rem,6vw,3.15rem);letter-spacing:-.035em;margin:1.2em 0 .4em;line-height:1.1}

@@ -1,6 +1,6 @@
 # Compatibility boundary
 
-The Mac download requires Apple silicon and macOS 14 or later. See the
+The Mac download requires Apple silicon and macOS 26 or later. See the
 [format table](MAC_GUIDE.md#current-compatibility) for a quick overview.
 Scene playback is experimental and off by default. The standalone screen saver
 ships with Keira. The experimental Lock Screen extension requires a separate build.

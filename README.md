@@ -6,10 +6,10 @@
 </p>
 
 <p align="center"><strong>Live wallpapers for Mac</strong><br>
-Play supported Wallpaper Engine projects, build collections and choose what plays on each display.</p>
+Keira is a free, open-source Mac app for playing your own videos, Apple Aerials and supported Wallpaper Engine projects on your desktop.</p>
 
 <p align="center">
-  <a href="https://keiraengine.com/">Website</a> ·
+  <a href="https://keiraengine.com/#features">See Keira in action</a> ·
   <a href="https://github.com/declanhuggins/keira/releases">Releases</a> ·
   <a href="docs/MAC_GUIDE.md">Mac guide</a> ·
   <a href="docs/COMPATIBILITY.md">Compatibility</a> ·
@@ -18,9 +18,9 @@ Play supported Wallpaper Engine projects, build collections and choose what play
 
 ## Get Keira
 
-**Apple silicon · macOS 14 or later**
+**Apple silicon · macOS 26 or later**
 
-1. Check the [installation guide](https://keiraengine.com/guide/#install) for the latest signed and notarized build. On [GitHub Releases](https://github.com/declanhuggins/keira/releases), choose the file ending in `-macOS-arm64.zip` under **Assets**.
+1. Look for the latest signed and notarized download in the [installation guide](https://keiraengine.com/guide/#install) or [GitHub Releases](https://github.com/declanhuggins/keira/releases). Choose the file ending in `-macOS-arm64.zip` under **Assets**. If no release is available yet, you can [build from source](#contributing).
 2. Open the ZIP in Finder, drag **Keira.app** into **Applications**, then open Keira.
 3. Select an Aerial in the Library. Press **⇧⌘P** to preview it, then close the preview and press **⌘ Return** to apply it.
 
@@ -32,9 +32,10 @@ Play supported Wallpaper Engine projects, build collections and choose what play
 
 - **Play Workshop scenes on Mac.** Keira’s [Swift and Metal renderer](docs/SCENE_RENDERER_COMPONENT.md) reads the project’s layers, materials and animations. Scene playback is opt-in. Some shaders, scripts and effects render differently.
 - **Keep a different wallpaper on each display.** Put a collection on your external monitor and keep one wallpaper on your MacBook. Save the layout as a display profile.
-- **Organize your library.** Drag selected wallpapers into a collection. Start it from the menu bar and skip ahead without opening the library.
+- **Rotate your favorites.** Group wallpapers into a collection, choose how long each one plays and skip ahead from the menu bar.
+- **Change the scene at sunset.** Pick wallpapers for sunrise, sunset or a switch to Dark Mode in Settings → Automation. You can also switch from Shortcuts.
 - **Browse and edit.** Find a creator in Discover, preview a wallpaper in its own window and [edit a local copy](docs/WALLPAPER_EDITOR.md) without changing the Workshop original.
-- **Choose when to pause.** Set [playback rules](docs/APPLICATION_RULES.md) for specific apps, or pause motion when windows cover your desktop.
+- **Choose when to pause.** Set [playback rules](docs/APPLICATION_RULES.md) for specific apps. Pause motion when windows cover the desktop or when your Mac is on battery power.
 
 See [supported formats](docs/COMPATIBILITY.md) before importing a project. Keira blocks executable Application wallpapers. The experimental Lock Screen extension is separate from the Mac release.
 
@@ -64,7 +65,7 @@ Start with the [contributor guide](CONTRIBUTING.md). For a development build on 
 
 [Development setup](docs/DEVELOPMENT.md) · [Architecture](docs/ARCHITECTURE.md) · [Release process](docs/MAC_RELEASES.md)
 
-The [iPhone and iPad companion](iOS/README.md) is in development. For pairing tests, use a Debug build of the Mac app. The [desktop bridge](Companion/README.md) is a separate development tool.
+The [iPhone and iPad companion](iOS/README.md) is in development for iOS 26 and iPadOS 26 or later. For pairing tests, use a Debug build of the Mac app. The [desktop bridge](Companion/README.md) is a separate development tool.
 
 ## License
 

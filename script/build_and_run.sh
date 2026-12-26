@@ -6,7 +6,7 @@ CONFIGURATION="debug"
 STAGED_BUILD=false
 APP_NAME="Keira"
 BUNDLE_ID="com.keiraengine.keira"
-MIN_SYSTEM_VERSION="14.0"
+MIN_SYSTEM_VERSION="26.0"
 SIGNING_IDENTITY="${KEIRA_SIGNING_IDENTITY:-}"
 
 while (( $# > 0 )); do
@@ -127,7 +127,7 @@ fi
 cd "$ROOT_DIR"
 # SwiftPM's Swift Build backend can stamp the deployment target as the linked
 # SDK version. AppKit then selects legacy chrome even on modern macOS. Record
-# the SDK actually used to compile, independently of our macOS 14 minimum.
+# the SDK actually used to compile, independently of our macOS 26 minimum.
 MACOS_SDK_VERSION="$(xcrun --sdk macosx --show-sdk-version)"
 SWIFT_BUILD_ARGUMENTS=(
   -c "$CONFIGURATION"

@@ -4,7 +4,7 @@
 
 ## Build and run
 
-Use macOS 14 or later, Swift 6 and a full Xcode installation. The build script selects `Xcode.app` or `Xcode-beta.app` automatically when the active developer directory only contains Command Line Tools.
+Use macOS 26 or later, Swift 6 and a full Xcode installation. The build script selects `Xcode.app` or `Xcode-beta.app` automatically when the active developer directory only contains Command Line Tools.
 
 ```sh
 ./script/build_and_run.sh

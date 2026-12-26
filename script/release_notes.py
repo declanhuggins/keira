@@ -30,7 +30,9 @@ def notes(version, updates):
               "To update, quit Keira and replace your copy in Applications.")
     return f"""## Keira for Mac
 
-**Apple silicon · macOS 14 or later**
+**Apple silicon · macOS 26 or later**
+
+Keira is a free, open-source wallpaper app for Mac. Play personal videos, Apple Aerials and supported Wallpaper Engine projects. Rotate favorites on each display, switch wallpapers at sunset and pause when your desktop is covered.
 
 Download **Keira-{version}-macOS-arm64.zip** from Assets. Open the ZIP, drag **Keira.app** into Applications and open it there. This build is signed with Developer ID and notarized by Apple. {update}
 

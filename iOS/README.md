@@ -1,8 +1,9 @@
 # Keira for iOS
 
-**In development.** The iPhone and iPad companion has no public download or
-release date yet. For desktop imports, use a [Debug build of Keira for Mac](../docs/DEVELOPMENT.md).
+**In development for iOS 26 and iPadOS 26 or later.** The companion has no public download yet. For desktop imports, use a [Debug build of Keira for Mac](../docs/DEVELOPMENT.md).
 The Mac release has no pairing service.
+
+The player fills the device screen. Wallpaper Studio starts with a centered portrait crop. Choose **Free** to reframe the subject, or **Fit** to keep the full landscape image in view.
 
 Keira for iOS is the mobile companion to Keira Desktop. Home, public Discover,
 the on-device Library, preview, depth, export, and Shortcuts remain available

@@ -25,6 +25,7 @@ class MacReleaseTests(unittest.TestCase):
         for updates in (True, False):
             body = notes("1.2.3", updates)
             self.assertEqual(body.splitlines().count("<!-- keira-macos-signed-notarized:v1.2.3 -->"), 1)
+            self.assertIn("Apple silicon · macOS 26 or later", body)
             self.assertIn("Keira-1.2.3-macOS-arm64.zip", body)
             self.assertIn("Keira-1.2.3-source.tar.gz", body)
             self.assertIn("SHA256SUMS", body)

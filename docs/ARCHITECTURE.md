@@ -115,7 +115,7 @@ buttons. Settings is a single SwiftUI `Window` opened by the Settings command
 or workspace shortcuts. Its content sets the minimum size. AppKit manages the
 window controls without a resize installer on every update.
 The bundle build explicitly records the active macOS SDK in the
-executable's `LC_BUILD_VERSION`, separately from the macOS 14 deployment target.
+executable's `LC_BUILD_VERSION`, separately from the macOS 26 deployment target.
 This lets AppKit select modern system styling on macOS 27; stamping the SDK as
 14 instead makes the system choose compatibility chrome.
 The expanded library uses native toolbar items for sorting, playback actions,
