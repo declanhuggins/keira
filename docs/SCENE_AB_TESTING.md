@@ -65,7 +65,8 @@ animation phase can affect both metrics. Inspect the frames as well.
 
 On the Mac, use Python 3.11 or newer, Xcode Command Line Tools, Node.js,
 `ffmpeg` (including `ffprobe`), and `cwebp`. Install the website dependencies
-from the checkout with `npm install` before building a preview. The Windows
+in a separate checkout of the website with `npm ci`. Pass its path with
+`--website` when requesting a preview. The Windows
 desktop must have Wallpaper Engine open in its signed-in console session. Use a
 working SSH alias for that desktop, and
 install the same Workshop project versions on both machines.
@@ -79,6 +80,7 @@ Optional fields include `description`, `artworkName`, `artworkURL`, and
 python3 script/compare_workshop_scenes.py \
   --catalog /path/to/private/catalog.json \
   --output /path/to/private/new-capture-run \
+  --website /path/to/website \
   --preview /path/to/private/preview \
   --host desktop \
   --runtime /Applications/Keira.app

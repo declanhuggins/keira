@@ -1,11 +1,11 @@
 # Wallpaper compatibility on Mac
 
-Keira plays supported Wallpaper Engine scenes on Apple silicon Macs running
-macOS 26 or later. Its [native renderer](SCENE_RENDERER_COMPONENT.md) reads
-the scene’s layers and animates them on your Mac. A scene can load with
-missing effects, look different from the Windows version or fail to play.
+Keira runs on Apple silicon Macs with macOS 26 or later. Wallpaper Engine
+projects marked **Scene** use Keira’s [native renderer](SCENE_RENDERER_COMPONENT.md).
+Some effects may look different from the Windows version or be missing.
+Some projects won’t play.
 
-[Scene playback](MAC_GUIDE.md#your-first-workshop-scene) is experimental and
+[Scene playback](MAC_GUIDE.md#your-first-workshop-wallpaper) is experimental and
 off by default. It requires Wallpaper Engine’s [shared assets](STEAM_DOWNLOADS.md#shared-scene-assets).
 SceneScript and system audio response are separate opt-ins. Keira blocks
 executable Application wallpapers.
@@ -210,7 +210,7 @@ unchanged. Access, sign-in and downloading depend on Steam and the third-party h
 Steam's public `ISteamUGC` subscription enumeration runs in the current application's App ID context, so Keira does not ship `steam_appid.txt` for app 431960 or impersonate Wallpaper Engine. Instead, it supports user-controlled paths that leave Steam authoritative:
 
 - When the user has enabled Discover and supplied their own Steam Web API key, Keira can send one-item subscribe and unsubscribe requests to Steam's undocumented `IPublishedFileService` user endpoints. The key remains in Keychain and is sent only as an HTTPS request header to `api.steampowered.com`; Steam still validates account access and owns the download. Because Valve does not document these endpoints, Keira labels the action experimental and retains the normal Workshop page as a fallback.
-- The normal macOS Steam client can be asked through its built-in console to download the Windows app files. On July 14, 2026, installing and validating app 431960 was verified locally to create its app manifest, load the signed-in account's Workshop subscription ledger, and begin the Workshop download. This remains an undocumented client-console workaround and is presented as experimental.
+- Steam’s macOS console can request the Windows app files. This option relies on undocumented client behavior and can stop working after a Steam update.
 - Debug builds of Keira for macOS can share the validated library with paired
   iPhone and iPad devices. The Mac manages the listener, QR code and Bonjour
   advertisement without a separate Node service. A saved Mac Steam API key can trigger only

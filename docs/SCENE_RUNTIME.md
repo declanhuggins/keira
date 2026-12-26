@@ -778,8 +778,7 @@ sampling its destination reads a snapshot, and write-before-read scratch
 targets retain their existing handling.
 
 Repeatable visual comparisons should use [Scene renderer A/B testing](SCENE_AB_TESTING.md)
-and [Scene render diagnostics](SCENE_RENDER_DIAGNOSTICS.md). The favorite corpus
-audit remains documented in [FAVORITE_CORPUS_AUDIT.md](scene-provider/FAVORITE_CORPUS_AUDIT.md).
+and [Scene render diagnostics](SCENE_RENDER_DIAGNOSTICS.md).
 
 Known architectural limits:
 

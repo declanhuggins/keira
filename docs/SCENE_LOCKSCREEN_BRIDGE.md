@@ -28,7 +28,7 @@ These checks never change the user's provider selection.
 | --- | --- | --- |
 | Picture | Native still | Native WallpaperAgent surface |
 | Video | Muted, looping AVFoundation video | Native WallpaperAgent surface, muted and looping |
-| Scene | Latest full-resolution rendered frame when available; validated preview otherwise | Live extension-owned Scene surface when the patched provider exports one; latest rendered frame otherwise |
+| Scene | Latest full-resolution rendered frame when available; validated preview otherwise | Live extension-owned Scene surface when the renderer exports one; latest rendered frame otherwise |
 | Web | Full-resolution local WebKit snapshot when available; validated preview otherwise | Full-resolution local WebKit snapshot |
 
 The app publishes validated media and metadata into the extension container.

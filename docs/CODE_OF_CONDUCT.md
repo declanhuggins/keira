@@ -12,7 +12,7 @@ Harassment, personal attacks, discrimination, threats, unwanted sexual content a
 
 ## Reporting a concern
 
-Use GitHub’s [reporting options](https://docs.github.com/en/communities/maintaining-your-safety-on-github/reporting-abuse-or-spam) on the relevant issue, pull request or comment. If the concern involves a maintainer, report it directly to GitHub Support. While the project is private, you can also contact the maintainer through the channel used to invite you.
+Use GitHub’s [reporting options](https://docs.github.com/en/communities/maintaining-your-safety-on-github/reporting-abuse-or-spam) on the relevant issue, pull request or comment. If the concern involves a maintainer, report it directly to GitHub Support.
 
 Include a link to the incident and any context needed to understand it. Avoid reposting sensitive material. For a vulnerability in Keira, follow the [security policy](../SECURITY.md).
 

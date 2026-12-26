@@ -1,19 +1,11 @@
-# Homepage Scene previews
+# Wallpaper credits and comparison method
 
-## Recording a new build
+The [comparison gallery](https://keiraengine.com/#browse) pairs a recording
+from Keira with the same project running in Wallpaper Engine on Windows.
+The clips illustrate visual differences. For a performance comparison,
+measure the running applications directly.
 
-Maintainers can find the shot list and export sizes in `DEMO_CAPTURE.md`
-in the website checkout. Record the running Release app on a clean
-test desktop for walkthroughs. Capture the selection, the action and its result
-in one take. Keep the original video, a clean still and the precise build
-revision together outside Git. For comparisons, match the source projects and
-verify timing again before encoding. The offsets below apply to the December 25 recordings.
-
-## Paired recordings on keiraengine.com
-
-The homepage features 12 Steam Workshop Scene projects. Each title links to the original Workshop project. The information dialog links the original artwork or photograph where the creator provides a credit. The companion crop example also uses the Mt. Fuji recording.
-
-| Workshop scene | Workshop creator | Artwork or photograph |
+| Wallpaper | Workshop creator | Artwork or photograph |
 | --- | --- | --- |
 | [Altitude](https://steamcommunity.com/sharedfiles/filedetails/?id=3381829256) | Opossum Caluromys Philander | [SamDoesArts](https://www.patreon.com/samdoesarts/) |
 | [Mt. Fuji Japan](https://steamcommunity.com/sharedfiles/filedetails/?id=1926677846) | Lee Berserƙ 𒉭 | [Liger Pham](https://www.pexels.com/photo/mt-fuji-japan-1108701/) |
@@ -28,22 +20,12 @@ The homepage features 12 Steam Workshop Scene projects. Each title links to the 
 | [Provence](https://steamcommunity.com/sharedfiles/filedetails/?id=3771397959) | Opossum Caluromys Philander | [Sukudraws](https://linktr.ee/sukudraws) |
 | [Sérénité](https://steamcommunity.com/sharedfiles/filedetails/?id=3644174262) | Opossum Caluromys Philander | [SamDoesArts](https://www.patreon.com/samdoesarts/) |
 
-The December 25, 2026 gallery opens with Hope. The Mac and Windows copies
-of each `project.json` and `scene.pkg` matched by SHA-256. The Windows capture
-records the Wallpaper Engine window, timestamps and pointer coordinates. The
-private capture driver warms up [Keira’s Swift renderer](SCENE_RENDERER_COMPONENT.md)
-before replaying those inputs with the original scene properties and camera
-motion. Each half is 1280 × 720 at 30 fps. The silent clips show rendering
-differences. They do not measure real-time performance.
-
-The default recording holds the pointer still. Seven scenes also have a
-**Cursor effects** recording with the same motion on both platforms.
-The toggle remains available during comparison and in the expanded viewer.
+## Comparing recordings
 
 ### Exporting diagnostic Mac frames
 
-The following tool is useful for inspecting a static input. Production takes
-use the separate timestamp and pointer replay described above.
+Use this tool to inspect fixed inputs. For interactive wallpapers, compare
+recordings with [matched pointer motion](SCENE_AB_TESTING.md).
 
 Use a private copy of each packed project and the matching shared assets.
 The [sequence exporter](../script/export_scene_sequence.py) links a separate
@@ -74,13 +56,9 @@ H.264 encoding. The tool leaves the website and current desktop untouched.
 
 ### Matching the recordings
 
-Use the [website capture table](https://github.com/declanhuggins/keiraengine-com/blob/main/DEMO_CAPTURE.md#workshop-comparisons)
-for the lead-in of each current take. After resampling the timestamped
-Windows frames to 30 fps, add the lead-in to the zero-based Windows frame
-index to get the Mac frame index. For Hope, pair Windows frames 60–209 with
-Mac frames 77–226. With cursor effects on, pair Windows frames 270–449 with
-Mac frames 287–466. Recheck offsets on each new capture. Inspect the motion
-of fixed landmarks across the divider over the entire loop.
+Compare the same project version and settings on each system. Use capture
+timestamps to match the frames. Check fixed landmarks across the divider
+and watch the full loop for drift.
 
 Preserve both sources at their original speed. Put Keira on the left and
 Windows on the right of one 2560 × 720 silent H.264 track with BT.709 color,
@@ -115,53 +93,3 @@ endpoints. Add `round(i * (length - 1) / 8)` to each first frame for
 cursor history, random particle placement and clock differences can all
 reduce agreement. Check movement, unsupported projects and live frame rates
 separately. Do not interpret the bar as a percentage of engine features.
-
-### Mac screenshots and walkthroughs
-
-The [Mac guide](https://keiraengine.com/guide/) contains 11 silent,
-on-demand recordings. The December 25 session used an instrumented copy
-of the native app with isolated preferences and pairing disabled. The Library
-included 255 macOS wallpapers, Keira’s bundled example and a curated set
-of projects and videos. Other windows were hidden during capture.
-
-The desktop walkthroughs play local video exports of the featured scenes.
-The menu recording uses Keira’s menu controls in a native popover.
-The other walkthroughs cover Apple Aerials, Discover, compact browsing,
-collections, display profiles, the editor, playback rules, motion on hover
-and rendering quality. The [feature gallery](https://keiraengine.com/#features)
-includes 17 zoomable screenshots. The additional views show automation,
-scheduling, app rules, global shortcuts, translation and system integration.
-Hope provides the background for the window captures.
-
-Keep the credits with each recording and review replacement media before
-publishing it. The site does not distribute Workshop project packages. Keep
-the [private comparison workflow](SCENE_AB_TESTING.md) separate from the
-website export.
-
-## Earlier Wallpaper Engine examples
-
-The earlier gallery used the original unpacked project archives that Biohazard links in the Workshop descriptions. The photographs in those archives match the source downloads pixel for pixel. The photographers released their work under [CC0](https://creativecommons.org/publicdomain/zero/1.0/).
-
-| Workshop scene | Scene creator | Original photograph |
-| --- | --- | --- |
-| [Tropical Downpour (21:9)](https://steamcommunity.com/sharedfiles/filedetails/?id=932722750) | Biohazard | Ken Kistler, [Tropical Rain Forest Jungle](https://www.publicdomainpictures.net/en/view-image.php?image=93402&picture=tropical-rain-forest-jungle) |
-| [Campfire (1080p)](https://steamcommunity.com/sharedfiles/filedetails/?id=932720254) | Biohazard | Bryan Leaman, [Camp Fire](https://www.publicdomainpictures.net/en/view-image.php?image=204563&picture=camp-fire) |
-
-Biohazard [allows reuse of assets from his example wallpapers](https://steamcommunity.com/app/431960/discussions/0/350542683204507949/). In a discussion about personal websites, the Wallpaper Engine team [confirmed that its assets and effects can be used in wallpaper exports](https://steamcommunity.com/app/431960/discussions/2/1661194916741314074/) subject to the underlying asset rights. The earlier gallery used silent rendered excerpts to demonstrate compatibility and credits both the Scene creator and the photographers.
-
-Keira's isolated macOS Scene provider rendered the samples. Each 4.6-second silent H.264 excerpt contains 138 unique frames at 1280 × 720 and 30 fps. The staged renderer executable has SHA-256 `7d9e4dae1dba89d984b230e8282533bc40f0fbafc790874ac87801c17ba75181`. Visual review used the creator's Workshop stills. A Windows Wallpaper Engine capture was unavailable for frame comparison.
-
-The evaluation also rendered Biohazard's [Jungle River (1080p)](https://steamcommunity.com/sharedfiles/filedetails/?id=932722060), based on George Hodan's CC0 photograph [Jungle](https://www.publicdomainpictures.net/en/view-image.php?image=23251&picture=jungle). Keira's grading differed visibly from the Workshop still around the god-ray effect, so the clip was held from the gallery.
-
-## Earlier Keira-authored demos
-
-Quinault River and Purple Haze were direct captures from the bundled Keira Scene provider on macOS. Each original photograph was cropped for a 16:9 Scene and loaded as a texture. Keira translated the authored GLSL material into a Metal pipeline and rendered each frame.
-
-| Preview | Photograph | Scene animation |
-| --- | --- | --- |
-| Quinault River | Danielle Archuleta / National Park Service. The agency lists the image as public domain. [National Park Service original](https://www.nps.gov/npgallery/AssetDetail/f249cb8e-155d-4519-3e9c-8e5ade26713f) | A shoreline mask confines crossing waves and animated highlights to the river. A gradual change in sampling position gives the scene a slow drift. |
-| Purple Haze | NASA / ISS Expedition 75, image ISS075-E-88592. [NASA Earth Observatory original](https://science.nasa.gov/earth/earth-observatory/purple-haze-aurora/) · [NASA image-use guidance](https://www.nasa.gov/nasa-brand-center/images-and-media/) | A color-selective mask makes the green and violet bands shimmer and shift while a slow viewport drift changes the framing. |
-
-Each unpacked Scene used one 2D image quad with a time-driven fragment shader. The capture used the [isolated Scene diagnostic path](SCENE_RENDER_DIAGNOSTICS.md) with a 1280 × 720 rendition on an Apple M3. The provider compiled both shaders and published a dedicated IOSurface. The sampler copied its BGRA frames directly, and the system WallpaperAgent process set stayed unchanged. Post-processing encoded the sampled frames as silent H.264 and resized the first frame for the WebP thumbnail. Each 4.6-second clip contains 138 frames sampled at 30 FPS. These are authored previews based on still photographs, so their animation illustrates the effects and differs from the motion of the original phenomena.
-
-The bundled renderer executable used for these captures has SHA-256 `7d9e4dae1dba89d984b230e8282533bc40f0fbafc790874ac87801c17ba75181`.

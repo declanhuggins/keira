@@ -62,13 +62,8 @@ content and private comparison recordings stay outside the native archive.
 ## Media and other assets
 
 Steam, Wallpaper Engine, shared assets and Workshop content are separate user
-inputs. Their creators retain their rights. The [preview credits](docs/WEBSITE_SCENE_PREVIEWS.md)
+inputs. The [preview credits](docs/WEBSITE_SCENE_PREVIEWS.md)
 identify the artists, photographers and creators behind the comparisons on
-[keiraengine.com](https://keiraengine.com/). The maintainer approved the
-credited media for the website. This repository’s MIT license does not cover
-the Workshop content.
-
-The [website](https://github.com/declanhuggins/keiraengine-com) and design
-previews are outside the native source package. Keep the SIL Open Font
-License 1.1 texts and copyright notices with archived font subsets.
-Review permission from the rights holders before redistributing any media.
+[keiraengine.com](https://keiraengine.com/). The MIT license covers Keira’s
+code. The creators retain the rights to their artwork and recordings.
+Obtain permission before redistributing third-party media.

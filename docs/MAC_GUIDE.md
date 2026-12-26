@@ -2,8 +2,6 @@
 
 [Install Keira](../README.md#get-keira) · [Wallpaper compatibility](COMPATIBILITY.md) · [Get help](../README.md#support)
 
-<a id="your-first-workshop-scene"></a>
-
 ## Your first Workshop wallpaper
 
 1. In **Settings → Steam Workshop**, turn on **Show Discover in the sidebar**. Open **Discover** and search for a wallpaper or paste its Workshop link. You can browse as a guest.
@@ -20,6 +18,8 @@ Already have the files? [Import the project](#use-an-existing-workshop-download)
 **Discover** searches Steam Workshop. **Library** shows the wallpapers available on your Mac. Select a wallpaper to see its details. Use the heart to add it to Favorites. A colored outline marks the selection, while a playback badge shows which wallpaper is running.
 
 If you can’t find an item in Discover, paste its Workshop link or ID into search. Clear **Approved** under **Features** to include projects without the gold trophy. With **Hide mature content** on in **Settings → General**, only items rated Everyone appear in Discover.
+
+In narrow windows, open **View Actions** for controls that no longer fit beside Search.
 
 Open **Workshop Collections** to browse public Steam collections. Double-click a collection to see its wallpapers. Use **⌘[** and **⌘]** to move through pages. Collections you create in Keira stay in your Library.
 
