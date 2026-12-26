@@ -54,6 +54,22 @@ collection you assign to it.
 For changes at sunrise, sunset, a switch to Dark Mode or a change of Space,
 see [Automation and Shortcuts](MAC_WORKFLOWS.md#automation-and-shortcuts).
 
+## Share a wallpaper
+
+In **Library**, choose **Share…** from a wallpaper’s right-click menu or use
+**More Actions → Share…** in the inspector. Review any files and requirements
+Keira lists, then choose AirDrop, Messages or another available service.
+
+On the other Mac, double-click the file in Finder or choose **Open With → Keira**.
+Keira imports a copy into the Library and leaves the desktop unchanged.
+For a scene, first [set up shared assets](STEAM_DOWNLOADS.md#shared-scene-assets)
+and enable scene playback on that Mac. Select the copy and choose
+**Apply Wallpaper** when you’re ready.
+
+Only send wallpapers you have permission to share. To send the Workshop page,
+choose **Copy → Workshop Link**. Use the link for restricted items or projects
+with missing dependencies. See [sharing requirements and limits](WALLPAPER_SHARING.md#requirements-and-limits).
+
 ## Menu bar
 
 Click the Keira menu bar icon to see the current wallpaper and playback status.
