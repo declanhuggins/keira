@@ -8,8 +8,9 @@ import XCTest
 @MainActor
 func requireEditorCanvas() async throws {
     guard ProcessInfo.processInfo.environment["KEIRA_RUNNER"] == "github-hosted" else { return }
-    let result = try await referenceCanvas.value
-    try XCTSkipUnless(result, "WebKit could not read back a solid red reference canvas on this hosted Mac.")
+    guard await referenceCanvas.value else {
+        throw XCTSkip("WebKit could not read back a solid red reference canvas on this hosted Mac.")
+    }
 }
 
 @MainActor
@@ -17,14 +18,17 @@ private let referenceCanvas = Task { @MainActor in
     let configuration = WKWebViewConfiguration()
     configuration.websiteDataStore = .nonPersistent()
     let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 640, height: 360), configuration: configuration)
-    view.loadHTMLString("<canvas width='1280' height='720'></canvas>", baseURL: nil)
+    view.loadHTMLString("<!doctype html><body></body>", baseURL: nil)
     let deadline = ContinuousClock.now.advanced(by: .seconds(8))
     while view.isLoading && ContinuousClock.now < deadline {
-        try await Task.sleep(for: .milliseconds(20))
+        try? await Task.sleep(for: .milliseconds(20))
     }
     let sample = """
         (() => {
-            const canvas = document.querySelector('canvas');
+            const canvas = document.createElement('canvas');
+            canvas.width = 1280;
+            canvas.height = 720;
+            document.body.append(canvas);
             const ctx = canvas.getContext('2d', {alpha:false});
             if (!ctx) return [];
             ctx.fillStyle = '#ff0000';
@@ -38,9 +42,17 @@ private let referenceCanvas = Task { @MainActor in
             return Array.from(target.getImageData(320, 180, 1, 1).data);
         })()
         """
-    let pixel = try await view.evaluateJavaScript(sample) as? [Int]
-    print("WebKit reference canvas RGBA: \(pixel ?? [])")
-    return pixel == [255, 0, 0, 255]
+    // Only this standalone probe handles unsupported readback. An error
+    // evaluating any of the actual editor tests still fails that test.
+    do {
+        let pixel = try await view.evaluateJavaScript(sample) as? [Int]
+        print("WebKit reference canvas RGBA: \(pixel ?? [])")
+        return pixel == [255, 0, 0, 255]
+    } catch {
+        let details = (error as NSError).userInfo["WKJavaScriptExceptionMessage"] as? String
+        print("WebKit reference canvas unavailable: \(details ?? error.localizedDescription)")
+        return false
+    }
 }
 
 func withTemporaryDirectory<T>(_ body: (URL) throws -> T) throws -> T {
