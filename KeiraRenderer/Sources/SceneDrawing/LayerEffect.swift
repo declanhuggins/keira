@@ -47,6 +47,7 @@ struct LayerEffect {
         operation == .opacity || operation == .tint ? mask?.first.extent.size : nil
     }
     func usesMotionBlur(at time: Double) -> Bool { trail != nil && visible.at(time).x != 0 }
+    var isPreciseBlur: Bool { verticalBlurScale != nil }
     var usesWaterCaustics: Bool { surface?.isWaterCaustics == true }
     func castsShine(at time: Double) -> Bool { surface?.isStockShine == true && visible.at(time).x != 0 }
     func castsRays(at time: Double) -> Bool { surface?.isStockRay == true && visible.at(time).x != 0 }
@@ -556,8 +557,8 @@ struct LayerEffect {
                 kCIInputScaleKey: value.clamped(to: -128...128)
             ])
         case .blur:
-            // Multi-pass composition filters specify the radius on the
-            // authored canvas. A reduced framebuffer covers the same area.
+            // Fullscreen precise blur uses framebuffer texels. Other
+            // composition filters scale with the authored canvas.
             // Local filters can follow a warp or an upload that reduced
             // the source to its display size. Convert from original texels
             // exactly once, allowing for independent rounding of each axis.

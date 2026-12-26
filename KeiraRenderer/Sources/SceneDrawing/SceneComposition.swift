@@ -1315,6 +1315,10 @@ private struct Graph {
                         magnification = CGSize(width: hypot(matrix.a, matrix.b), height: hypot(matrix.c, matrix.d))
                     }
                 }
+                // A fullscreen precise blur samples the current framebuffer.
+                // Scaling its tap spacing by the scene projection a second
+                // time makes the blur narrower on lower resolution displays.
+                let screenBlur = layer.fullscreen && stage.element.isPreciseBlur
                 let result = try stage.element.apply(to: source, time: time, canvas: backdrop, spectrum: spectrum,
                                         implicitBarBackdrop: stage.offset == 0 && layer.implicitBarBackdrop,
                                         compositeBlur: compositeBlur && source === canvas,
@@ -1327,7 +1331,7 @@ private struct Graph {
                                         pointScroll: pointScroll, artwork: stage.offset == 0 ? original : nil,
                                         filtered: filtered, sourceTint: tint,
                                         normalized: material.texture.normalizedArtwork,
-                                        canvasScale: material.readsCanvas ? scale : 1,
+                                        canvasScale: material.readsCanvas && !screenBlur ? scale : 1,
                                         magnification: magnification,
                                         artworkSize: stage.element.directLight ? layer.size : artworkSize,
                                         renderer: surfaceRenderer)
@@ -1975,6 +1979,7 @@ private final class Layer {
     let brightness: Track
     let material: Material?
     let usesLayerResolution: Bool
+    let fullscreen: Bool
     var plainPassthrough = false
     let adjustable: Bool
     private(set) var transparentComposition = false
@@ -2114,6 +2119,7 @@ private final class Layer {
         if let path = object["image"] as? String, path.lowercased().hasSuffix(".json") {
             descriptor = try resources.json(path)
         } else { descriptor = [:] }
+        fullscreen = descriptor["fullscreen"] as? Bool == true
         let direct = object["model"] as? String
         var flatMaterial: String?
         if let path = descriptor["puppet"] as? String ?? direct, path.lowercased().hasSuffix(".mdl") {
@@ -2170,7 +2176,7 @@ private final class Layer {
             let source = try resources.material(flatMaterial ?? image, bindings: bindings, instance: object["instance"] as? Object,
                                                 imageLayer: true, allowAuthoredMip: effects.isEmpty && !self.perspective)
             if source.readsCanvas, source.programs.isEmpty, descriptor["passthrough"] as? Bool == true,
-               descriptor["fullscreen"] as? Bool == true || adjustable, effects.isEmpty,
+               fullscreen || adjustable, effects.isEmpty,
                object.keys.allSatisfy({ ["id", "name", "parent", "image", "disablepropagation", "parallaxDepth",
                                          "size", "origin", "angles", "scale", "visible", "castshadow"].contains($0) }) {
                 plainPassthrough = true
