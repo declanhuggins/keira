@@ -815,10 +815,28 @@ final class WorkshopEffectTests: XCTestCase {
         let input = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 32, height: 64)).composited(over: black)
         func sample(_ lens: WorkshopLens, _ scale: Double) throws -> UInt8 {
             let output = try lens.apply(to: input, time: 0, pointer: .zero, canvasScale: scale)
-            return pixels(output)[4 * (32 * 64 + 38)]
+            return pixels(output)[4 * (32 * 64 + 34)]
         }
         XCTAssertGreaterThan(try sample(lens, 1), try sample(basic, 1))
-        XCTAssertEqual(try sample(lens, 0.75), try sample(basic, 1))
+        XCTAssertLessThan(try sample(lens, 0.5), try sample(lens, 1))
+    }
+
+    func testSevenPassBokehWithoutMaskUsesFullDepthAndPreservesHighlights() throws {
+        let white = CIImage(color: .white).cropped(to: filterBox)
+        let resources = try fixture([:], images: ["white.png": white])
+        let black = CIImage(color: .black).cropped(to: filterBox)
+        let input = white.cropped(to: CGRect(x: 0, y: 0, width: 32, height: 64)).composited(over: black)
+        func sample(masked: Bool, highlights: Double) throws -> UInt8 {
+            var pass: Object = ["combos": ["PRECISE": 1],
+                                "constantshadervalues": ["Aperture": 1, "Highlights": highlights]]
+            if masked { pass["textures"] = [NSNull(), "white.png"] }
+            let lens = try WorkshopLens(passes: [pass], bindings: Bindings([:]), resources: resources)
+            let output = try lens.apply(to: input, time: 0, pointer: .zero, canvasScale: 1, viewportHeight: 64)
+            return pixels(output)[4 * (32 * 64 + 34)]
+        }
+        let bright = try sample(masked: false, highlights: 1)
+        XCTAssertEqual(bright, try sample(masked: true, highlights: 1), accuracy: 1)
+        XCTAssertGreaterThan(bright, try sample(masked: false, highlights: 0))
     }
 
     func testDepthOfFieldCollapsesOnlyKnownPassLayoutAndSoftensEdges() throws {

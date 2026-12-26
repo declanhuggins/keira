@@ -65,8 +65,10 @@ struct WorkshopLens {
         }
         texture = maps[1]
         secondary = maps[2]
-        let maskedDepth = !flare && (flags["PRECISE"] as? Int) == 1 && texture != nil && secondary == nil
-        depthRenderer = maskedDepth ? try resources.surfaceRenderer() : nil
+        // A missing mask means full defocus. Keep the highlight response of
+        // the seven-pass chain even when the entire layer is out of focus.
+        let preciseDepth = !flare && (flags["PRECISE"] as? Int) == 1 && secondary == nil
+        depthRenderer = preciseDepth ? try resources.surfaceRenderer() : nil
     }
 
     func apply(to input: CIImage, time: Double, pointer: CGPoint, canvasScale: Double,
@@ -84,18 +86,19 @@ struct WorkshopLens {
         let height = artworkSize?.height ?? (box.height / canvasScale)
         if let optics {
             return try sun(input, renderer: optics, time: time, pointer: pointer, controls: controls, height: height)
-        } else if let depthRenderer, let texture, box.origin == .zero, box == box.integral,
+        } else if let depthRenderer, box.origin == .zero, box == box.integral,
                   box.width >= 4, box.height >= 4 {
             let aperture = controls[1].x.clamped(to: 0...4)
             guard aperture > 0.01 else { return input }
             // The depth kernel measures its circle of confusion in output
             // pixels even when filtering a full-resolution source layer.
-            let screen = viewportHeight ?? box.height
+            let screen = viewportHeight ?? height
             guard screen.isFinite, screen > 0 else { throw SceneDrawingError.budget("lens viewport") }
             let ratio = (box.height / screen).clamped(to: 0...16)
-            let mask = texture.frame(at: time)
+            let mask = texture?.frame(at: time)
+            let immutable: UInt32 = texture?.isAnimated == false ? 1 : 0
             var u = [SIMD4<Float>](repeating: .zero, count: 12)
-            u[0] = [44, 0, 1, 1]
+            u[0] = [44, 0, 1, mask == nil ? 0 : 1]
             u[1] = [Float(aperture), Float(controls[2].x.clamped(to: 0.5...5)),
                     Float(controls[3].x.clamped(to: 0...1)), Float(opacity)]
             u[2] = [Float(ratio / box.width), Float(ratio / box.height), 0, 0]
@@ -104,10 +107,10 @@ struct WorkshopLens {
             let small = input.clampedToExtent().transformed(by: transform, highQualityDownsample: true)
                 .cropped(to: CGRect(origin: .zero, size: reduced))
             let light = try depthRenderer.apply([small, mask, nil, nil], uniforms: u,
-                                                immutableMaps: texture.isAnimated ? 0 : 1)
+                                                immutableMaps: immutable)
             u[0].x = 45
             return try depthRenderer.apply([input, mask, light, nil], uniforms: u,
-                                           immutableMaps: texture.isAnimated ? 0 : 1)
+                                           immutableMaps: immutable)
         } else {
             // Project layers read the rendered canvas. Convert the authored
             // radius to those pixels before enforcing the filter budget.
