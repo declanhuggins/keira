@@ -5,78 +5,44 @@
   </picture>
 </p>
 
-<h1 align="center">Wallpaper Engine scenes on your Mac.</h1>
-
-<p align="center">Keira is a free, open-source Mac app that plays supported scenes from Steam Workshop. Its native renderer runs on Apple silicon.</p>
+<h1 align="center">Your Wallpaper Engine library on Mac</h1>
 
 <p align="center">
-  <a href="#get-keira">Get Keira for Mac</a> ·
-  <a href="docs/MAC_GUIDE.md">Mac guide</a> ·
-  <a href="#support">Support</a>
+  <a href="https://keiraengine.com/download/"><strong>Download for Mac</strong></a> ·
+  <a href="https://keiraengine.com/#browse">Compare with Wallpaper Engine</a> ·
+  <a href="docs/MAC_GUIDE.md">User guide</a>
 </p>
 
-## Play a Workshop scene
+Keira is a free, open-source app for Apple silicon Macs. Browse Steam Workshop and play supported live wallpapers directly on your desktop.
 
-1. Turn on **Discover** in Settings → Steam Workshop. Browse scenes as a guest or paste a Workshop link.
-2. Choose **Download** and sign in with a Steam account that owns Wallpaper Engine. Install the [shared scene assets](docs/STEAM_DOWNLOADS.md#shared-scene-assets) if prompted.
-3. Enable scene playback in **Settings → Scene Wallpapers**. Select the scene in your Library and press **⌘Return** to apply it to your desktop.
+Keira’s [Metal renderer](KeiraRenderer/) animates each layer in real time. Depending on the wallpaper, you can move the camera with your pointer, change the lighting or let the animation respond to music.
 
-Scene playback is experimental and off by default. SceneScript and audio response stay off until you enable them separately. [Compatibility varies](docs/COMPATIBILITY.md). Some scenes look different or fail to load. Keira blocks executable Application wallpapers.
-
-The [interactive comparison](https://keiraengine.com/#browse) shows the same scene in Keira and Wallpaper Engine side by side.
+You can also [make your own wallpaper](docs/WALLPAPER_EDITOR.md), import a video or use the wallpapers built into macOS. Each display can have its own wallpaper or collection.
 
 ## Get Keira
 
-**Apple silicon · macOS 26 or later**
+Keira requires **macOS 26 or later**. Open the downloaded ZIP and drag **Keira.app** to **Applications**.
 
-[Download the latest version for Mac](https://keiraengine.com/download/) when available. Until the first public release, the link opens the installation guide. You can [build from source](#build-from-source) in the meantime.
+You can browse as a guest. To download wallpapers from Steam Workshop, sign in with a Steam account that owns Wallpaper Engine. If you already have a project, choose **File → Import Wallpapers…**.
 
-To install a release, open the signed and notarized ZIP in Finder, drag **Keira.app** into **Applications** and open it there.
-
-## A schedule for each display
-
-Keep a favorite scene on your MacBook. On your external display, [schedule a collection](docs/MAC_GUIDE.md#wallpapers-on-each-display) to change scenes every hour during the day and show one wallpaper all evening.
-
-You can also use built-in macOS wallpapers, including Apple Aerials, or [import your own videos](docs/LOCAL_VIDEO.md) without Steam.
-
-## Share a wallpaper
-
-In the current [source build](#build-from-source), right-click a wallpaper in your Library and choose **Share…** to [send a copy](docs/WALLPAPER_SHARING.md) via AirDrop or Messages. Your friend can open the file in Keira to import it.
-
-## Support
-
-If a wallpaper is missing, check [Steam downloads](docs/STEAM_DOWNLOADS.md). If playback stops, check the [menu bar and playback rules](docs/MAC_GUIDE.md#menu-bar) before filing a report.
-
-[Search existing issues](https://github.com/declanhuggins/keira/issues) by symptom or Workshop ID. If you can reproduce the problem, choose the form that fits.
-
-| What happened? | Where to go |
-| --- | --- |
-| One wallpaper looks wrong or fails to load | [Report a wallpaper](https://github.com/declanhuggins/keira/issues/new?template=wallpaper.yml) |
-| Something in Keira for Mac or on the website stopped working | [Report a bug](https://github.com/declanhuggins/keira/issues/new?template=bug.yml) |
-| You have a suggestion | [Request a feature](https://github.com/declanhuggins/keira/issues/new?template=feature.yml) |
-| You found a security or privacy vulnerability | [Report it privately](SECURITY.md) |
-
-Please share a public Workshop link instead of uploading wallpaper files. Remove account details, local paths, pairing codes and tokens from diagnostics.
+For wallpapers marked **Scene**, [set up playback](docs/MAC_GUIDE.md#your-first-workshop-wallpaper) to install the shared assets and enable the renderer. Support for this format is experimental. Some projects look different or won’t run. See [compatibility](docs/COMPATIBILITY.md) for details.
 
 ## Build from source
 
-On a Mac with full Xcode, Swift 6, CMake 3.15 or later and Node.js 20 or later, run these commands from the repository root.
+Install Xcode, Python 3 and CMake 3.15 or later. From the repository root, run
 
 ```sh
-./script/codex_setup.sh
 ./script/build_and_run.sh --build-only
 ```
 
-The build creates a development app in `dist/` without installing or launching it.
+The script builds `dist/Keira.app` without installing or launching it. If Keira or its renderer is running, look for `dist/Keira-staged.app` instead.
 
-## Contributing
+[Build options and tests](docs/DEVELOPMENT.md) · [Contributing](CONTRIBUTING.md)
 
-[Contributor guide](CONTRIBUTING.md) · [Development setup](docs/DEVELOPMENT.md) · [Architecture](docs/ARCHITECTURE.md) · [Release process](docs/MAC_RELEASES.md)
+## Support
 
-The [iPhone and iPad companion](iOS/README.md) is in development for iOS 26 and iPadOS 26 or later. For pairing tests, use a Debug build of the Mac app. The [desktop bridge](Companion/README.md) is a separate development tool.
+If a wallpaper looks wrong, [report it](https://github.com/declanhuggins/keira/issues/new?template=wallpaper.yml) with its Workshop link and a description of what you expected to see. For other problems, [search issues](https://github.com/declanhuggins/keira/issues) or [open a bug report](https://github.com/declanhuggins/keira/issues/new?template=bug.yml). Please [report security issues privately](SECURITY.md).
 
 ## License
 
-Keira’s native source, including the Swift renderer, is available under the [MIT license](LICENSE). See [licensing and attribution](LICENSING.md) for the other notices and the rights to Workshop content.
-
-Keira is independent of Valve, Steam and Wallpaper Engine.
+Keira and its renderer use the [MIT license](LICENSE). [Third-party software and wallpapers](LICENSING.md) have their own licenses. Keira is independent of Valve and Wallpaper Engine.
