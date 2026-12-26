@@ -144,7 +144,25 @@ extension WallpaperStore {
         }
     }
 
+    func cancelDisplaySceneTasks() -> [String: String] {
+        let scenes = displaySceneIDs
+        displaySceneIDs.removeAll()
+        for identifier in scenes.keys {
+            displayApplyTasks.removeValue(forKey: identifier)?.cancel()
+        }
+        return scenes
+    }
+
+    func restartDisplayScenes(_ scenes: [String: String]) {
+        // Preserve the collection's current item and its existing rotation timer.
+        for (identifier, id) in scenes {
+            guard let project = project(withID: id), project.kind == .scene else { continue }
+            apply(project, toDisplay: identifier)
+        }
+    }
+
     func cancelDisplayTasks() {
+        displaySceneIDs.removeAll()
         for task in displayApplyTasks.values { task.cancel() }
         displayApplyTasks.removeAll()
         for task in displayPlaylistRotationTasks.values { task.cancel() }
@@ -171,6 +189,7 @@ extension WallpaperStore {
         _ assignment: DisplayContentAssignment?,
         for displayIdentifier: String
     ) {
+        displaySceneIDs.removeValue(forKey: displayIdentifier)
         displayPlaylistRotationTasks[displayIdentifier]?.cancel()
         displayPlaylistRotationTasks.removeValue(forKey: displayIdentifier)
         displayApplyTasks[displayIdentifier]?.cancel()
@@ -230,6 +249,7 @@ extension WallpaperStore {
 
     private func apply(_ project: WallpaperProject, toDisplay displayIdentifier: String) {
         refreshPowerBeforePlayback()
+        displaySceneIDs.removeValue(forKey: displayIdentifier)
         displayApplyTasks.removeValue(forKey: displayIdentifier)?.cancel()
         if project.kind == .image, let url = project.entryURL, AppleDesktopPictureSourcePolicy.allows(url) {
             guard cacheNetworkPreferences.appleMediaNetworkMode.allowsDownloads else {
@@ -251,8 +271,9 @@ extension WallpaperStore {
         }
         if project.kind == .scene {
             guard settings.enablesExperimentalSceneRuntime else { return }
+            displaySceneIDs[displayIdentifier] = project.id
             displayApplyTasks[displayIdentifier] = Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, !Task.isCancelled, self.settings.enablesExperimentalSceneRuntime else { return }
                 do {
                     try self.desktopController.removeDisplayWallpaper(for: displayIdentifier)
                     try await self.sceneRuntime.apply(
@@ -274,10 +295,12 @@ extension WallpaperStore {
                         presentation: self.presentation(for: project),
                         spansDisplays: false
                     )
+                    try Task.checkCancellation()
                     self.startMonitoringPlayback()
                 } catch is CancellationError {
                     return
                 } catch {
+                    guard !Task.isCancelled else { return }
                     self.presentNotice(UserNotice(
                         message: "Could not apply \(project.title) to that display: \(error.localizedDescription)",
                         style: .error

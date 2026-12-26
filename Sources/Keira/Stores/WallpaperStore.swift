@@ -354,6 +354,8 @@ final class WallpaperStore {
     @ObservationIgnored var selectionAnchorProjectID: String?
     @ObservationIgnored var playlistRotationTask: Task<Void, Never>?
     @ObservationIgnored var displayPlaylistRotationTasks: [String: Task<Void, Never>] = [:]
+    // Current Scene selections include the active item of each display collection.
+    @ObservationIgnored var displaySceneIDs: [String: String] = [:]
     @ObservationIgnored var displayApplyTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored var isApplyingPlaylistSelection = false
 
@@ -1956,7 +1958,15 @@ final class WallpaperStore {
 
     func sceneRendererSettingDidChange() {
         sceneMediaSettingDidChange()
+        // Script and capture permissions are launch flags. Retire old helpers
+        // before a replacement can fail or wait for its first frame.
+        let overrides = cancelDisplaySceneTasks()
+        sceneHandoff.cancel()
+        sceneRuntime.stopAndRelease()
+        guard settings.enablesExperimentalSceneRuntime else { return }
         reapplyActiveWallpaper { $0 == .scene }
+        // A pending default Scene restores its overrides after the first frame.
+        if pendingScene == nil { restartDisplayScenes(overrides) }
     }
 
     func sceneMediaSettingDidChange() {
@@ -2069,6 +2079,7 @@ final class WallpaperStore {
     func sceneRuntimeEnabledDidChange() {
         sceneMediaSettingDidChange()
         guard !settings.enablesExperimentalSceneRuntime else { return }
+        _ = cancelDisplaySceneTasks()
         preparation.invalidate()
         preparationWorker?.cancel()
         scenePropertyUpdateTask?.cancel()

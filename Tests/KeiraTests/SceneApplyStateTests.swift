@@ -18,6 +18,55 @@ final class SceneApplyStateTests: XCTestCase {
     }
 
     @MainActor
+    func testSecondarySceneRestartsOnPermissionChangeAndCannotStartAfterDisable() async throws {
+        try await withTemporaryDirectory { root in
+            let suite = "Keira.DisplayScenePermissions.\(UUID())"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let settings = UserSettings(defaults: defaults)
+            settings.includesMacOSWallpapers = true
+            settings.appliesWallpaperOnSelection = false
+            settings.allowsSceneScripts = true
+            settings.allowsSceneAudioResponse = true
+            let scene = try makeScene(id: "secondary", under: root)
+            let store = WallpaperStore(
+                settings: settings, startsAutomatically: false,
+                propertyPersistence: WallpaperPropertyPersistence(fileURL: root.appendingPathComponent("values.json")),
+                applicationRulesPersistence: ApplicationRulesPersistence(fileURL: root.appendingPathComponent("rules.json")),
+                favoritesPersistence: WallpaperFavoritesPersistence(fileURL: root.appendingPathComponent("favorites.json")),
+                hiddenPersistence: WallpaperHiddenPersistence(fileURL: root.appendingPathComponent("hidden.json")),
+                playlistPersistence: PlaylistPersistence(fileURL: root.appendingPathComponent("collections.json")),
+                discoverInstalledLibraries: false, macOSWallpaperDiscoverer: { [scene] }
+            )
+            await store.refreshAndWait()
+            store.select(project: scene)
+            store.assignSelectedWallpaper(to: "secondary")
+            let original = try XCTUnwrap(store.displayApplyTasks["secondary"])
+            let unrelated = Task { @MainActor in }
+            store.displayApplyTasks["image"] = unrelated
+            defer { store.cancelDisplayTasks() }
+
+            settings.allowsSceneScripts = false
+            store.sceneRendererSettingDidChange()
+            XCTAssertTrue(original.isCancelled)
+            let replacement = try XCTUnwrap(store.displayApplyTasks["secondary"])
+            XCTAssertFalse(replacement.isCancelled)
+            settings.allowsSceneAudioResponse = false
+            store.sceneRendererSettingDidChange()
+            XCTAssertTrue(replacement.isCancelled)
+            let latest = try XCTUnwrap(store.displayApplyTasks["secondary"])
+
+            settings.enablesExperimentalSceneRuntime = false
+            store.sceneRuntimeEnabledDidChange()
+            XCTAssertTrue(latest.isCancelled)
+            XCTAssertNil(store.displayApplyTasks["secondary"])
+            XCTAssertFalse(unrelated.isCancelled)
+            await latest.value
+            XCTAssertFalse(store.sceneRuntime.isRunning)
+        }
+    }
+
+    @MainActor
     func testBurstKeepsIssuedSceneCommandAndOnlyNewestWaitingSelection() async {
         let handoff = SceneApplyHandoff()
         let (stream, events) = AsyncStream<String>.makeStream()
