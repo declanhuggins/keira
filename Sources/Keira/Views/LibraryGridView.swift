@@ -383,7 +383,7 @@ struct LibraryEmptyStateButtons: View {
       if index == 0 {
         button.keiraProminentGlassButtonStyle()
       } else {
-        button.keiraGlassButtonStyle()
+        button.buttonStyle(.link)
       }
     }
   }
@@ -502,10 +502,11 @@ struct LibraryGridView: View {
       } else if store.visibleProjects.isEmpty && !store.searchText.isEmpty && store.titleIndex.isIndexing {
         LibraryProgressNotice(label: "Checking translated titles…")
       } else if store.visibleProjects.isEmpty {
+        let message = emptyMessage
         LibraryEmptyState(
-          title: emptyTitle,
-          systemImage: emptySystemImage,
-          description: emptyDescription,
+          title: message.title,
+          systemImage: message.symbol,
+          description: message.description,
           actions: emptyActions,
           refresh: refreshLibrary
         )
@@ -773,56 +774,37 @@ struct LibraryGridView: View {
     }
   }
 
-  private var emptyTitle: String {
-    if store.projects.isEmpty { return "No Wallpapers Yet" }
-    if store.selectedLibraryPlaylistID != nil { return "Empty Collection" }
-    if store.libraryFilter == .favorites { return "No Favorite Wallpapers" }
-    if store.libraryFilter == .hidden { return "No Hidden Wallpapers" }
-    if !store.searchText.isEmpty { return "No Search Results" }
-    return store.libraryQuery.hasActiveFacets ? "No Matching Wallpapers" : "No Wallpapers Found"
-  }
-
-  private var emptySystemImage: String {
-    if store.projects.isEmpty { return "sparkles.rectangle.stack" }
-    if store.libraryFilter == .favorites { return "heart" }
-    if store.libraryFilter == .hidden { return "eye.slash" }
-    if !store.searchText.isEmpty { return "magnifyingglass" }
-    return "line.3.horizontal.decrease"
-  }
-
-  private var emptyDescription: String {
+  // Check the source before blaming Favorites or a collection for a filtered grid.
+  var emptyMessage: (title: String, symbol: String, description: String) {
     if store.projects.isEmpty {
-      "Import downloaded Wallpaper Engine project folders, or add a complete Workshop 431960 library."
-    } else if let playlistID = store.selectedLibraryPlaylistID,
-      let playlist = store.playlist(withID: playlistID)
-    {
-      "\(playlist.name) is empty, unavailable, or hidden by the current filters."
-    } else if store.libraryFilter == .favorites {
-      "Favorite wallpapers with the heart button or a card's shortcut menu."
-    } else if store.libraryFilter == .hidden,
-      !store.searchText.isEmpty,
-      store.libraryQuery.hasActiveFacets
-    {
-      "No hidden wallpapers match this search and the selected filters."
-    } else if store.libraryFilter == .hidden, !store.searchText.isEmpty {
-      "No hidden wallpaper titles, descriptions, or Workshop IDs match this search."
-    } else if store.libraryFilter == .hidden, store.libraryQuery.hasActiveFacets {
-      "Try fewer filters to see more hidden wallpapers."
-    } else if store.libraryFilter == .hidden {
-      "Wallpapers hidden from a card's shortcut menu appear here so you can restore them."
-    } else if !store.searchText.isEmpty, store.libraryQuery.hasActiveFacets {
-      "No wallpapers match this search and the selected filters."
-    } else if !store.searchText.isEmpty {
-      "No wallpaper titles, descriptions, or Workshop IDs match this search."
-    } else if store.unhiddenProjectCount == 0, store.hiddenProjectCount > 0 {
-      "All wallpapers are hidden. Select Hidden in the sidebar to restore them."
-    } else if store.libraryQuery.hasActiveFacets {
-      "Try fewer filters or clear them to see more wallpapers."
-    } else if store.libraryFilter != .all {
-      "There are no wallpapers in this library category."
-    } else {
-      "Try adjusting the current library view."
+      return ("No Wallpapers Yet", "sparkles.rectangle.stack",
+              "Import a video or Wallpaper Engine project. To add a full Workshop library, choose its 431960 folder in Library Locations.")
     }
+    if (!store.searchText.isEmpty || store.libraryQuery.hasActiveFacets), store.selectedLibrarySourceProjectCount > 0 {
+      if !store.searchText.isEmpty {
+        return ("No Search Results", "magnifyingglass", store.libraryQuery.hasActiveFacets
+                ? "Try another search or change the filters."
+                : "Search by title, description, or Workshop ID.")
+      }
+      if store.libraryQuery.hasActiveFacets {
+        return ("No Matching Wallpapers", "line.3.horizontal.decrease", "Try fewer filters.")
+      }
+    }
+    if let id = store.selectedLibraryPlaylistID, let playlist = store.playlist(withID: id) {
+      return playlist.items.isEmpty
+        ? ("Empty Collection", "rectangle.stack", "Drag wallpapers onto this collection in the sidebar.")
+        : ("No Available Wallpapers", "rectangle.stack", "The wallpapers in this collection are hidden or unavailable.")
+    }
+    if store.libraryFilter == .favorites {
+      return ("No Favorite Wallpapers", "heart", "Use the heart or a wallpaper’s shortcut menu to add it to Favorites.")
+    }
+    if store.libraryFilter == .hidden {
+      return ("No Hidden Wallpapers", "eye.slash", "Hide wallpapers from their shortcut menu. Restore them here.")
+    }
+    if store.unhiddenProjectCount == 0, store.hiddenProjectCount > 0 {
+      return ("All Wallpapers Are Hidden", "eye.slash", "Open Hidden to restore them.")
+    }
+    return ("No Wallpapers Found", "photo", "Choose another category in the sidebar.")
   }
 
   private var emptyActions: [LibraryEmptyStateAction] {
@@ -841,17 +823,17 @@ struct LibraryGridView: View {
       )
     }
 
-    if store.libraryQuery.hasActiveFacets {
-      actions.append(
-        LibraryEmptyStateAction(title: "Clear Filters", systemImage: "xmark") {
-          store.clearLibraryFacets()
-        }
-      )
-    }
     if !store.searchText.isEmpty {
       actions.append(
         LibraryEmptyStateAction(title: "Clear Search", systemImage: "xmark") {
           store.searchText = ""
+        }
+      )
+    }
+    if store.libraryQuery.hasActiveFacets {
+      actions.append(
+        LibraryEmptyStateAction(title: "Clear Filters", systemImage: "xmark") {
+          store.clearLibraryFacets()
         }
       )
     }

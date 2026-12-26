@@ -15,6 +15,51 @@ final class SteamWorkshopDiscoveryStoreTests: XCTestCase {
         }
     }
 
+    func testPendingSearchKeepsResultsAndDoesNotShowAnEmptyPageFromAnotherQuery() {
+        let store = SteamWorkshopDiscoveryStore()
+        let empty = SteamWorkshopPage(items: [], total: 0, nextCursor: nil)
+        XCTAssertTrue(store.showsInitialProgress)
+        store.install(empty, for: store.querySignature)
+        XCTAssertFalse(store.showsInitialProgress)
+
+        store.searchText = "night"
+        XCTAssertTrue(store.showsInitialProgress)
+        let match = item("3", "Night", tags: ["Approved"])
+        store.install(.init(items: [match], total: 1, nextCursor: nil), for: store.querySignature)
+        store.selectedItem = match
+        store.searchText = "day"
+        XCTAssertFalse(store.showsInitialProgress)
+        XCTAssertEqual(store.items, [match])
+        XCTAssertEqual(store.selectedItem, match)
+
+        store.install(empty, for: store.querySignature)
+        XCTAssertFalse(store.showsInitialProgress)
+        store.clearFilters()
+        XCTAssertTrue(store.showsInitialProgress)
+        XCTAssertEqual(store.searchText, "day")
+        XCTAssertFalse(store.hasWallpaperFilters)
+        XCTAssertEqual(store.requiredTags, ["Everyone"])
+    }
+
+    func testInitialFailureIsVisibleUntilSearchChangesAndRetryReplacesIt() async {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [WorkshopFeedFixture.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        let store = SteamWorkshopDiscoveryStore(client: .init(session: session))
+        store.searchText = "coast"
+        await store.refresh(apiKey: "invalid")
+        XCTAssertNotNil(store.errorMessage)
+        XCTAssertFalse(store.showsInitialProgress)
+
+        store.searchText = "hill"
+        XCTAssertTrue(store.showsInitialProgress)
+        await store.refresh(apiKey: String(repeating: "A", count: 32))
+        XCTAssertNil(store.errorMessage)
+        XCTAssertFalse(store.showsInitialProgress)
+        XCTAssertFalse(store.items.isEmpty)
+    }
+
     func testTagFilterStateKeepsIncludeAndExcludeMutuallyExclusive() {
         let store = SteamWorkshopDiscoveryStore()
 

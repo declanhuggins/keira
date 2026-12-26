@@ -20,7 +20,7 @@ enum InspectorPrompt: View {
   var body: some View {
     switch self {
     case .wallpaper:
-      prompt("photo", "Select a Wallpaper", "Click a wallpaper to see its details.")
+      prompt("photo", "Select a Wallpaper")
     case .collection:
       prompt("rectangle.stack", "Select a Collection", "Click to preview. Double-click to open.")
     case .noMatches:
@@ -28,7 +28,7 @@ enum InspectorPrompt: View {
     }
   }
 
-  private func prompt(_ symbol: String, _ title: LocalizedStringKey, _ hint: LocalizedStringKey) -> some View {
+  private func prompt(_ symbol: String, _ title: LocalizedStringKey, _ hint: LocalizedStringKey? = nil) -> some View {
     VStack(spacing: 5) {
       Image(systemName: symbol)
         .font(.system(size: 30, weight: .light))
@@ -36,7 +36,7 @@ enum InspectorPrompt: View {
         .padding(.bottom, 6)
         .accessibilityHidden(true)
       Text(title).font(.headline)
-      Text(hint).font(.callout).foregroundStyle(.secondary)
+      if let hint { Text(hint).font(.callout).foregroundStyle(.secondary) }
     }
     .multilineTextAlignment(.center)
     .fixedSize(horizontal: false, vertical: true)
@@ -65,6 +65,7 @@ struct InspectorView: View {
   @Environment(\.accessibilityReduceMotion) private var systemReduceMotionEnabled
   @Environment(SteamWorkshopDiscoveryStore.self) private var discovery: SteamWorkshopDiscoveryStore?
   @State private var isPreviewHovered = false
+  @State private var creatingCollection: PlaylistCreationRequest?
   @State private var applyAvailability: InspectorApplyAvailability?
 
   var body: some View {
@@ -168,6 +169,8 @@ struct InspectorView: View {
             )
             .frame(maxWidth: .infinity, alignment: .leading)
 
+            organizationActions(for: project)
+
             WallpaperPropertiesSection(store: store, project: project)
               .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -240,7 +243,7 @@ struct InspectorView: View {
                   InspectorMetadataRow("Installed size", value: size)
                 }
                 if let workshopID = project.workshopID {
-                  InspectorMetadataRow("Workshop ID", value: workshopID)
+                  WorkshopIDRow(id: workshopID)
                 }
                 if let date = store.metadata(for: project).localAddedAt {
                   InspectorMetadataRow(
@@ -258,37 +261,6 @@ struct InspectorView: View {
               .font(.callout)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-
-            Menu {
-              Button(
-                store.isFavorite(project) ? "Remove from Favorites" : "Add to Favorites",
-                systemImage: store.isFavorite(project) ? "heart.slash" : "heart"
-              ) {
-                store.toggleFavorite(project)
-              }
-              AddWallpapersToPlaylistMenu(store: store, projectIDs: [project.id])
-              Divider()
-              WallpaperFileActions(store: store, project: project)
-              Divider()
-              Menu("Reset") {
-                Button("Presentation") {
-                  store.resetPresentation(for: project)
-                }
-                .disabled(!store.presentationIsModified(for: project))
-                Button("Wallpaper Settings") {
-                  store.resetAllProperties(in: project)
-                }
-                .disabled(!store.hasModifiedProperties(in: project))
-                Divider()
-                Button("All Wallpaper Properties") {
-                  resetWallpaperProperties(for: project)
-                }
-                .disabled(!wallpaperPropertiesAreModified(for: project))
-              }
-            } label: {
-              Label("More Actions", systemImage: "ellipsis.circle")
-            }
-            .menuStyle(.borderlessButton)
           }
           .padding(.horizontal, inspectorHorizontalInset)
           .padding(.top, inspectorContentTopPadding)
@@ -323,6 +295,9 @@ struct InspectorView: View {
       } else {
         InspectorPrompt.wallpaper
       }
+    }
+    .sheet(item: $creatingCollection) { request in
+      QuickPlaylistCreationView(store: store, projectIDs: request.projectIDs)
     }
     .task(id: applyAvailabilityRequest) {
       guard previewLoadingPolicy.permitsHighResolution,
@@ -384,6 +359,42 @@ struct InspectorView: View {
     guard store.settings.enablesWorkshopDiscovery, let id = project.workshopID,
           WorkshopLinks(id) != nil else { return nil }
     return id
+  }
+
+  private func organizationActions(for project: WallpaperProject) -> some View {
+    HStack(spacing: 6) {
+      let create = { creatingCollection = PlaylistCreationRequest(projectIDs: [project.id]) }
+      if store.playlists.isEmpty {
+        Button("Create Collection…", action: create)
+          .buttonStyle(.link)
+          .disabled(!store.playlistsAreEditable)
+      } else {
+        AddWallpapersToPlaylistMenu(store: store, projectIDs: [project.id], create: create)
+      }
+      Spacer(minLength: 0)
+      Menu("More Actions") {
+        WallpaperFileActions(store: store, project: project)
+        Divider()
+        Menu("Reset") {
+          Button("Presentation") {
+            store.resetPresentation(for: project)
+          }
+          .disabled(!store.presentationIsModified(for: project))
+          Button("Wallpaper Settings") {
+            store.resetAllProperties(in: project)
+          }
+          .disabled(!store.hasModifiedProperties(in: project))
+          Divider()
+          Button("All Wallpaper Properties") {
+            resetWallpaperProperties(for: project)
+          }
+          .disabled(!wallpaperPropertiesAreModified(for: project))
+        }
+      }
+    }
+    .menuStyle(.borderlessButton)
+    .labelStyle(.titleOnly)
+    .controlSize(.small)
   }
 
   private func primaryActionButton(
@@ -984,6 +995,27 @@ struct MetadataPill: View {
   }
 }
 
+struct WorkshopIDRow: View {
+  let id: String
+
+  var body: some View {
+    Button { copyMenuText(id) } label: {
+      HStack(alignment: .firstTextBaseline, spacing: 8) {
+        Text("Workshop ID").foregroundStyle(.secondary)
+        Spacer(minLength: 0)
+        Text(verbatim: id).multilineTextAlignment(.trailing)
+        Text("Copy").foregroundStyle(.tint).fixedSize()
+      }
+      .frame(minHeight: 20)
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .help("Copy Workshop ID")
+    .accessibilityLabel("Copy Workshop ID")
+    .accessibilityValue(id)
+  }
+}
+
 struct InspectorMetadataRow: View {
   let label: String
   let value: String
@@ -1142,24 +1174,28 @@ struct WallpaperPresentationEditor: View {
 
       DisclosureGroup(isExpanded: $showsColorOptions) {
         VStack(spacing: 11) {
-          HStack {
-            presentationLabel("Image Filter", systemImage: "camera.filters")
-            Spacer(minLength: 4)
-            Button {
-              showsFilterGallery = true
-            } label: {
+          Button {
+            showsFilterGallery = true
+          } label: {
+            HStack {
+              presentationLabel("Image Filter", systemImage: "camera.filters")
+              Spacer(minLength: 4)
               Label(presentation.imageFilter.title, systemImage: "square.grid.2x2")
+                .foregroundStyle(.tint)
                 .imageScale(.small)
                 .lineLimit(1)
                 .minimumScaleFactor(0.9)
             }
-            .help("Browse image filters")
-            .accessibilityLabel("Image Filter")
-            .accessibilityValue(presentation.imageFilter.title)
-            .popover(isPresented: $showsFilterGallery) {
-              WallpaperFilterGallery(project: project, presentation: $presentation)
-                .id(project?.id)
-            }
+            .frame(minHeight: 22)
+            .contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+          .help("Browse image filters")
+          .accessibilityLabel("Image Filter")
+          .accessibilityValue(presentation.imageFilter.title)
+          .popover(isPresented: $showsFilterGallery) {
+            WallpaperFilterGallery(project: project, presentation: $presentation)
+              .id(project?.id)
           }
 
           if presentation.imageFilter != .none {
@@ -1663,6 +1699,8 @@ struct WorkshopCreatorByline: View {
             Text(verbatim: artist.name).lineLimit(1)
             Image(systemName: "chevron.right").font(.caption2)
           }
+          .frame(maxWidth: .infinity, minHeight: 18, alignment: .leading)
+          .contentShape(Rectangle())
         }
         .buttonStyle(.link)
         .help("Browse wallpapers by \(artist.name)")
@@ -1678,7 +1716,11 @@ struct WorkshopCreatorByline: View {
         }
         .id(artist.id)
       } else if !credentials.hasAPIKey, let creatorID, let url = WorkshopLinks.creatorURL(creatorID) {
-        Link("View Creator on Steam", destination: url)
+        Link(destination: url) {
+          Text("View Creator on Steam")
+            .frame(maxWidth: .infinity, minHeight: 18, alignment: .leading)
+            .contentShape(Rectangle())
+        }
       } else if resolved || !credentials.hasAPIKey {
         Text("Steam Workshop").foregroundStyle(.secondary)
       } else {

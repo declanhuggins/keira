@@ -117,8 +117,14 @@ final class SteamWorkshopDiscoveryStore {
     // Popular supplies the base page, but isn't the first row on screen.
     // Keep the opening layout stable until both spotlights have settled.
     var showsInitialProgress: Bool {
-        isLoading && (items.isEmpty || (isDiscoverHome && !openingReady))
+        if isLoading { return items.isEmpty || (isDiscoverHome && !openingReady) }
+        // A query changes before the debounced loader starts. Keep any visible
+        // results, but don't present an old empty page or failure as the new one.
+        guard remoteItems.isEmpty else { return false }
+        let query = querySignature
+        return loadedQuery != query && failedQuery != query
     }
+    private var failedQuery: SteamWorkshopDiscoveryQuerySignature?
     private(set) var shelfError: String?
 
     var isViewingCreator: Bool {
@@ -353,6 +359,8 @@ final class SteamWorkshopDiscoveryStore {
                  loadingRecommendations: Bool = false) -> Task<Void, Never>? {
         guard query == querySignature else { return nil }
         loadedQuery = query
+        failedQuery = nil
+        errorMessage = nil
         isLoading = loadingRecommendations
         consumedCursors.removeAll()
         remoteItems = contentSafeItems(from: page.items)
@@ -481,6 +489,7 @@ final class SteamWorkshopDiscoveryStore {
         loadedQuery = nil
         nextCursor = nil
         total = 0
+        failedQuery = nil
         errorMessage = nil
         loadingShelves = false
         isLoadingMore = false
@@ -622,6 +631,7 @@ final class SteamWorkshopDiscoveryStore {
         loadingShelves = false
         isLoading = true
         isLoadingMore = false
+        failedQuery = nil
         errorMessage = nil
         defer {
             if requestGeneration == generation {
@@ -723,12 +733,13 @@ final class SteamWorkshopDiscoveryStore {
         } catch is CancellationError {
             return
         } catch {
-            guard requestGeneration == generation, !Task.isCancelled else { return }
+            guard requestGeneration == generation, !Task.isCancelled, query == querySignature else { return }
             remoteItems = []
             loadedQuery = nil
             selectedItem = nil
             total = 0
             nextCursor = nil
+            failedQuery = query
             errorMessage = error.localizedDescription
         }
     }
@@ -881,6 +892,7 @@ final class SteamWorkshopDiscoveryStore {
         var cursor = nextCursor
         var visited = Set<String>()
         isLoadingMore = true
+        failedQuery = nil
         errorMessage = nil
         defer {
             if requestGeneration == generation {
@@ -1070,6 +1082,7 @@ final class SteamWorkshopDiscoveryStore {
         nextCursor = nil
         isLoading = false
         isLoadingMore = false
+        failedQuery = nil
         errorMessage = nil
         refreshRevision = 0
         requestedRefresh = nil

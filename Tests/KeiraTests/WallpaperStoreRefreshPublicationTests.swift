@@ -34,6 +34,35 @@ final class WallpaperStoreRefreshPublicationTests: XCTestCase {
     }
 
     @MainActor
+    func testEmptyResultsDistinguishFilteredFavoritesAndCollectionsFromEmptySources() async throws {
+        try await withTemporaryDirectory { root in
+            let library = root.appendingPathComponent("library", isDirectory: true)
+            let project = try makeProject(in: library, name: "Coast", previewBytes: "fixture")
+            let store = try makeStore(root: root, library: library, startsAutomatically: false)
+            await store.refreshAndWait()
+            let grid = LibraryGridView(store: store)
+            store.libraryFilter = .favorites
+            XCTAssertEqual(grid.emptyMessage.title, "No Favorite Wallpapers")
+            store.setFavorite(true, for: [project.id])
+            store.searchText = "mountains"
+            XCTAssertTrue(store.visibleProjects.isEmpty)
+            XCTAssertEqual(grid.emptyMessage.title, "No Search Results")
+
+            let collection = WallpaperPlaylist(name: "Coast", items: [.init(wallpaperID: project.id)])
+            XCTAssertTrue(store.savePlaylist(collection))
+            store.selectLibraryPlaylist(collection.id)
+            store.searchText = ""
+            store.libraryQuery.selectedKinds = [.video]
+            XCTAssertTrue(store.visibleProjects.isEmpty)
+            XCTAssertEqual(grid.emptyMessage.title, "No Matching Wallpapers")
+            store.clearLibraryFacets()
+            XCTAssertEqual(store.visibleProjects.map(\.id), [project.id])
+            XCTAssertEqual(store.selectedLibraryPlaylistID, collection.id)
+            XCTAssertNil(store.appliedProjectID)
+        }
+    }
+
+    @MainActor
     func testCollectionSelectionTracksFilteredAndReplacedCatalogItems() async throws {
         try await withTemporaryDirectory { root in
             let library = root.appendingPathComponent("library", isDirectory: true)

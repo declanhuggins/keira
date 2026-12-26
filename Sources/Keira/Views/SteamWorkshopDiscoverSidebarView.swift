@@ -56,7 +56,8 @@ struct SteamWorkshopDiscoverSidebarView: View {
     SidebarFiltersHeader(
       activeCount: store.activeFilterCount,
       clearHelp: "Clear Discover filters; keep the current sort order",
-      clearAccessibilityLabel: "Clear Discover Filters"
+      clearAccessibilityLabel: "Clear Discover Filters",
+      canClear: store.hasWallpaperFilters
     ) {
       store.clearFilters()
     }
