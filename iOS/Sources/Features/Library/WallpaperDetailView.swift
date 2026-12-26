@@ -29,7 +29,7 @@ struct WallpaperDetailView: View {
 
                 if project.kind == .scene {
                     Label {
-                        Text("Scene projects use their validated artwork with generated mobile depth and parallax on iPhone. Full Metal Scene playback remains on your Mac so Keira keeps its renderer license and process boundary intact.")
+                        Text("Preview the scene artwork with depth and parallax here. Play the full scene in Keira on your Mac.")
                     } icon: {
                         Image(systemName: "cpu")
                     }
@@ -38,7 +38,11 @@ struct WallpaperDetailView: View {
                     .keiraContentSurface(tint: KeiraTheme.pathGold.opacity(0.08))
                 } else if project.kind == .web {
                     Label {
-                        Text("Release builds show validated Web-project artwork and depth treatment without executing downloaded HTML or JavaScript. A contained runtime is available only to explicit Debug/internal builds.")
+                        #if KEIRA_ENABLE_DOWNLOADED_WEB_RUNTIME
+                            Text("This build can play local web wallpapers in the preview.")
+                        #else
+                            Text("Preview the artwork with depth effects here. Open the wallpaper on your Mac to play its web animations.")
+                        #endif
                     } icon: {
                         Image(systemName: "globe.badge.chevron.backward")
                     }

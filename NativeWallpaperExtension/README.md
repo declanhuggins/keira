@@ -7,13 +7,18 @@ desktop and Lock Screen. The extension presents a live Scene through the
 provider's shared IOSurface. If the handoff fails, it uses the renderer’s
 validated first frame when available, then the authored Scene preview.
 
-Build directly with:
+From the repository root, build the extension with full Xcode and the macOS
+26 SDK or later.
 
 ```sh
 ./NativeWallpaperExtension/script/build.sh Debug
 ```
 
-The main `script/build_and_run.sh` places and signs the resulting appex inside
+The script signs with the first available Apple Development identity.
+Use `KEIRA_SIGNING_IDENTITY` to choose a different identity or set it to
+`-` for an ad hoc build. The Xcode project leaves the team unset.
+
+`script/build_and_run.sh` places and signs the resulting extension inside
 the independently signed `KeiraWallpaperProvider.app/Contents/Extensions`.
 Local Apple Development signatures include `get-task-allow`,
 matching Xcode's signed build output; omitting it causes WallpaperAgent to
@@ -202,12 +207,7 @@ loop continuation after release. Run the checks with
 `./NativeWallpaperExtension/script/test_video_renderer.sh`; the full project
 check includes them.
 
-Video layers retain AVFoundation's default compositing behavior. Toggling an
-earlier private `_setDisallowsVideoLayerDisplayCompositing(true)` override
-restored an affected live surface, but restoring the original setting also
-stayed full-screen; that reset alone does not establish a preventive fix.
-Startup already waits for the first enqueued video frame before replying to
-acquisition, so it does not need the override as an empty-layer workaround.
-Compositor verification must use the real
-`VideoRenderer` and compressed video, including Apple's hosted-context resizing
-behavior; a standalone uncompressed sample does not cover this path.
+Video layers use AVFoundation's default compositing behavior. Acquisition
+waits for the first enqueued frame. Test compositor changes with the
+production `VideoRenderer`, compressed video and a resizing hosted context.
+An uncompressed sample alone does not exercise that path.

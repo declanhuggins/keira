@@ -1,29 +1,16 @@
 # Keira Steam Companion
 
-This is a dependency-free Node.js 20+ prototype that makes the official
-Wallpaper Engine Steam Workshop files already downloaded by desktop Steam on a
-Windows PC or Mac available to a Keira client on the local network. It also
-provides a small, persistent handoff queue for Workshop IDs requested by a
-paired client such as Keira for iOS.
+This Node.js bridge lets a paired client import wallpapers that Steam has
+already downloaded on a Windows PC or Mac. It can also queue Workshop IDs
+for you to open in Steam. It uses Node.js 20 or later with no npm dependencies.
 
-It does **not** sign in to Steam, imitate Wallpaper Engine's App ID, scrape the
-Workshop, or bypass Workshop access controls. Steam and the installed Windows
-copy of Wallpaper Engine remain responsible for subscribing and downloading,
-consistent with Steamworks' documented [subscription and installation
-flow](https://partner.steamgames.com/doc/features/workshop/implementation#ItemInstallation).
-Consequently, subscriptions made on the same Steam account continue to download
-normally wherever Steam and Wallpaper Engine support them; this companion only
-mirrors the resulting completed library and reports whether a queued ID has
-appeared in it.
+Steam handles sign-in, subscriptions and downloads. The bridge follows
+[Steam’s installation records](https://partner.steamgames.com/doc/features/workshop/implementation#ItemInstallation)
+and only offers complete projects. A queued request does not subscribe to a
+wallpaper or start a download.
 
-## Mac release and mobile development
-
-The Mac app works independently. The iPhone and iPad companion is in
-development. Only Debug builds of Keira for Mac include the native pairing
-service described in the [QR and Bonjour contract](../docs/COMPANION_PAIRING.md).
-
-This Node implementation is a separate Windows bridge and a portable protocol
-development fixture.
+Keira for Mac works without the bridge. For mobile development, Debug builds
+of the Mac app also have a [native pairing service](../docs/COMPANION_PAIRING.md).
 
 ## Run the portable bridge on Windows
 
@@ -243,12 +230,11 @@ entries, more than 64 nested directories, more than 100,000 files, a file larger
 than 8 GiB, or more than 12 GiB in total. Portable raw and encoded path limits
 are checked before descending into any directory.
 
-## Prototype limits
+## Limitations
 
-- There is no packaged Windows installer or background-service registration yet.
-- Steam must be running normally to download subscription changes.
-- Queuing an ID is only a handoff; it does not cause Steam to subscribe or download.
-- HTTP is suitable only for a trusted private LAN; production pairing should
-  add an authenticated encrypted transport.
-- This transports Wallpaper Engine project files. Rendering compatibility is a
-  separate concern, especially for proprietary `scene.pkg` scene behavior.
+- Run the bridge from a terminal. There is no Windows installer or background service.
+- Keep Steam running to download changes to your subscriptions.
+- Use the HTTP server only on a trusted private network. The pairing token
+  authenticates requests but does not encrypt traffic.
+- The bridge transfers files. Whether a wallpaper plays depends on the
+  [client’s rendering support](../docs/COMPATIBILITY.md).

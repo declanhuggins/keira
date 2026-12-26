@@ -1,31 +1,18 @@
 # Keira screen saver
 
-`Keira.saver` is the public-API foundation for showing a Keira
-wallpaper in macOS's system-owned screen saver and lock-screen surface. It is a
-loadable `ScreenSaverView` bundle, not a desktop-window overlay.
+`Keira.saver` is a macOS screen saver built with Apple's public
+`ScreenSaverView` API. macOS loads it in its own window.
 
-Current support is intentionally bounded by what the system-owned host can run
-safely:
+- **Images** use the display resolution and the selected Fill, Fit, Stretch or
+  Center mode.
+- **Videos** loop without sound. If playback fails, the saver shows a still
+  extracted from the video or the wallpaper’s preview.
+- **Scenes and web wallpapers** use a snapshot from the renderer or WebKit.
+  If the snapshot fails, Keira tries the project’s preview image. The saver
+  never executes wallpaper scripts or loads project code.
 
-- Image wallpapers: decoded once with ImageIO, downsampled for the target
-  display, and presented with Keira's Fill, Fit, Stretch, or Center mode.
-- Video wallpapers: hardware-supported AVFoundation playback through an
-  `AVPlayerLayer`, muted and continuously looped by `AVPlayerLooper`. Keira
-  extracts a bounded native-resolution poster before handoff; the authored
-  preview is the validated last resort. If playback fails or never produces a
-  displayable first frame, the saver stops the wedged decoder and retains that
-  poster instead of leaving a black or permanently loading surface.
-- Scene and Web wallpapers: the app hands off a validated display-resolution
-  renderer/WebKit snapshot when available, then the authored preview. If neither
-  is decodable, Keira creates a restrained static fallback. Project HTML, Scene
-  packages, scripts, shaders, and the external provider are never loaded by the
-  screen-saver host.
-
-This public saver path does not execute live Scene/Web content. On macOS 26 and
-later the containing app can additionally register Keira's private native
-wallpaper extension. That separate WallpaperAgent path supports pictures,
-videos, and a live remote Scene context from the patched provider, while this
-module remains the supported fallback. See `docs/SCENE_LOCKSCREEN_BRIDGE.md`.
+For live scenes on the Lock Screen, see the separate
+[experimental wallpaper extension](../NativeWallpaperExtension/README.md).
 
 The screen saver sets a one-second no-op animation interval because the static
 image needs no frame callbacks and AVFoundation schedules video frames itself.
@@ -58,16 +45,12 @@ The module reads the canonical handoff written by the app:
 
 `~/Library/Application Support/Keira/ScreenSaver/active-wallpaper.json`
 
-The app moves the former handoff into this location and rewrites an imported
-wallpaper source path when necessary. If a storage conflict prevents the move,
-the former handoff path remains a read-only fallback; it cannot shadow the
-Keira file. New installations and updates on case-insensitive volumes use
-`~/Library/Screen Savers/Keira.saver`. If macOS remembers the uppercase
-filename, Keira checks that both paths identify the same screen saver.
-On a case-sensitive volume, an existing uppercase installation keeps its
-original path so the saved selection still works.
+When upgrading, Keira migrates the previous handoff file and keeps a
+read-only fallback if it cannot move the file. The saver installs at
+`~/Library/Screen Savers/Keira.saver`. On case-sensitive volumes, Keira
+preserves an existing uppercase filename so macOS can still find it.
 
-Example:
+A video handoff looks like this.
 
 ```json
 {
@@ -80,17 +63,10 @@ Example:
 }
 ```
 
-For a Scene or Web project, `kind` is deliberately flattened to `image` and
-`sourcePath` names only the validated static representation. This keeps the
-schema-v1 contract compatible and prevents the saver from treating a preview
-as live Scene/Web playback. Schema v2 remains reserved for the separately
-designed authenticated shared-texture bridge.
-
-Video handoffs may carry the optional schema-v1 `fallbackSourcePath`. The app
-prefers its regular, non-symlinked, fully decoded native-resolution extracted
-frame and otherwise uses the validated authored preview; the saver validates it
-again before use. Older saver builds ignore the optional key, so this does not
-change the handoff schema version.
+For scenes and web wallpapers, the app writes `kind: "image"` and points
+`sourcePath` to the still image. For video, the optional `fallbackSourcePath`
+points to an extracted frame or, if extraction fails, the authored preview.
+Older saver builds ignore this field.
 
 The parser rejects relative paths, unknown kinds, unknown scaling modes,
 unsupported schema versions, symlinked or non-regular
@@ -98,78 +74,33 @@ handoff files, and documents larger than 64 KiB. The app rejects symlinked or
 non-regular media sources and writes the handoff atomically with mode `0600`.
 The saver rechecks the media source before loading it. It never executes
 content described by the file.
-The app-side, copy-ready writer is in
-`Integration/ScreenSaverHandoffWriter.swift`.
 
-After a wallpaper was successfully applied, the Keira integration should call:
-
-```swift
-let synchronizer = SystemWallpaperSynchronizer()
-let screenSaverHandoff = ScreenSaverHandoffWriter()
-let representativeImageURL: URL?
-
-switch project.kind {
-case .scene, .web:
-    representativeImageURL = try await synchronizer.representativeImageURL(for: project)
-case .image, .video:
-    representativeImageURL = nil
-case .application, .unknown:
-    representativeImageURL = nil
-}
-
-try screenSaverHandoff.write(
-    project: project,
-    scaling: settings.scaling,
-    representativeImageURL: representativeImageURL
-)
-```
-
-Application and unknown projects should clear the handoff rather than leaving
-stale secure-screen content.
+The [Mac app writer](../Sources/Keira/Services/ScreenSaverHandoffWriter.swift)
+publishes the handoff after a wallpaper change. The
+[standalone writer](Integration/ScreenSaverHandoffWriter.swift) implements
+the same file format for independent integrations.
 
 ## System wallpaper synchronization
 
-`SystemWallpaperSynchronizer.sync(project:scaling:)` uses AppKit's public
-`NSWorkspace.setDesktopImageURL` API for every attached display. Image projects
-use their source directly, Video projects use an AVFoundation-extracted cached
-frame (or their validated full-quality authored preview when extraction is not
-supported), Scene projects use the bundled renderer's GPU-completed,
-display-resolution first frame when available, and Web projects use a bounded
-WebKit snapshot. Authored previews remain the validated last resort. This keeps
-the macOS-owned wallpaper visually aligned behind
-Keira's transparent menu bar, during Spaces transitions, and behind system UI
-where a desktop-level live window cannot appear.
+[SystemWallpaperSynchronizer](../Sources/Keira/Services/SystemWallpaperSynchronizer.swift)
+uses `NSWorkspace.setDesktopImageURL` to set a static image on each display.
+This is the image you see behind the menu bar and during Spaces transitions.
+For video and animated projects, Keira prefers a full-resolution frame over
+the project's preview image.
 
-On macOS 14–25, live image/video secure-screen behavior requires this saver to
-be installed and selected; Scene/Web remain static. On macOS 26+, the optional
-private extension can instead make WallpaperAgent own the picture/video/Scene
-surface directly after the user selects a Keira item once in Wallpaper Settings
-and enables Show as Screen Saver. System-image synchronization supplies the
-full-quality fallback whenever no current-process native desktop context is
-live; it does not run behind a live selected provider because `NSWorkspace`
-would evict it.
+The standalone saver targets macOS 14 or later. Keira for Mac requires
+macOS 26 or later. Select the saver in System Settings for image and video
+playback. When a native wallpaper provider is active, Keira avoids replacing
+that selection with a static desktop image.
 
-### macOS 26 private native extension
+## Experimental wallpaper extension
 
-Keira isolates the experimental native Lock Screen integration in a separate
-provider. It uses undocumented system contracts.
-
-- a `com.apple.wallpaper` ExtensionKit extension dynamically uses the private
-  WallpaperExtensionKit and remote Core Animation context contract;
-- the app publishes validated local media and catalog thumbnails into the
-  extension container, then opens Wallpaper Settings for the one-time
-  user-owned provider selection;
-- picture and video render in WallpaperAgent itself; and
-- the amended external Scene provider can publish a token-matched remote
-  `CAContext` after its first frame, with a static preview on failure.
-
-This is not a public Apple API or an App Store-compatible integration. It may
-break after an OS update and must be revalidated for each supported release.
-The app does not mutate or restart WallpaperAgent and keeps this public saver as
-a fallback. A single Scene provider context has not yet
-been proven to remain live simultaneously across several displays/Spaces.
-Details and provenance are in `docs/SCENE_LOCKSCREEN_BRIDGE.md` and
-`NativeWallpaperExtension/`.
+The [wallpaper extension](../NativeWallpaperExtension/README.md) uses private
+macOS APIs. It can present live scenes using frames from the bundled renderer.
+If the connection fails, it falls back to a still. This integration can break
+after an OS update and is unsuitable for the Mac App Store. See the
+[Lock Screen bridge](../docs/SCENE_LOCKSCREEN_BRIDGE.md) for the rendering
+and fallback behavior.
 
 ## Public API basis
 

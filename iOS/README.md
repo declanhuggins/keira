@@ -1,24 +1,15 @@
 # Keira for iOS
 
-**In development for iOS 26 and iPadOS 26 or later.** The companion has no public download yet. For desktop imports, use a [Debug build of Keira for Mac](../docs/DEVELOPMENT.md).
-The Mac release has no pairing service.
+Build the companion for iPhone or iPad running iOS 26 or iPadOS 26 or later.
+You can browse the Workshop, preview wallpapers from your library and export
+a crop for your Lock Screen without a desktop connection.
 
-The player fills the device screen. Wallpaper Studio starts with a centered portrait crop. Choose **Free** to reframe the subject, or **Fit** to keep the full landscape image in view.
+To import a Workshop wallpaper, pair with a [Debug build of Keira for Mac](../docs/DEVELOPMENT.md).
+The Mac renders the wallpaper for your device and sends the result to your
+library. Release builds of Keira for Mac leave pairing disabled.
 
-Keira for iOS is the mobile companion to Keira Desktop. Home, public Discover,
-the on-device Library, preview, depth, export, and Shortcuts remain available
-without an active desktop connection. Pairing adds a second library source:
-wallpapers available to import from Keira Desktop. Trending, recent, top-rated,
-paginated search, and exact-ID lookup select projects; the paired desktop renders
-each import request with the full Keira engine and sends a mobile-ready result
-directly to the iPhone.
-
-The application is designed with the iOS 27 navigation and prominent-tab APIs,
-public Liquid Glass materials, and a compatibility path back to iOS 26. It uses
-bundle identifier `com.keiraengine.keira.ios` and URL scheme `keira`.
-On upgrade, Keira renames the previous Application Support directory in place
-to keep the library and pending exports together. If two folders already
-exist, it uses the current one and leaves both intact.
+In Wallpaper Studio, choose **Free** to move the portrait crop or **Fit** to
+keep the whole landscape image in view.
 
 ## Mobile compatibility
 

@@ -28,7 +28,7 @@ if [[ -z "${DEVELOPER_DIR:-}" && "$(/usr/bin/xcode-select -p)" == "/Library/Deve
   elif [[ -d /Applications/Xcode-beta.app/Contents/Developer ]]; then
     export DEVELOPER_DIR=/Applications/Xcode-beta.app/Contents/Developer
   else
-    echo "A full Xcode 17+ installation is required to build the private wallpaper extension." >&2
+    echo "Install full Xcode with the macOS 26 SDK or later to build the wallpaper extension." >&2
     exit 69
   fi
 fi
