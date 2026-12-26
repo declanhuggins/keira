@@ -45,9 +45,27 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v0.0.2" |
             jq -e 'all(.[]; .ref != "refs/tags/v0.0.2")'
 
-  build:
+  toolbar:
+    name: Test narrow search on macOS 26
     if: inputs.phase == 'build'
     needs: guard
+    runs-on: macos-26
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Require the native toolbar regressions before signing
+        run: |
+          set -euo pipefail
+          [[ "$(sw_vers -productVersion)" == 26.* ]]
+          xcodebuild -version
+          swift test --filter NativeToolbarLayoutTests 2>&1 | tee "$RUNNER_TEMP/toolbar.log"
+          grep -E 'Test Case .*NativeToolbarLayoutTests.* passed' "$RUNNER_TEMP/toolbar.log"
+
+  build:
+    if: inputs.phase == 'build'
+    needs: toolbar
     runs-on: xcode-27
     timeout-minutes: 75
     environment: distribution
