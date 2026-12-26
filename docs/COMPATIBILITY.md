@@ -1,11 +1,20 @@
-# Compatibility boundary
+# Wallpaper compatibility on Mac
 
-The Mac download requires Apple silicon and macOS 26 or later. See the
-[format table](MAC_GUIDE.md#current-compatibility) for a quick overview.
-Scene playback is experimental and off by default. The standalone screen saver
-ships with Keira. The experimental Lock Screen extension requires a separate build.
+Keira plays supported Wallpaper Engine scenes on Apple silicon Macs running
+macOS 26 or later. Its [native renderer](SCENE_RENDERER_COMPONENT.md) reads
+the scene’s layers and animates them on your Mac. A scene can load with
+missing effects, look different from the Windows version or fail to play.
 
-## What can be implemented cleanly
+[Scene playback](MAC_GUIDE.md#your-first-workshop-scene) is experimental and
+off by default. It requires Wallpaper Engine’s [shared assets](STEAM_DOWNLOADS.md#shared-scene-assets).
+SceneScript and system audio response are separate opt-ins. Keira blocks
+executable Application wallpapers.
+
+See the [format table](MAC_GUIDE.md#current-compatibility) for other wallpaper
+types. The Mac download includes the standalone screen saver. The experimental
+Lock Screen extension requires a separate build.
+
+## Mac playback support
 
 - Wallpaper Engine video projects use AVFoundation on macOS. Desktop and
   independent preview playback can also prepare local WebM, MKV and WMV projects through
@@ -61,7 +70,8 @@ ships with Keira. The experimental Lock Screen extension requires a separate bui
   scheduling. New libraries receive a one-time set of editable Aerials,
   category, Pictures, and Dynamic starter playlists; upgrades rename only
   recognizable legacy starter names, and deletion remains permanent.
-  Time-of-day rules remain future host work; per-display assignments and named display profiles are implemented.
+  Each display can follow a different [collection schedule](MAC_GUIDE.md#selecting-wallpapers-and-organizing-collections).
+  Named display profiles save the layout and assignments.
 
 ## Why Scene is different
 
@@ -190,9 +200,10 @@ On macOS, Discover offers **Download** for individual Scene, Video and Web
 projects. Steam Guard sign-in through the optional DepotDownloader helper
 requires an account with Wallpaper Engine. Set it up from Discover or Settings and
 reconnect if Steam expires the session. This path does not require the
-Steam desktop app, a Web API key or a subscription. It cannot supply shared
-application assets or automatically update the copy. Access, sign-in and
-downloading depend on Steam and the third-party helper.
+Steam desktop app, a Web API key or a subscription. For scenes, Keira can
+also [install shared assets from Steam](STEAM_DOWNLOADS.md#shared-scene-assets).
+[Update checks](STEAM_DOWNLOADS.md#checking-for-updates) leave local copies
+unchanged. Access, sign-in and downloading depend on Steam and the third-party helper.
 
 ## Workshop subscription acquisition
 
