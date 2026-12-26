@@ -19,10 +19,13 @@ final class WorkshopSceneAssetsTests: XCTestCase {
                               "-filelist", "/stage/assets.txt", "-dir", "/stage/content", "-validate"])
         XCTAssertThrowsError(try WorkshopDownload.Operation.assets("-bad").arguments(root: "/stage"))
         let filter = String(WorkshopDownload.assetsFilter.dropFirst("regex:".count))
-        for name in ["assets/materials/test.json", #"assets\shaders\fragment.frag"#] {
+        for name in ["assets/materials/test.json", #"assets\shaders\fragment.frag"#,
+                     "assets/materials/datasets/example.tex", "assets/datasets-extra/example.json"] {
             XCTAssertNotNil(name.range(of: filter, options: .regularExpression))
         }
-        for name in ["bin/assets/data", "wallpaper32.exe", "assets-other/other", "projects/example"] {
+        for name in ["bin/assets/data", "wallpaper32.exe", "assets-other/other", "projects/example",
+                     "assets/datasets/depth.onnx", #"assets\datasets\segment.onnx"#,
+                     "assets/DATASETS/subfolder/test", #"assets/datasets\model.onnx"#] {
             XCTAssertNil(name.range(of: filter, options: .regularExpression))
         }
     }

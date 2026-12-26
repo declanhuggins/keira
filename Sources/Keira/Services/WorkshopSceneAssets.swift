@@ -7,7 +7,9 @@ extension WorkshopDownload {
 
     // DepotDownloader's -filelist syntax uses a "regex:" prefix. Match the
     // depot-relative top-level assets folder with either path separator.
-    static let assetsFilter = #"regex:^assets[\\/].+"#
+    // The top-level datasets directory holds editor inference models. Scene
+    // playback consumes exported artwork and does not run those models.
+    static let assetsFilter = #"regex:(?i)^assets[\\/](?!datasets[\\/]).+"#
 
     func installSceneAssets(session: WorkshopDownloadSession, report: @escaping Report) async throws -> URL {
         let fm = FileManager.default

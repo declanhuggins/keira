@@ -159,8 +159,8 @@ struct InspectorView: View {
             RendererAvailabilityCallout(
               project: project,
               canApply: canApply,
-              sceneRuntimeReady: store.isSceneRuntimeAvailabilityResolved
-                ? store.sceneRuntimeAvailability.isReady
+              sceneSetupError: store.isSceneRuntimeAvailabilityResolved
+                ? store.sceneRuntimeAvailability.setupError
                 : nil,
               sceneRuntimeEnabled: store.settings.enablesExperimentalSceneRuntime
             )
@@ -1373,7 +1373,7 @@ extension NSColor {
 private struct RendererAvailabilityCallout: View {
   let project: WallpaperProject
   let canApply: Bool?
-  let sceneRuntimeReady: Bool?
+  let sceneSetupError: SceneRuntimeError?
   let sceneRuntimeEnabled: Bool
 
   private var message: String? {
@@ -1388,9 +1388,8 @@ private struct RendererAvailabilityCallout: View {
         "This wallpaper's required content file is missing or unavailable."
       }
     }
-    if project.kind == .scene, sceneRuntimeReady == false {
-      return
-        "Keira's built-in Scene renderer is damaged, or its shared Wallpaper Engine assets are missing. Check Settings → Scene Wallpapers."
+    if project.kind == .scene, let sceneSetupError {
+      return sceneSetupError.localizedDescription
     }
     if project.kind == .scene, !sceneRuntimeEnabled {
       return "Enable Scene wallpapers in Settings → Scene Wallpapers to apply this wallpaper."

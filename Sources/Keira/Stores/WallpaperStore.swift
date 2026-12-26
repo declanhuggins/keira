@@ -272,7 +272,8 @@ final class WallpaperStore {
         runtimeApplicationURL: nil,
         assetsDirectoryURL: nil,
         rendererComponent: nil,
-        runtimeRejectionReason: nil
+        runtimeRejectionReason: nil,
+        supportsStandaloneScenes: false
     )
     private(set) var isSceneRuntimeAvailabilityResolved = false
 

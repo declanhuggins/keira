@@ -2,6 +2,10 @@
 
 [KeiraRenderer](../KeiraRenderer/) reads the project, evaluates layers and draws them with Metal and Core Image. The [Mac host](ARCHITECTURE.md#scene-playback) owns selection, playback policy, previews and exports. SceneScript, audio response and Now Playing access have separate permissions.
 
+## Standalone playback
+
+Project files take precedence. With no shared asset directory, the built-in renderer generates a limited set of textures, particle shapes and noise patterns. It can also draw clocks and substitute local fonts. Shapes, lettering and motion may differ from the originals. Other projects still need [shared assets](STEAM_DOWNLOADS.md#shared-scene-assets). Keira does not bundle Wallpaper Engine textures or fonts.
+
 ## Presentation and memory
 
 During a live switch, the helper prepares one replacement at a time. The current Scene stays visible until the replacement can present its first frame.

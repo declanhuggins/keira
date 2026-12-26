@@ -22,7 +22,7 @@ enum SceneRuntimeError: LocalizedError, Equatable {
         case .invalidRuntime(let path):
             "Keira's Scene renderer is not an executable app: \(path)"
         case .assetsNotFound:
-            "Wallpaper Engine's shared Scene assets were not found. Let Steam finish downloading app 431960, or choose its assets folder in Keira Settings → Scene Wallpapers."
+            "This renderer requires Wallpaper Engine’s shared assets. Install them or choose an assets folder in Settings → Scene Wallpapers."
         case .invalidAssets(let path):
             "The selected folder does not contain Wallpaper Engine Scene assets: \(path)"
         case .invalidProject(let reason):
@@ -30,7 +30,11 @@ enum SceneRuntimeError: LocalizedError, Equatable {
         case .launchFailed(let reason):
             "The Scene runtime could not start: \(reason)"
         case .providerRejected(let reason):
-            "The Scene runtime could not load this wallpaper: \(reason)"
+            if reason.hasPrefix("Missing scene resource ") {
+                "\(reason) Check that the project is complete. For Wallpaper Engine assets, go to Settings → Scene Wallpapers."
+            } else {
+                "The Scene runtime could not load this wallpaper: \(reason)"
+            }
         case .providerReadinessTimedOut:
             "Keira's Scene renderer did not report a ready frame. Restart Keira and try again."
         case .providerTerminationTimedOut:
@@ -45,9 +49,14 @@ struct SceneRuntimeAvailability: Equatable, Sendable {
     let rendererComponent: SceneRendererComponentManifest?
     let runtimeRejectionReason: SceneRuntimeRejectionReason?
 
-    var isReady: Bool {
-        runtimeApplicationURL != nil && assetsDirectoryURL != nil
+    let supportsStandaloneScenes: Bool
+
+    var setupError: SceneRuntimeError? {
+        guard runtimeApplicationURL != nil else { return .runtimeNotFound }
+        return assetsDirectoryURL == nil && !supportsStandaloneScenes ? .assetsNotFound : nil
     }
+
+    var isReady: Bool { setupError == nil }
 }
 
 enum SceneRuntimeRejectionReason: Equatable, Sendable {
@@ -68,9 +77,9 @@ struct SceneNativeRouteRetryPolicy: Equatable, Sendable {
     }
 }
 
-/// Locates Keira's bundled Scene renderer and the user-owned Wallpaper Engine
-/// assets it needs. External protocol-v1 providers remain a development and
-/// upgrade fallback, but production playback prefers the source-built helper.
+/// The built-in renderer resolves project-local files first and uses the
+/// owner's Wallpaper Engine assets when available. Older providers still
+/// require an explicit shared asset root.
 struct SceneRuntimeLocator {
     static let supportedProtocolVersion = 1
     static let protocolMarkerName = "KeiraSceneProviderProtocolVersion"
@@ -107,15 +116,28 @@ struct SceneRuntimeLocator {
         } else {
             nil
         }
+        let component = runtimeApplicationURL.flatMap(rendererComponentManifest)
+        let standalone = component?.isNativeCandidate == true &&
+            runtimeApplicationURL.map(isBundledHelper) == true
         return SceneRuntimeAvailability(
             runtimeApplicationURL: runtimeApplicationURL,
             assetsDirectoryURL: resolveAssetsDirectory(
                 explicitPath: assetsPath,
                 customLibraryRoots: customLibraryRoots
             ),
-            rendererComponent: runtimeApplicationURL.flatMap(rendererComponentManifest),
-            runtimeRejectionReason: runtimeRejectionReason
+            rendererComponent: component,
+            runtimeRejectionReason: runtimeRejectionReason,
+            supportsStandaloneScenes: standalone
         )
+    }
+
+    // Metadata alone cannot opt an external provider into the bundled contract.
+    private func isBundledHelper(_ runtimeURL: URL) -> Bool {
+        guard let applicationBundleURL,
+              let executable = executableURL(for: runtimeURL) else { return false }
+        let bundled = applicationBundleURL.standardizedFileURL.resolvingSymlinksInPath()
+            .appendingPathComponent("Contents/Helpers/KeiraSceneRenderer.app")
+        return runtimeURL.path == bundled.path && executable.path.hasPrefix(bundled.path + "/")
     }
 
     func resolveRuntimeApplication(explicitPath: String) -> URL? {
@@ -643,9 +665,8 @@ final class SceneRuntimeManager {
         guard let executableURL = locator.executableURL(for: applicationURL) else {
             throw SceneRuntimeError.invalidRuntime(applicationURL.path)
         }
-        guard let assetsDirectoryURL = availability.assetsDirectoryURL else {
-            throw SceneRuntimeError.assetsNotFound
-        }
+        if let error = availability.setupError { throw error }
+        let assetsDirectoryURL = availability.assetsDirectoryURL
 
         if preparingDesktopScene {
             let bundled = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/KeiraSceneRenderer.app")
@@ -697,7 +718,8 @@ final class SceneRuntimeManager {
         }
         let configuration = LaunchConfiguration(
             executableURL: executableURL,
-            workingDirectoryURL: assetsDirectoryURL.deletingLastPathComponent(),
+            // Never run from a user-supplied project directory.
+            workingDirectoryURL: assetsDirectoryURL?.deletingLastPathComponent() ?? applicationURL,
             projectID: project.id,
             projectManifestURL: projectManifestURL,
             volumeMuted: presentation.audioVolume <= 0.001,
@@ -1927,7 +1949,7 @@ final class SceneRuntimeManager {
     private func makeEnvironment(
         projectID: String,
         projectManifestURL: URL,
-        assetsDirectoryURL: URL,
+        assetsDirectoryURL: URL?,
         statusFileURL: URL,
         statusToken: String,
         fallbackSnapshotURL: URL,
@@ -1985,9 +2007,11 @@ final class SceneRuntimeManager {
         environment["KEIRA_SCENE_PRESENTATION_HUE_SHIFT"] = String(presentation.hueShift)
         environment["KEIRA_SCENE_PRESENTATION_VOLUME"] = String(presentation.audioVolume)
         environment["KEIRA_SCENE_PRESENTATION_RATE"] = String(presentation.playbackRate)
+        // An absent key selects standalone loading. Clear stale inherited
+        // paths rather than passing an empty string or a placeholder folder.
+        environment["KEIRA_SCENE_ASSETS_DIRECTORY"] = assetsDirectoryURL?.path
         let providerValues = [
             "PROVIDER": "1",
-            "ASSETS_DIRECTORY": assetsDirectoryURL.path,
             "OUTPUT_SCALING": String(Self.providerScalingMode(for: scaling)),
             "INTERACTION": allowsInteraction ? "1" : "0",
             "STATUS_FILE": statusFileURL.path,

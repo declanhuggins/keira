@@ -111,6 +111,8 @@ final class SurfaceEffect {
         if kind == .depthshimmer { shimmerBlend = try DepthShimmer.validate(passes, bindings: bindings) }
         var parameters = Object(), combos = Object()
         var textures: [Int: Texture] = [:]
+        var missingPulseNoise: SharedFieldError?
+        var missingRayNoise: SharedFieldError?
         var layerID: Int?
         var neutralWhite = false
         var rippleNormalFirst = false
@@ -162,6 +164,12 @@ final class SurfaceEffect {
                 do {
                     let vector = i == 1 && (kind == .shake || kind == .waterflow)
                     textures[i] = try vector ? resources.vectorMap(path) : resources.image(path)
+                } catch let error as SharedFieldError where ray && i == 2 && key == "util/clouds_256" {
+                    missingRayNoise = error
+                } catch let error as SharedFieldError where kind == .pulse && i == 1 && key == "util/noise" {
+                    // Exporters often leave a noise binding on an audio-driven
+                    // or zero-noise pulse. Resolve the controls before failing.
+                    missingPulseNoise = error
                 } catch SceneInputError.missing where kind == .shake && i == 1 &&
                         ["util/white", "util/white.tex"].contains(key) {
                     textures[i] = Texture(CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 1, height: 1)))
@@ -207,7 +215,7 @@ final class SurfaceEffect {
             textures[3] = ramp
         }
         let usesStockPhase = kind == .foliagesway && (parameters["speeduv"] != nil || parameters["speed"] == nil)
-        if textures[2] == nil, usesStockPhase || ray || kind == .shafts {
+        if textures[2] == nil, missingRayNoise == nil, usesStockPhase || ray || kind == .shafts {
             // The scene can omit the built-in noise field. A supplied map
             // still takes precedence and missing shared assets stay optional.
             let candidates = kind == .shine ? ["util/clouds_256", "util/noise"]
@@ -215,6 +223,9 @@ final class SurfaceEffect {
             for candidate in candidates {
                 do {
                     textures[2] = try resources.image(candidate)
+                    break
+                } catch let error as SharedFieldError where ray {
+                    missingRayNoise = error
                     break
                 } catch SceneInputError.missing { continue }
             }
@@ -260,7 +271,7 @@ final class SurfaceEffect {
         }
         if kind == .cloudmotion || kind == .glitter || kind == .shafts || kind == .foliagesway,
            let field = textures[2], !field.isAnimated {
-            textures[2] = Texture(field.first.opaqueField())
+            textures[2] = Texture(kind == .shafts ? field.lightingField : field.first.opaqueField())
         }
         if textures[2] == nil, (kind == .waterripple && !rippleNormalFirst) || kind == .waterflow {
             textures[2] = try resources.waterMap(ripple: kind == .waterripple)
@@ -305,11 +316,12 @@ final class SurfaceEffect {
             if audioMode > 0 || (pulseNoise.isConstant && pulseNoise.at(0).x == 0) {
                 textures[1] = nil
             } else if textures[1] == nil {
+                if let missingPulseNoise { throw missingPulseNoise }
                 do { textures[1] = try resources.image("util/noise") }
                 catch SceneInputError.missing { textures[1] = Texture(WorkshopFilter.noiseImage()) }
             }
             if let field = textures[1], !field.isAnimated {
-                textures[1] = Texture(field.first.opaqueField())
+                textures[1] = Texture(field.lightingField)
             }
         }
         map = textures[reversed ? 1 : 2]
@@ -508,6 +520,14 @@ final class SurfaceEffect {
                           track("zoom", 1)]
         case .perspective:
             inputs = try [track("point0", 0, 0), track("point1", 1, 0), track("point2", 1, 1), track("point3", 0, 1)]
+        }
+        if let missingRayNoise, textures[2] == nil, let rayOptions {
+            // Both ray kernels multiply by intensity and sample only with
+            // positive noise. A dynamic track may need the field later.
+            let intensity = inputs[1], amount = inputs[7]
+            let dark = intensity.isConstant && intensity.at(0).x == 0
+            let clean = amount.isConstant && amount.at(0).x == 0
+            if rayOptions.w != 0 && !dark && !clean { throw missingRayNoise }
         }
         renderer = try resources.surfaceRenderer()
     }

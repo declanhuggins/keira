@@ -1,8 +1,27 @@
 // SPDX-License-Identifier: MIT
 import XCTest
+import SceneInput
 @testable import SceneDrawing
 
 final class PulseAudioTests: XCTestCase {
+    func testMissingFieldsOnlyBlockActiveEffects() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
+        try Data("{}".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let archive = try SceneArchive(manifestURL: file, requireOriginalFields: true)
+        let resources = SceneResources(archive)
+        func make(_ kind: SurfaceEffect.Kind, _ parameters: Object, _ field: String) throws {
+            let pass: Object = ["constantshadervalues": parameters, "textures": [NSNull(), field] as [Any]]
+            _ = try SurfaceEffect(kind: kind, passes: [pass], bindings: Bindings([:]), resources: resources)
+        }
+        try make(.pulse, ["noiseamount": 0], "util/noise")
+        XCTAssertThrowsError(try make(.pulse, ["noiseamount": 0.5], "util/noise"))
+        XCTAssertThrowsError(try make(.pulse, ["noiseamount": 0], "custom/missing"))
+        try make(.shine, ["rayintensity": 0], "")
+        try make(.godrays, ["noiseamount": 0], "")
+        XCTAssertThrowsError(try make(.shine, ["noiseamount": 0.5], ""))
+    }
+
     func testPulseExportRevisionsKeepIndependentPhaseAndNoiseTiming() {
         let early = PulseTiming(pair: "d2d7d09e42add3b9045c8ef182ad53e142bac594f89f79acbc3915ed76ad641c")
         let middle = PulseTiming(pair: "ac951018eece7dd0306eb317e97a8e98f9ecb16b229fba47442ef682c156e316")

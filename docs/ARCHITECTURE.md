@@ -278,7 +278,7 @@ The `WallpaperRenderer` boundary distinguishes unavailable, starting, ready, fai
 
 The implemented local protocol v1 works as follows:
 
-1. Keira locates its bundled helper carrying the protocol marker and locates user-owned shared assets from the Steam installation.
+1. Keira locates its bundled helper carrying the protocol marker and passes the shared asset directory when available.
 2. Keira validates the regular, non-symlinked `project.json` and the matching package derived from its Scene entry (`scene.json` → `scene.pkg`, `gifscene.json` → `gifscene.pkg`), then launches the provider with the assets path and FPS, quality, scaling, mute, interaction, SceneScript, audio-response, and user-property settings.
 3. Each launch receives a unique status-file path and token. Keira accepts readiness only when the response token, provider PID, and protocol version match and the provider reports ready after presenting its first frame.
 4. `SIGUSR1` pauses and `SIGUSR2` resumes a ready provider. Stop/free-memory terminates the owned child; a later play may relaunch only a previously ready configuration.

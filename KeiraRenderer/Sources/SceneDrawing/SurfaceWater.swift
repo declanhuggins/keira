@@ -13,6 +13,7 @@ extension SceneResources {
             do { return try image(name) }
             catch SceneInputError.missing { continue }
         }
+        if archive.requiresOriginalFields { throw SharedFieldError(path: map) }
         return nil
     }
 }

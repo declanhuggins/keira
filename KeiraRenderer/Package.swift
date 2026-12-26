@@ -8,7 +8,8 @@ let package = Package(
     products: [.executable(name: "KeiraSceneProvider", targets: ["KeiraSceneProvider"])],
     dependencies: [.package(path: "../Sources")],
     targets: [
-        .target(name: "SceneInput"),
+        .target(name: "ScenePatterns"),
+        .target(name: "SceneInput", dependencies: ["ScenePatterns"]),
         .target(name: "SceneFontRaster"),
         .target(name: "SceneDrawing", dependencies: ["SceneInput", "SceneFontRaster"]),
         .executableTarget(name: "KeiraSceneCheck", dependencies: ["SceneDrawing", "SceneInput"]),

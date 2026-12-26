@@ -18,7 +18,8 @@ final class SceneFrames {
 
     init(config: Launch, commandQueue: MTLCommandQueue? = nil) throws {
         self.config = config
-        let archive = try SceneArchive(manifestURL: config.project, assetsURL: config.assets)
+        let archive = try SceneArchive(manifestURL: config.project, assetsURL: config.assets,
+                                       generateNoiseFields: true)
         composition = try SceneComposition(archive: archive, properties: config.properties,
                                            sceneScriptEnabled: config.scripts, postProcessing: config.postProcessing,
                                            shadows: config.shadows, reflections: config.reflections,

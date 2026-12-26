@@ -7,6 +7,7 @@ import ImageIO
 /// A static texture has one image and no frame records. Animated frames
 /// reference shared atlas pages, so repeated frames don't copy pixel buffers.
 public struct SceneTextureFrames: Sendable {
+    package internal(set) var generatedNoise = false
     public let images: [CGImage]
     public let frames: [Frame]
     /// Original TEX pixel format. Normal map channels depend on the

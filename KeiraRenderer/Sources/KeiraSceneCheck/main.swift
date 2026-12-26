@@ -38,18 +38,19 @@ private struct Probe {
         return data
     }
 
-    func check(_ key: String, snapshot: URL, frames: URL?) throws -> Data {
+    func check(_ key: String, snapshot: URL, standalone: Bool, frames: URL?) throws -> Data {
         var result: [String: Any] = ["name": key]
         do {
             let project = snapshot.appendingPathComponent(key, isDirectory: true)
-            let assets = snapshot.appendingPathComponent("assets", isDirectory: true)
-            for dir in [project.deletingLastPathComponent(), project, assets] {
+            let assets = standalone ? nil : snapshot.appendingPathComponent("assets", isDirectory: true)
+            for dir in [project.deletingLastPathComponent(), project, assets].compactMap({ $0 }) {
                 guard try dir.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false else {
                     throw SceneInputError.unsafePath
                 }
             }
             let begin = DispatchTime.now().uptimeNanoseconds
-            let archive = try SceneArchive(manifestURL: project.appendingPathComponent("project.json"), assetsURL: assets)
+            let archive = try SceneArchive(manifestURL: project.appendingPathComponent("project.json"), assetsURL: assets,
+                                           generateNoiseFields: standalone)
             let scene = try SceneComposition(archive: archive, useSavedScriptValues: true, instancedParticles: true)
             result["disabled"] = scene.disabledScriptCount
             result["static"] = scene.isStatic
@@ -99,6 +100,8 @@ private func run() throws {
         throw SceneInputError.unsafePath
     }
     let root = snapshot.resolvingSymlinksInPath()
+    let standalone = args.first == "--standalone"
+    if standalone { args.removeFirst() }
     var frames: URL?
     if args.first == "--frames", args.count >= 3 {
         args.removeFirst()
@@ -116,7 +119,7 @@ private func run() throws {
     let probe = try Probe()
     for key in args {
         try autoreleasepool {
-            var line = try probe.check(key, snapshot: root, frames: frames)
+            var line = try probe.check(key, snapshot: root, standalone: standalone, frames: frames)
             line.append(10)
             try FileHandle.standardOutput.write(contentsOf: line)
         }
@@ -127,7 +130,7 @@ umask(0o077)
 do {
     try run()
 } catch {
-    let usage = "usage: KeiraSceneCheck --snapshot DIR [--frames EXISTING_DIR] group/id ... (1–100 scenes)\n"
+    let usage = "usage: KeiraSceneCheck --snapshot DIR [--standalone] [--frames EXISTING_DIR] group/id ... (1–100 scenes)\n"
     FileHandle.standardError.write(Data((usage + error.localizedDescription + "\n").utf8))
     exit(EXIT_FAILURE)
 }

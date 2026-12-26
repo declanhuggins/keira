@@ -23,14 +23,20 @@ public enum SceneInputError: LocalizedError, Equatable, Sendable {
     }
 }
 
-/// A read-only scene. Lookups only use the selected package, its project directory
-/// and, when explicitly supplied by the caller, a local directory of shared assets.
+/// A read-only scene. Files come from the selected package, project directory
+/// or an explicit local shared directory. In standalone mode Keira can supply
+/// a small set of built-in layer descriptors when project resources are absent.
 public final class SceneArchive: Sendable {
     static let metadataLimit = 16 * 1024 * 1024
     static let resourceLimit = 128 * 1024 * 1024
 
     private let project: LocalFile
     private let assets: LocalFile?
+    /// Only use the standalone catalog when explicitly requested and no
+    /// shared asset root was supplied. Project files always win.
+    package let generateNoiseFields: Bool
+    package let requiresOriginalFields: Bool
+    package var hasSharedAssets: Bool { assets != nil }
     private let package: ScenePackage?
     private let entry: ResourcePath
     /// Scene defaults are part of the selected project, never the shared
@@ -41,7 +47,10 @@ public final class SceneArchive: Sendable {
 
     /// Accepts a project manifest, a loose scene JSON, or a package. Projects
     /// select the package matching their entry name, including custom basenames.
-    public init(manifestURL: URL, assetsURL: URL? = nil) throws {
+    public init(manifestURL: URL, assetsURL: URL? = nil, requireOriginalFields: Bool = false,
+                generateNoiseFields: Bool = false) throws {
+        self.generateNoiseFields = generateNoiseFields && !requireOriginalFields && assetsURL == nil
+        requiresOriginalFields = (requireOriginalFields || generateNoiseFields) && assetsURL == nil
         let directory = try LocalFile(directory: manifestURL.deletingLastPathComponent())
         let manifest = try ResourcePath(manifestURL.lastPathComponent)
         let selected: ResourcePath
@@ -162,8 +171,12 @@ public final class SceneArchive: Sendable {
         do {
             return try project.read(path, limit: limit)
         } catch SceneInputError.missing {
-            guard let assets else { throw SceneInputError.missing(path.name) }
-            return try assets.read(path, limit: limit)
+            if let assets { return try assets.read(path, limit: limit) }
+            guard let data = try SceneUtilityLayer.descriptor(for: path.key) else {
+                throw SceneInputError.missing(path.name)
+            }
+            guard data.count <= limit else { throw SceneInputError.limitExceeded("resource size") }
+            return data
         }
     }
 
@@ -264,8 +277,43 @@ public final class SceneArchive: Sendable {
                                            preferredDivisor: preferredDivisor, maximumDimension: maximumDimension,
                                            additionalMipLimit: additionalMipLimit)
         }
+        if assets == nil, let frames = try SceneUtilityTexture.resolve(
+            path.key, budget: decodedByteLimit, maximumDimension: maximumDimension, generateNoiseFields: generateNoiseFields
+        ) {
+            return .texture(frames)
+        }
+        if assets == nil, let image = StandaloneParticle.image(
+            path.key, budget: decodedByteLimit, maximumDimension: maximumDimension
+        ) {
+            return .texture(SceneTextureFrames(images: [image], frames: [], texFormat: 0,
+                                               repeatsAtEdges: false,
+                                               logicalSize: CGSize(width: image.width, height: image.height)))
+        }
+        if generateNoiseFields, let frames = ScenePatternAtlas.resolve(
+            path.key, budget: decodedByteLimit, maximumDimension: maximumDimension
+        ) {
+            return .texture(frames)
+        }
+        if requiresOriginalFields {
+            // These optional inputs otherwise take approximate shader paths.
+            // Only check after trying all package and loose file variants.
+            switch path.key {
+            case "util/clouds_256", "util/noise", "util/perlin_256", "util/uniform_256",
+                 "gradient/gradient_iridescent", "gradient/gradient_ferro_fluid",
+                 "pattern/voronoi", "pattern/voronoi_local", "particle/halo_6":
+                throw SharedFieldError(path: path.name)
+            default: break
+            }
+        }
         throw SceneInputError.missing(path.name)
     }
+}
+
+/// Distinct from a normal lookup miss, which optional effects recover from.
+package struct SharedFieldError: LocalizedError {
+    package let path: String
+    package init(path: String) { self.path = path }
+    package var errorDescription: String? { SceneInputError.missing(path).errorDescription }
 }
 
 /// Keep scalar defaults in the host's wire format. Controls such as headers

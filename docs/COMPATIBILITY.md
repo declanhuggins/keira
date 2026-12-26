@@ -5,7 +5,7 @@ projects marked **Scene** use Keira’s [native renderer](SCENE_RENDERER_COMPONE
 Some effects may look different from the Windows version or be missing.
 Some projects won’t play.
 
-[Scene playback](MAC_GUIDE.md#your-first-workshop-wallpaper) is on by default. It requires Wallpaper Engine’s [shared assets](STEAM_DOWNLOADS.md#shared-scene-assets).
+[Scene playback](MAC_GUIDE.md#your-first-workshop-wallpaper) is on by default. Self-contained projects work offline. Some projects need Wallpaper Engine’s [shared assets](STEAM_DOWNLOADS.md#shared-scene-assets).
 SceneScript and system audio response are separate opt-ins.
 
 See the [format table](MAC_GUIDE.md#current-compatibility) for other wallpaper

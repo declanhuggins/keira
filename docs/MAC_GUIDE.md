@@ -9,7 +9,7 @@ Already using Keira? [Customize a wallpaper](#preview-and-customize-a-wallpaper)
 ## Your first Workshop wallpaper
 
 1. In **Settings → Steam Workshop**, turn on **Show Discover in the sidebar**. Open **Discover** and search for a wallpaper or paste its Workshop link. You can browse as a guest.
-2. Choose **Download**. [Sign in for downloads](#download-a-local-copy-without-the-steam-desktop-app) with a Steam account that owns Wallpaper Engine. If Keira offers to install shared assets, leave that option on.
+2. Choose **Download**. [Sign in for downloads](#download-a-local-copy-without-the-steam-desktop-app) with a Steam account that owns Wallpaper Engine. Shared assets are optional for self-contained projects.
 3. If a wallpaper needs shared assets, open **Settings → Scene Wallpapers**. Choose **Install from Steam…** or select your existing Wallpaper Engine `assets` folder. [What are shared assets?](STEAM_DOWNLOADS.md#shared-scene-assets)
 4. Select the wallpaper in **Library**. Press **⇧⌘P** to preview it in a window or **⌘Return** to apply it to your desktop.
 
@@ -85,7 +85,7 @@ Each display follows its assigned collection’s schedule. For changes at sunset
 
 Right-click a wallpaper in the Library and choose **Share…** to send a copy via AirDrop, Messages or another service. To keep a file in Finder, [export the wallpaper](WALLPAPER_SHARING.md#send-or-save). Only share files you have permission to distribute. **Copy → Workshop Link** sends someone to the original listing.
 
-Double-click a `.keirawallpaper` file to import it. For ZIP files, use **File → Import Wallpapers…**. Opening a file leaves your desktop unchanged. Projects marked **Scene** still need [shared assets](STEAM_DOWNLOADS.md#shared-scene-assets) on the receiving Mac. See [what the file includes](WALLPAPER_SHARING.md).
+Double-click a `.keirawallpaper` file to import it. For ZIP files, use **File → Import Wallpapers…**. Opening a file leaves your desktop unchanged. A self-contained Scene opens without Steam. If it uses [shared assets](STEAM_DOWNLOADS.md#shared-scene-assets), the recipient supplies those separately. See [what the file includes](WALLPAPER_SHARING.md).
 
 ## Menu bar
 
@@ -112,7 +112,7 @@ See **Settings → Keyboard Shortcuts** to configure global shortcuts.
 
 | Wallpaper | Playback on Mac |
 | --- | --- |
-| Scene | Playback is on by default and requires shared assets. Some effects and scripts may differ or be missing. |
+| Scene | Playback is on by default. Some projects need shared assets. Some effects and scripts may differ or be missing. |
 | Image | Includes still pictures and supported dynamic macOS wallpapers. |
 | Video | Includes MP4, M4V, MOV and Apple Aerials. Some formats require [FFmpeg](LOCAL_VIDEO.md). |
 | Web | Plays local HTML, CSS and JavaScript with [restricted network access](WEB_WALLPAPER_NETWORK.md). Web Workers are disabled. |

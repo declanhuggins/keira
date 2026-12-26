@@ -137,7 +137,14 @@ final class SceneResources {
         if let pinned = labelFonts[name] {
             source = .label(pinned)
         } else {
-            source = try archive.drawingFont(at: name)
+            do {
+                source = try archive.drawingFont(at: name)
+            } catch SceneInputError.missing where archive.generateNoiseFields {
+                guard let local = SceneLocalType.face(name, size: em) else {
+                    throw SceneInputError.missing(name)
+                }
+                return (local, nil)
+            }
         }
         switch source {
         case .bytes(let data):
@@ -555,6 +562,19 @@ final class SceneResources {
 /// Account each image only once, regardless of how many frames share the same atlas.
 /// The frame table stores rectangles, keeping only the current crop in the render graph.
 struct Texture {
+    private(set) var generatedNoise = false
+
+    /// These lighting effects sample a very narrow band across the tile seam.
+    /// Centre that band on a brighter, more varied part of the generated
+    /// field. Leave authored maps and the phase of film grain untouched.
+    var lightingField: CIImage {
+        let image = first.opaqueField()
+        guard generatedNoise else { return image }
+        let shifted = image.transformed(by: CGAffineTransform(translationX: 8, y: 0))
+        let wrap = shifted.transformed(by: CGAffineTransform(translationX: -image.extent.width, y: 0))
+        return shifted.composited(over: wrap).cropped(to: image.extent)
+    }
+
     let first: CIImage
     private(set) var wrapped: CIImage?
     private(set) var texFormat: Int?
@@ -616,6 +636,7 @@ struct Texture {
     }
 
     init(decoded: SceneTextureFrames, remaining: inout Int) throws {
+        generatedNoise = decoded.generatedNoise
         texFormat = decoded.texFormat
         repeatsAtEdges = decoded.repeatsAtEdges
         nearestSampling = decoded.nearestSampling
@@ -825,10 +846,11 @@ struct Material {
         }
         let hasFilters = try !object.objects("effects", limit: 64).isEmpty
         let padding = hasFilters ? CGSize(width: ceil(border.x), height: ceil(border.y)) : .zero
+        let clock = resources.archive.generateNoiseFields && font.data == nil ? SceneClockStyle(name: name, font: font.face) : nil
         let caption = try SceneCaption(content, font: font.face, labelAlignment: freeLabel ? horizontal : nil,
                                        fontData: font.data, pointSize: pointSize, deferred: hidden,
                                        maxWidth: limited ? width : nil, maxRows: rows,
-                                       ellipsis: ellipsis, alignment: horizontal, padding: padding, expandFont: expand)
+                                       ellipsis: ellipsis, alignment: horizontal, padding: padding, expandFont: expand, clockStyle: clock)
         if hidden {
             // Large editor notes do not need a backing bitmap. A layer
             // reference still samples the real caption through image(),
@@ -857,6 +879,7 @@ final class SceneCaption {
     private let baseSize: Double
     private var currentSize: Double
     private let expandFont: ExpandFont?
+    private let clockStyle: SceneClockStyle?
     private var last: (text: String, width: CGFloat?, rows: Int?, alignment: String, image: CIImage)?
     var currentImage: CIImage? { last?.image }
     private let maxWidth: Track?
@@ -873,7 +896,8 @@ final class SceneCaption {
     init(_ content: SceneTextTrack, font: CTFont, labelAlignment: String? = nil, fontData: Data? = nil, pointSize: Double? = nil,
          deferred: Bool = false, maxWidth: Track? = nil, maxRows: Track? = nil,
          ellipsis: Bool = false, alignment: String = "center", padding: CGSize = .zero,
-         expandFont: ExpandFont? = nil) throws {
+         expandFont: ExpandFont? = nil, clockStyle: SceneClockStyle? = nil) throws {
+        self.clockStyle = clockStyle
         self.expandFont = expandFont
         self.padding = padding
         self.maxWidth = maxWidth
@@ -1005,7 +1029,9 @@ final class SceneCaption {
             throw SceneDrawingError.budget("text raster size")
         }
         if let label {
-            label.draw(font: font, context: context, data: fontData)
+            if clockStyle?.draw(lines[0], in: context) != true {
+                label.draw(font: font, context: context, data: fontData)
+            }
         } else {
             if attributes[.init(kCTKernAttributeName as String)] != nil { context.setShouldSmoothFonts(false) }
             for (i, line) in runs.enumerated() {

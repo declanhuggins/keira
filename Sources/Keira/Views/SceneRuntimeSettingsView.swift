@@ -28,8 +28,12 @@ struct SceneRuntimeSettingsView: View {
                     LabeledContent("Shared assets") {
                         WorkshopSceneAssetsButton(store: store)
                     }
-                    Text("Download from Steam or choose the Wallpaper Engine assets folder.")
-                        .foregroundStyle(.secondary)
+                    if store.isSceneRuntimeAvailabilityResolved, availability.runtimeApplicationURL != nil {
+                        Text(availability.supportsStandaloneScenes
+                            ? "Some scenes use extra textures or fonts from Wallpaper Engine."
+                            : "This renderer requires Wallpaper Engine’s shared assets.")
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 LabeledContent("Assets folder") {
                     if !settings.sceneAssetsDirectoryPath.isEmpty {

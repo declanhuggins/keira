@@ -320,6 +320,76 @@ final class SceneRuntimeManagerTests: XCTestCase {
         }
     }
 
+    private func writeNativeManifest(in application: URL) throws {
+        try writeJSON([
+            "schemaVersion": 2, "protocolVersion": 1, "implementation": "KeiraRenderer",
+            "componentIdentifier": SceneRendererComponentManifest.componentIdentifier,
+            "componentVersion": "0.1.0", "license": "MIT",
+        ], to: application.appendingPathComponent("Contents/Resources/KeiraSceneRenderer.json"))
+    }
+
+    func testBundledNativeProviderCanLaunchWithoutSteamAndPrefersAvailableAssets() async throws {
+        try await withTemporaryDirectory { home in
+            let host = home.appendingPathComponent("Keira.app")
+            let launches = home.appendingPathComponent("launches")
+            let roots = home.appendingPathComponent("asset-roots")
+            var behavior = ProviderBehavior(launchLogURL: launches)
+            behavior.assetsLogURL = roots
+            let provider = try makeProviderApplication(
+                in: host.appendingPathComponent("Contents/Helpers"), marked: true, behavior: behavior
+            )
+            try writeNativeManifest(in: provider)
+            let manager = SceneRuntimeManager(
+                locator: SceneRuntimeLocator(homeDirectory: home, applicationBundleURL: host),
+                storagePaths: KeiraFileSystemPaths(homeDirectory: home)
+            )
+            defer {
+                manager.stopAndRelease()
+                terminateFixtureProcesses(recordedIn: launches)
+            }
+            let state = manager.availability(runtimePath: "", assetsPath: "", customLibraryRoots: [])
+            XCTAssertTrue(state.isReady)
+            XCTAssertNil(state.assetsDirectoryURL)
+            let project = try makeSceneProject(in: home, directoryName: "standalone")
+            try await apply(project, to: manager, runtimePath: "", assetsPath: "")
+            XCTAssertEqual(try String(contentsOf: roots, encoding: .utf8), "unset\n")
+            let assets = try makeAssets(in: home)
+            let second = try makeSceneProject(in: home, directoryName: "with-assets")
+            try await apply(second, to: manager, runtimePath: "", assetsPath: assets.path)
+            XCTAssertEqual(try String(contentsOf: roots, encoding: .utf8),
+                           "unset\n\(assets.resolvingSymlinksInPath().path)\n")
+        }
+    }
+
+    func testUnbundledAndLegacyProvidersStillRequireAssets() throws {
+        try withTemporaryDirectory { home in
+            let host = home.appendingPathComponent("Keira.app")
+            let provider = try makeProviderApplication(in: host.appendingPathComponent("Contents/Helpers"), marked: true)
+            let bundled = SceneRuntimeLocator(homeDirectory: home, applicationBundleURL: host)
+            XCTAssertEqual(bundled.availability(runtimePath: "", assetsPath: "", customLibraryRoots: []).setupError,
+                           .assetsNotFound)
+            try writeJSON(rendererComponentManifestObject(),
+                          to: provider.appendingPathComponent("Contents/Resources/KeiraSceneRenderer.json"))
+            XCTAssertEqual(bundled.availability(runtimePath: "", assetsPath: "", customLibraryRoots: []).setupError,
+                           .assetsNotFound)
+            let external = try makeProviderApplication(in: home, marked: true)
+            try writeNativeManifest(in: external)
+            let locator = SceneRuntimeLocator(homeDirectory: home, applicationBundleURL: nil)
+            XCTAssertEqual(locator.availability(runtimePath: external.path, assetsPath: "", customLibraryRoots: []).setupError,
+                           .assetsNotFound)
+            let assets = try makeAssets(in: home)
+            XCTAssertTrue(locator.availability(runtimePath: external.path, assetsPath: assets.path,
+                                               customLibraryRoots: []).isReady)
+        }
+    }
+
+    func testMissingSceneResourcesKeepFilenameAndOfferRecovery() {
+        let reason = SceneRuntimeError.providerRejected("Missing scene resource fonts/test.ttf.").localizedDescription
+        XCTAssertTrue(reason.contains("fonts/test.ttf"))
+        XCTAssertTrue(reason.contains("Settings → Scene Wallpapers"))
+        XCTAssertFalse(SceneRuntimeError.providerRejected("Invalid scene package.").localizedDescription.contains("Settings"))
+    }
+
     func testLocatorSurfacesStructurallyValidRendererBuildMetadata() throws {
         try withTemporaryDirectory { home in
             let applicationURL = try makeProviderApplication(in: home, marked: true)
@@ -1757,6 +1827,12 @@ final class SceneRuntimeManagerTests: XCTestCase {
             "Contents/MacOS/KeiraSceneRenderer",
             isDirectory: false
         )
+        let assetsCheck: String
+        if let log = behavior.assetsLogURL {
+            assetsCheck = "print -r -- \"${KEIRA_SCENE_ASSETS_DIRECTORY-unset}\" >> \(shellLiteral(log.path))"
+        } else {
+            assetsCheck = #"[[ -n "$KEIRA_SCENE_ASSETS_DIRECTORY" ]] || exit 94"#
+        }
         let launchLogging: String
         if let launchLogURL = behavior.launchLogURL {
             launchLogging = "printf '%d|%s\\n' $$ \"$SCENE_GUI_PROJECT\" >> \(shellLiteral(launchLogURL.path))"
@@ -1900,7 +1976,7 @@ final class SceneRuntimeManagerTests: XCTestCase {
             [[ -n "$KEIRA_SCENE_STATUS_TOKEN" ]] || exit 91
             [[ "$KEIRA_SCENE_PROTOCOL_VERSION" == "1" ]] || exit 92
             [[ "$KEIRA_SCENE_PROVIDER" == "1" ]] || exit 93
-            [[ -n "$KEIRA_SCENE_ASSETS_DIRECTORY" ]] || exit 94
+            \(assetsCheck)
             [[ -n "$KEIRA_SCENE_OUTPUT_SCALING" ]] || exit 95
             [[ -n "$KEIRA_SCENE_INTERACTION" ]] || exit 96
             [[ -n "$KEIRA_SCENE_FALLBACK_SNAPSHOT_PATH" ]] || exit 97
@@ -2197,6 +2273,7 @@ final class SceneRuntimeManagerTests: XCTestCase {
 }
 
 private struct ProviderBehavior {
+    var assetsLogURL: URL?
     var exitWhileLoading = false
     var launchLogURL: URL?
     var signalLogURL: URL?

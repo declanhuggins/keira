@@ -59,7 +59,7 @@ struct WorkshopDownloadSheet: View {
     var library: WallpaperStore?
     var installAssets = false
     @State private var name = ""
-    @State private var includeAssets = true
+    @State private var includeAssets = false
     @State private var installingAssets = false
     private var credentials: SteamWorkshopCredentials { .shared }
     @Environment(\.dismiss) private var dismiss
@@ -97,7 +97,9 @@ struct WorkshopDownloadSheet: View {
                     Text("Download Wallpaper Engine’s shared materials and shaders from Steam. Keira keeps them in Application Support and leaves your Scene playback settings unchanged.")
                 } else if offerAssets {
                     Toggle("Also install shared Scene assets from Steam", isOn: $includeAssets)
-                    Text("Scene playback requires these files. You can also choose your own assets folder in Settings.")
+                    Text(library?.sceneRuntimeAvailability.setupError == .assetsNotFound
+                        ? "Your renderer requires these files. You can also choose an assets folder in Settings."
+                        : "Some scenes need extra textures or fonts. You can add them later in Settings → Scene Wallpapers.")
                         .font(.callout).foregroundStyle(.secondary)
                 }
                 if transfer?.subscribed == true && needsSetup {
@@ -169,7 +171,15 @@ struct WorkshopDownloadSheet: View {
         .padding(24)
         .frame(width: 420)
         .interactiveDismissDisabled(job != nil)
-        .onAppear { if transfer != nil && !offerAssets && credentials.activeDownload != nil { start() } }
+        .onAppear {
+            let availability = library?.sceneRuntimeAvailability
+            includeAssets = offerAssets && availability?.setupError == .assetsNotFound
+            // Don't prompt on every download when shared files are optional.
+            if transfer != nil, credentials.activeDownload != nil,
+               !offerAssets || availability?.supportsStandaloneScenes == true {
+                start()
+            }
+        }
         .onDisappear { job?.cancel() }
     }
 

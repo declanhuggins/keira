@@ -7,8 +7,12 @@ you can save a copy in your Library without subscribing or installing the Steam 
 
 ## Shared Scene assets
 
-Scenes need materials and shaders that Wallpaper Engine shares across projects.
-If Keira can’t find them, it offers to install them with the scene. You can also
+You can open a self-contained Scene in Keira without Steam or Wallpaper Engine.
+Keira provides basic layers, solid textures and common particle shapes. When
+shared files are absent, it generates noise and clouds locally. Grain and light
+patterns may vary. Some artists also use textures,
+fonts or effects stored separately in Wallpaper Engine. If Keira reports a missing
+resource, check that you received the complete project. For shared files, you can
 choose **Install from Steam…** in **Settings → Scene Wallpapers** or select
 an existing Wallpaper Engine `assets` folder there.
 
@@ -18,8 +22,10 @@ Once the assets are ready, select the wallpaper in your Library and press **⌘R
 ### What Keira downloads
 
 Keira reuses your Local Downloads sign-in or asks you to set it up with
-Steam Guard. For shared assets, it requests only the Windows depot’s
-`assets/` tree for app 431960 using the pinned
+Steam Guard. For shared assets, it requests the Windows depot’s
+`assets/` tree for app 431960 excluding the editor models in `assets/datasets/`.
+Playback uses the exported artwork. Existing asset folders are left intact.
+Keira selects these files using the pinned
 [DepotDownloader file filter](https://github.com/SteamRE/DepotDownloader/blob/DepotDownloader_3.4.0/DepotDownloader/Program.cs#L90-L123).
 Keira validates the tree, checks for nonempty materials and shaders, and
 selects `~/Library/Application Support/Keira/WallpaperEngine/assets`.
