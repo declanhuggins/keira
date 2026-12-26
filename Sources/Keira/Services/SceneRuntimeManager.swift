@@ -1841,16 +1841,16 @@ final class SceneRuntimeManager {
             throw SceneRuntimeError.invalidProject("project.json is not a valid manifest")
         }
 
-        guard let rawEntryPath = manifestRoot["file"]?.stringValue,
-              let entryURL = containedProjectURL(
-                  for: rawEntryPath,
-                  in: projectDirectoryURL
-              ) else {
+        guard let rawEntryPath = (manifestRoot["file"] ?? .string("scene.json")).stringValue,
+              let entryURL = containedProjectURL(for: rawEntryPath, in: projectDirectoryURL) else {
             throw SceneRuntimeError.invalidProject(
                 "project.json does not select a safe Scene entry file"
             )
         }
-        guard entryURL.pathExtension.lowercased() == "json" else {
+        if entryURL.pathExtension.lowercased() == "pkg", isSafeRegularFile(entryURL) {
+            return manifestURL
+        }
+        guard entryURL.pathExtension.lowercased() == "json", entryURL.path.lowercased() != manifestURL.path.lowercased() else {
             throw SceneRuntimeError.invalidProject(
                 "the Scene entry selected by project.json must have a .json extension"
             )
@@ -1860,6 +1860,12 @@ final class SceneRuntimeManager {
             .deletingPathExtension()
             .appendingPathExtension("pkg")
             .standardizedFileURL
+        // The MIT provider reads loose projects when the matching package
+        // is absent. Never fall back past an unsafe package.
+        var info = stat()
+        if lstat(packageURL.path, &info) != 0, errno == ENOENT, isSafeRegularFile(entryURL) {
+            return manifestURL
+        }
         guard isContained(packageURL, in: projectDirectoryURL),
               isContained(packageURL.resolvingSymlinksInPath(), in: projectDirectoryURL),
               isSafeRegularFile(packageURL) else {

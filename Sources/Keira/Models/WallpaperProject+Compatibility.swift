@@ -50,6 +50,7 @@ extension WallpaperProject {
         guard let entryURL else {
             return directoryURL.appendingPathComponent("scene.pkg", isDirectory: false)
         }
+        if entryURL.pathExtension.lowercased() == "pkg" { return entryURL }
         guard entryURL.pathExtension.lowercased() == "json" else { return nil }
         return entryURL.deletingPathExtension().appendingPathExtension("pkg")
     }
@@ -57,8 +58,10 @@ extension WallpaperProject {
     var sceneEntryPath: String? {
         guard kind == .scene else { return nil }
         guard let entryURL else { return "scene.json" }
+        let jsonURL = entryURL.pathExtension.lowercased() == "pkg"
+            ? entryURL.deletingPathExtension().appendingPathExtension("json") : entryURL
         let directoryComponents = directoryURL.standardizedFileURL.pathComponents
-        let entryComponents = entryURL.standardizedFileURL.pathComponents
+        let entryComponents = jsonURL.standardizedFileURL.pathComponents
         guard entryComponents.starts(with: directoryComponents),
               entryComponents.count > directoryComponents.count else {
             return nil
@@ -72,9 +75,15 @@ extension WallpaperProject {
         guard kind.isNativelyRenderable else { return false }
 
         if kind == .scene {
-            return isSafeRegularFile(
-                directoryURL.appendingPathComponent("project.json", isDirectory: false)
-            ) && scenePackageURL.map(isSafeRegularFile) == true
+            guard isSafeRegularFile(directoryURL.appendingPathComponent("project.json")),
+                  let package = scenePackageURL, let path = sceneEntryPath,
+                  path.lowercased() != "project.json" else { return false }
+            var info = stat()
+            if lstat(package.path, &info) == 0 || errno != ENOENT {
+                return isSafeRegularFile(package)
+            }
+            return entryURL?.pathExtension.lowercased() != "pkg" &&
+                isSafeRegularFile(directoryURL.appendingPathComponent(path))
         }
 
         guard let entryURL else { return false }

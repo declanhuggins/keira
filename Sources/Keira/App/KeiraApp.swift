@@ -59,7 +59,17 @@ extension FocusedValues {
 final class KeiraAppDelegate: NSObject, NSApplicationDelegate {
     weak var wallpaperStore: WallpaperStore?
 
+    func application(_ application: NSApplication, open urls: [URL]) {
+        let files = urls.filter { $0.isFileURL && $0.pathExtension.lowercased() == WallpaperSharing.fileExtension }
+        guard !files.isEmpty, let store = wallpaperStore else { return }
+        DispatchQueue.main.async {
+            ApplicationPresentationController.shared.activateExistingWorkspace(.library)
+            store.importWallpaperArchives(files)
+        }
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
+        WallpaperSharing.endSessions()
         WebMediaIntegrationProvider.reset()
         wallpaperStore?.flushPropertyPersistence()
     }
@@ -189,6 +199,11 @@ struct KeiraApp: App {
     private var libraryWindow: some Scene {
         WindowGroup("Keira Library", id: "library") {
             ContentView(store: store, menuNavigation: menuNavigation)
+                .dropDestination(for: URL.self) { urls, _ in
+                    guard !urls.isEmpty, urls.allSatisfy(WallpaperSharing.isArchive) else { return false }
+                    store.importWallpaperArchives(urls)
+                    return true
+                }
                 .modifier(LibraryTranslationIntegration(store: store))
                 .background {
                     WorkspaceWindowReporter(workspace: .library)

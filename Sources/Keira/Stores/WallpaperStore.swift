@@ -1225,7 +1225,9 @@ final class WallpaperStore {
                 projects = result.projects
                 projectIndexByID = updatedIndex
                 if !previousIndex.isEmpty {
-                    for project in projects.lazy.filter({ $0.kind == .scene && previousIndex[$0.id] == nil }).prefix(4) {
+                    for project in projects.lazy.filter({
+                        $0.kind == .scene && previousIndex[$0.id] == nil && !WallpaperArchive.isManagedCopy($0)
+                    }).prefix(4) {
                         scheduleScenePreparation(project, priority: false)
                     }
                 }
@@ -1294,15 +1296,40 @@ final class WallpaperStore {
         refresh(showNotice: true)
     }
 
+    func sharingItem(for project: WallpaperProject) -> WallpaperShareItem {
+        WallpaperShareItem(project: project, values: propertyOverrides[project.id] ?? [:],
+                           presentation: presentationValues[project.id], presets: presets(for: project))
+    }
+
+    // Install into the fresh identity without going through the live property,
+    // selection or presentation actions. A subsequent scan merges the defaults.
+    func restoreSharedSettings(_ installed: WallpaperArchive.Installed) throws {
+        guard let settings = installed.settings else { return }
+        let project = installed.project
+        let values = settings.current.applyingProperties(to: project.properties, currentOverrides: [:])
+        if !values.isEmpty {
+            propertyOverrides[project.id] = values
+            schedulePropertyPersistence()
+        }
+        var presentation = settings.current.presentation
+        presentation.normalize()
+        presentationValues[project.id] = presentation
+        schedulePresentationPersistence()
+        if !settings.presets.isEmpty, !saveWallpaperPresets(settings.presets, for: project) {
+            throw SharingFailure("The project was imported but Keira couldn't save its presets.")
+        }
+    }
+
     func importWallpaperProjects() {
         let panel = NSOpenPanel()
         panel.title = "Import Wallpapers"
-        panel.message = "Select a wallpaper folder, project.json, or a WebM, MKV, MP4, MOV or M4V file."
+        panel.message = "Select a Keira wallpaper, project ZIP, wallpaper folder, project.json, or a WebM, MKV, MP4, MOV or M4V file."
         panel.prompt = "Import"
         panel.canChooseFiles = true
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = true
-        panel.allowedContentTypes = [.json] + LocalVideoImport.contentTypes
+        panel.resolvesAliases = false
+        panel.allowedContentTypes = [.json, .zip, WallpaperSharing.type] + LocalVideoImport.contentTypes
 
         guard panel.runModal() == .OK else { return }
         importSelectedWallpapers(panel.urls)

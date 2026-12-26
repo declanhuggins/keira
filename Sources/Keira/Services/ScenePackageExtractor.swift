@@ -73,6 +73,27 @@ public struct ScenePackageExtractor: Sendable {
         return archive.data.subdata(in: start ..< end)
     }
 
+    /// Inspect a private snapshot once, including the names of opaque assets.
+    /// Never decompress or allocate unbounded metadata for sharing.
+    func inspectForSharing(_ package: URL, visit: (String, Data?) throws -> Void) throws {
+        let archive = try readArchive(at: package, editing: true)
+        var budget = 64 * 1024 * 1024
+        for entry in archive.entries {
+            try Task.checkCancellation()
+            let name = entry.path.replacingOccurrences(of: "\\", with: "/")
+            var metadata: Data?
+            if ["json", "js", "frag", "vert", "glsl", "h"].contains((name as NSString).pathExtension.lowercased()) {
+                let start = archive.contentBase + Int(entry.offset)
+                budget -= Int(entry.length)
+                guard budget >= 0, entry.length <= 16_777_216 else {
+                    throw ScenePackageError.malformedPackage("oversized Scene metadata")
+                }
+                metadata = archive.data.subdata(in: start..<(start + Int(entry.length)))
+            }
+            try visit(name, metadata)
+        }
+    }
+
     /// A packed Scene stays packed. Read only the editable JSON and locate its
     /// two table fields so a private clone can retain every opaque asset.
     struct EditableEntry: Sendable {

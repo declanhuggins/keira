@@ -141,6 +141,18 @@ final class ApplicationPresentationController {
         }
     }
 
+    /// Context menus and save panels can temporarily own key focus.
+    /// The sharing picker must attach to the originating Library window.
+    var libraryWindow: NSWindow? {
+        let windows = presentedWindows.values.filter { $0.workspace == .library }.compactMap(\.window)
+        if let window = windows.first(where: \.isKeyWindow) ?? windows.first(where: \.isMainWindow)
+            ?? windows.first(where: \.isVisible) { return window }
+        // A document-open launch can expose SwiftUI’s initial Library before
+        // the workspace reporter has promoted it from the dormant set.
+        return NSApp.windows.first { $0.identifier?.rawValue.hasPrefix("library-") == true }
+            ?? windows.first ?? dormantWindows[.library]?.window
+    }
+
     @discardableResult
     func activateExistingWorkspace(_ workspace: Workspace) -> Bool {
         pruneReleasedWindows()
