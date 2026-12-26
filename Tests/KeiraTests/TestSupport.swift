@@ -1,4 +1,15 @@
 import Foundation
+import Metal
+import XCTest
+
+// Public macOS runners without a Metal device can execute JavaScript, but
+// WebKit cannot paint the editor canvas there. Keep physical Mac runs strict.
+func requireEditorCanvas() throws {
+    let environment = ProcessInfo.processInfo.environment
+    if environment["KEIRA_RUNNER"] == "github-hosted" && MTLCreateSystemDefaultDevice() == nil {
+        throw XCTSkip("WebKit canvas readback needs a Metal device. Run the full suite on an Apple silicon Mac.")
+    }
+}
 
 func withTemporaryDirectory<T>(_ body: (URL) throws -> T) throws -> T {
     let directoryURL = FileManager.default.temporaryDirectory

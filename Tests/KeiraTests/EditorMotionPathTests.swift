@@ -54,6 +54,7 @@ final class EditorMotionPathTests: XCTestCase {
         XCTAssertEqual(pose.x, 50, accuracy: 0.001)
         XCTAssertEqual(pose.y, 55, accuracy: 0.001)
         XCTAssertEqual(pose.opacity, 0.9, accuracy: 0.001)
+        try requireEditorCanvas()
         let session = EditorSession()
         session.newDocument()
         session.insert(path.layer)

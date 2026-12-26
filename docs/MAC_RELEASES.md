@@ -16,7 +16,7 @@ For automatic updates, run `"$(./script/lib/prepare_sparkle.sh)/bin/generate_key
 
 ## Prepare a draft
 
-1. Check the intended commit on `main` against the [required checks](../.github/workflows/check.yml). Verify `./script/test.sh --full` on a physical Apple silicon Mac. Hosted virtual machines may lack Metal features needed for [renderer tests](SCENE_RENDERER_COMPONENT.md).
+1. Check the intended commit on `main` against the [required checks](../.github/workflows/check.yml). Verify `./script/test.sh --full` on a physical Apple silicon Mac. GitHub-hosted Macs without Metal cannot verify editor canvas pixels or run all [renderer tests](SCENE_RENDERER_COMPONENT.md). Confirm the editor and wallpaper sharing tests ran on the physical Mac.
 2. Start **Prepare signed Mac release** from `main`. Enter an unused, increasing version such as `1.2.3`, without a leading `v`. The workflow rejects existing releases and drafts with the same version. Build numbers are 10000 × major + 100 × minor + patch + 10, up to version 999.99.99.
 3. Select **Create a GitHub draft** to retain the artifacts. Leave it unchecked to test signing and notarization without creating a release. Select **Include Sparkle** if the app should support automatic updates.
 4. Review the Actions summary for the commit and Apple submission ID. The signing job checks the stapled installer and app with Gatekeeper, verifies the archives and checks that `main` still points at the tested revision before creating a draft.

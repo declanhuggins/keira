@@ -241,6 +241,7 @@ final class WallpaperEditorTests: XCTestCase {
     }
 
     func testNativePreviewMaskedImageAndPoster() async throws {
+        try requireEditorCanvas()
         let session = EditorSession()
         let canvas = WallpaperEditorCanvas(session: session)
         let coordinator = canvas.makeCoordinator()
@@ -290,6 +291,7 @@ final class WallpaperEditorTests: XCTestCase {
     }
 
     func testExportedShaderAndModelPaintThroughOfflineHost() async throws {
+        try requireEditorCanvas()
         try await withTemporaryDirectory { dir in
             var project = EditorProject()
             var shader = EditorLayer.make(.shader)

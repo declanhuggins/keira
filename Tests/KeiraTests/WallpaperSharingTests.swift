@@ -57,7 +57,7 @@ final class WallpaperSharingTests: XCTestCase {
         print("Recipient rendered \(project.title) at \(image.width) x \(image.height)")
     }
 
-    private func transfer(_ source: URL, root: URL, settings: Bool = false) async throws -> WallpaperArchive.Installed {
+    private func transfer(_ source: URL, root: URL, settings: Bool = false, render: Bool = true) async throws -> WallpaperArchive.Installed {
         let project = try ProjectParser().parse(directoryURL: source)
         var item = WallpaperShareItem(project: project)
         if settings {
@@ -87,7 +87,7 @@ final class WallpaperSharingTests: XCTestCase {
         let scan = LibraryScanner().scan(workshopContentDirectories: [], customRoots: [paths.importedWallpapersRoot],
                                          bundledProjectDirectory: nil)
         XCTAssertEqual(Set(scan.projects.map(\.id)), [result.project.id, duplicate.project.id])
-        try await verifyFrame(result.project, paths: paths)
+        if render { try await verifyFrame(result.project, paths: paths) }
         return result
     }
 
@@ -191,7 +191,7 @@ final class WallpaperSharingTests: XCTestCase {
             let root = temp.resolvingSymlinksInPath()
             let draft = EditorProject(scene: .example)
             let source = try EditorFiles.export(draft, preview: nil, into: root)
-            let copy = try await transfer(source, root: root)
+            let copy = try await transfer(source, root: root, render: false)
             XCTAssertEqual(try EditorFiles.load(copy.project.directoryURL.appendingPathComponent("Source.keira")), draft)
             XCTAssertFalse(WallpaperSharing.isArchive(copy.project.directoryURL.appendingPathComponent("Source.keira")))
             let bundled = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
@@ -200,7 +200,14 @@ final class WallpaperSharingTests: XCTestCase {
             try fm.copyItem(at: bundled, to: demo)
             let second = root.appendingPathComponent("second")
             try createDirectory(second)
-            _ = try await transfer(demo, root: second)
+            let bundledCopy = try await transfer(demo, root: second, render: false)
+
+            // Exercise both archive round trips even on hosts without canvas readback.
+            try requireEditorCanvas()
+            for (installed, base) in [(copy, root), (bundledCopy, second)] {
+                let paths = KeiraFileSystemPaths(homeDirectory: base.appendingPathComponent("recipient"))
+                try await verifyFrame(installed.project, paths: paths)
+            }
         }
     }
 
