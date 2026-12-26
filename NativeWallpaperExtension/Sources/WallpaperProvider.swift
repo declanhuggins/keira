@@ -37,6 +37,7 @@ final class WallpaperProvider {
     private var revision: UInt64 = 0
     private(set) var surfaces: [UUID: HostedSurface] = [:]
     private var preferences = MotionPreferences()
+    private let readPower: @MainActor () -> PowerReading
     private var power = PowerReading()
     private var locked = false
     private var asleep = false
@@ -45,8 +46,10 @@ final class WallpaperProvider {
     private var powerCheck: NSBackgroundActivityScheduler?
     private let clients = NSHashTable<WallpaperEndpoint>.weakObjects()
 
-    init(store: PublicationStore, publish: @escaping (NativeHostLivenessSnapshot) -> Void) {
+    init(store: PublicationStore, readPower: @escaping @MainActor () -> PowerReading = WallpaperProvider.systemPower,
+         publish: @escaping (NativeHostLivenessSnapshot) -> Void) {
         self.store = store
+        self.readPower = readPower
         self.publish = publish
         preferences = store.read(MotionPreferences.self, ["keira-prefs.json"]) ?? MotionPreferences()
     }
@@ -208,6 +211,11 @@ final class WallpaperProvider {
     }
 
     private func refreshPower() {
+        power = readPower()
+        applyMotion()
+    }
+
+    private static func systemPower() -> PowerReading {
         var reading = PowerReading(thermalState: ProcessInfo.processInfo.thermalState)
         if let snapshot = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
            let sources = IOPSCopyPowerSourcesList(snapshot)?.takeRetainedValue() as? [CFTypeRef] {
@@ -227,7 +235,6 @@ final class WallpaperProvider {
                 reading.displayBrightness = (current.floatValue - lo.floatValue) / (hi.floatValue - lo.floatValue)
             }
         }
-        power = reading
-        applyMotion()
+        return reading
     }
 }

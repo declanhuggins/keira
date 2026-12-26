@@ -98,7 +98,9 @@ enum ProviderTests {
         try JSONSerialization.data(withJSONObject: ["schemaVersion": 1, "entryID": entry.id])
             .write(to: root.appendingPathComponent("active-selection.json"))
         var receipt: NativeHostLivenessSnapshot?
-        let provider = WallpaperProvider(store: store) { receipt = $0 }
+        // Wake refreshes the power policy. Test rehosting with a running clock
+        // even when this machine is on a nearly empty battery or its screen is dim.
+        let provider = WallpaperProvider(store: store, readPower: { PowerReading() }) { receipt = $0 }
         func acquire(_ key: UUID, preview: Bool) async -> Bool {
             let event = PresentationEvent(Message(rawValue: Creation(isPreview: preview)))
             return await withCheckedContinuation { continuation in
