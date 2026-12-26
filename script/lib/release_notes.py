@@ -34,7 +34,7 @@ def notes(version, updates):
 
 Keira brings your Wallpaper Engine library to your Mac. You can also use your own videos and the wallpapers included with macOS.
 
-Download **Keira-{version}-macOS-arm64.zip** from Assets. Open the ZIP, drag **Keira.app** into Applications and open it there. This build is signed with Developer ID and notarized by Apple. {update}
+Open **Keira.dmg** from Assets. Drag **Keira** to **Applications**, eject the disk image and open Keira from Applications. This build is signed with Developer ID and notarized by Apple. {update}
 
 Workshop downloads require a Steam account that owns Wallpaper Engine. If a wallpaper needs shared files, Keira can install them from Steam.
 

@@ -95,7 +95,8 @@ jobs:
           cd "dist/release-$VERSION"
           shasum -a 256 -c SHA256SUMS
           submission=$(plutil -extract id raw ../notary-result.json)
-          echo "Keira $VERSION at $GITHUB_SHA passed Gatekeeper. Apple submission $submission." >> "$GITHUB_STEP_SUMMARY"
+          dmg=$(plutil -extract id raw ../dmg-notary-result.json)
+          echo "Keira $VERSION at $GITHUB_SHA passed Gatekeeper. Apple submissions $submission (app) and $dmg (DMG)." >> "$GITHUB_STEP_SUMMARY"
       - name: Create a draft for manual review
         if: inputs.create_draft
         env:
@@ -103,8 +104,8 @@ jobs:
         run: |
           set -euo pipefail
           cd "dist/release-$VERSION"
-          artifacts=("Keira-$VERSION-macOS-arm64.zip" "Keira-$VERSION-source.tar.gz" SHA256SUMS)
-          if [[ "$KEIRA_WITH_SPARKLE" == 1 ]]; then artifacts+=(appcast.xml); fi
+          artifacts=(Keira.dmg "Keira-$VERSION-source.tar.gz" SHA256SUMS)
+          if [[ "$KEIRA_WITH_SPARKLE" == 1 ]]; then artifacts+=("Keira-$VERSION-macOS-arm64.zip" appcast.xml); fi
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
           gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \
             --title "Keira $VERSION" --notes-file "$RUNNER_TEMP/notes.md" --generate-notes "${artifacts[@]}"

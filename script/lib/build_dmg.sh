@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+lib="$(cd "$(dirname "$0")" && pwd)"
+app="${1:?Expected a stapled Keira.app}"
+image="${2:?Expected a new output path}"
+[[ -d "$app" && "$(basename "$app")" == Keira.app && ! -e "$image" ]]
+codesign --verify --deep --strict "$app"
+xcrun stapler validate "$app"
+stage="$(mktemp -d)"
+trap 'rm -rf "$stage"' EXIT
+swift "$lib/InstallerBackground.swift" "$stage"
+python3 -m venv "$stage/env"
+"$stage/env/bin/python" -m pip install --disable-pip-version-check --require-hashes --only-binary=:all: -r /dev/stdin <<'PACKAGES'
+dmgbuild==2.0.0 --hash=sha256:3d4f33f3a0def7ae2a43701a40aa6ae341f90445433694abd4bc67aab779d2f8
+ds-store==1.3.4 --hash=sha256:6d8ae662921846c96b03c244a92aab19a5b4fb3d9cada118fc83cace9250f049
+mac-alias==2.2.4 --hash=sha256:c20f95f75d7f966dd8ea2f84c317d4ff4abee0db9cc8a13b454891c15aa04226
+PACKAGES
+umask 022
+"$stage/env/bin/dmgbuild" -s "$lib/disk_image.py" -D "app=$app" -D "background=$stage/Install.png" Keira "$image"
+hdiutil verify "$image"

@@ -19,21 +19,23 @@ For automatic updates, run `"$(./script/lib/prepare_sparkle.sh)/bin/generate_key
 1. Check the intended commit on `main` against the [required checks](../.github/workflows/check.yml). Verify `./script/test.sh --full` on a physical Apple silicon Mac. Hosted virtual machines may lack Metal features needed for [renderer tests](SCENE_RENDERER_COMPONENT.md).
 2. Start **Prepare signed Mac release** from `main`. Enter an unused, increasing version such as `1.2.3`, without a leading `v`. The workflow rejects existing releases and drafts with the same version. Build numbers are 10000 × major + 100 × minor + patch + 10, up to version 999.99.99.
 3. Select **Create a GitHub draft** to retain the artifacts. Leave it unchecked to test signing and notarization without creating a release. Select **Include Sparkle** if the app should support automatic updates.
-4. Review the Actions summary for the commit and Apple submission ID. The signing job checks the stapled app with Gatekeeper, verifies the archives and checks that `main` still points at the tested revision before creating a draft.
+4. Review the Actions summary for the commit and Apple submission ID. The signing job checks the stapled installer and app with Gatekeeper, verifies the archives and checks that `main` still points at the tested revision before creating a draft.
 
 ## Review the files
 
 For version `1.2.3` the release tag is `v1.2.3` and the following files are attached.
 
-- `Keira-1.2.3-macOS-arm64.zip` contains the signed app, Swift scene renderer and screen saver. The signed app includes the separately notarized Lock Screen provider. Verify both stapled tickets and test the first wallpaper selection in System Settings. Release builds omit the companion listener and pairing UI.
+- `Keira.dmg` contains the signed app, Swift scene renderer and screen saver. The signed app includes the separately notarized Lock Screen provider. Verify all three stapled tickets and test the first wallpaper selection in System Settings. Release builds omit the companion listener and pairing UI.
 - `Keira-1.2.3-source.tar.gz` contains the corresponding [source](../script/lib/source_archive.py) and the [license notices](../LICENSING.md).
-- `appcast.xml` is present only when Sparkle is enabled.
+- `appcast.xml` and the versioned update ZIP are present only when Sparkle is enabled.
 - `SHA256SUMS` covers the archives and any update feed. Verify the downloaded files with `shasum -a 256 -c SHA256SUMS`.
 
 Check the draft’s target commit and version against the signed app and its source. Keep Workshop content, shared assets, and credentials out of the archives.
+
+The installer workflow builds a Finder window with Keira and an Applications shortcut. It pins its disk image tools by SHA-256, signs and notarizes the image, then mounts it read-only to verify the bundled app. Keep the asset name `Keira.dmg` on every stable release so [GitHub Latest](https://github.com/declanhuggins/keira/releases/latest/download/Keira.dmg) always points to the current installer.
 
 ## Publish
 
 Describe user-visible changes, migration steps and known compatibility gaps above the [generated notes](../.github/release.yml). Retain the installation instructions and the single hidden `keira-macos-signed-notarized` marker used to identify verified downloads.
 
-After publication, check the [Mac download](https://keiraengine.com/download/), release notes and optional update feed. Compare the downloaded ZIP with `SHA256SUMS`. Keep published archives and matching sources available. Ship fixes under a new version.
+After publication, check the [Mac download](https://keiraengine.com/download/), release notes and optional update feed. Compare the downloaded disk image with `SHA256SUMS`. Keep published archives and matching sources available. Ship fixes under a new version.
