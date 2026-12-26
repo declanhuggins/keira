@@ -93,7 +93,17 @@ def verify_renderer_versions(root, ids, fingerprint, renderer, allow_mixed=False
         raise ValueError(f"{renderer} changed during this run. Capture again with one renderer build.")
 
 
-def stage(rows, packed, preview):
+PREVIEW_CONFIG = ("package.json", "package-lock.json", "next.config.ts", "postcss.config.mjs", "tsconfig.json")
+
+
+def validate_website(website):
+    if not all((website / file).is_file() for file in PREVIEW_CONFIG):
+        raise ValueError("Choose a website checkout with the Next.js configuration.")
+    if not (website / "node_modules/next/dist/bin/next").is_file():
+        raise ValueError("Run npm ci in the website checkout before building a preview.")
+
+
+def stage(rows, packed, preview, website):
     ids = [row["id"] for row in rows]
     verify_renderer_versions(packed, ids, "keiraRuntimeSHA256", "Keira", allow_mixed=True)
     verify_renderer_versions(packed, ids, "wallpaperEngineRuntimeSHA256", "Wallpaper Engine", allow_mixed=True)
@@ -120,11 +130,18 @@ def stage(rows, packed, preview):
         if destination.is_symlink():
             raise ValueError(f"Comparison viewer destination is a symlink: {destination}")
         shutil.copyfile(template / filename, destination)
-    for file in ("package.json", "package-lock.json", "next.config.ts", "postcss.config.mjs", "tsconfig.json"):
-        shutil.copy2(REPO / file, preview / file)
+    for file in PREVIEW_CONFIG:
+        destination = preview / file
+        if destination.is_symlink():
+            raise ValueError(f"Preview configuration is a symlink: {destination}")
+        shutil.copy2(website / file, destination)
     dependencies = preview / "node_modules"
-    if not dependencies.exists():
-        dependencies.symlink_to(REPO / "node_modules", target_is_directory=True)
+    source = website / "node_modules"
+    if dependencies.is_symlink() or dependencies.exists():
+        if dependencies.resolve() != source.resolve():
+            raise ValueError("This preview uses a different website toolchain. Choose a fresh directory.")
+    else:
+        dependencies.symlink_to(source, target_is_directory=True)
     assets = (preview / "public/media/private-comparisons").resolve()
     if not assets.is_relative_to(preview):
         raise ValueError("Comparison media must stay inside the private preview.")
@@ -181,6 +198,7 @@ def main():
     parser.add_argument("--catalog", type=Path, required=True, help="Ordered JSON catalog of installed Workshop Scene IDs.")
     parser.add_argument("--output", type=outside_checkout, required=True, help="Private run directory.")
     parser.add_argument("--preview", type=outside_checkout, help="Build a private static preview into this directory.")
+    parser.add_argument("--website", type=outside_checkout, help="Trusted website checkout with installed Next.js dependencies for --preview.")
     parser.add_argument("--host", default="desktop", help="Authenticated SSH alias for the Windows desktop.")
     parser.add_argument("--runtime", type=Path, help="Keira Scene provider app to capture.")
     parser.add_argument("--scene-script", action="store_true",
@@ -196,7 +214,14 @@ def main():
         parser.error("--stage-only requires --preview.")
     if args.preview and (args.preview.is_relative_to(args.output) or args.output.is_relative_to(args.preview)):
         parser.error("Use separate run and preview directories.")
+    if args.preview and not args.website:
+        parser.error("--preview requires --website with the Next.js toolchain.")
     try:
+        if args.preview:
+            for directory in (args.preview, args.output):
+                if directory.is_relative_to(args.website) or args.website.is_relative_to(directory):
+                    parser.error("Keep capture and preview directories separate from the website checkout.")
+            validate_website(args.website)
         rows = load_catalog(args.catalog)
         ids = [row["id"] for row in rows]
         args.output.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -217,7 +242,7 @@ def main():
             ]):
                 return 1
         if args.preview:
-            stage(rows, packed, args.preview)
+            stage(rows, packed, args.preview, args.website)
             print(f"Private preview: {args.preview / 'out'}")
         return 0
     except (ValueError, KeyError, OSError, subprocess.CalledProcessError) as exc:

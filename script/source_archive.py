@@ -10,7 +10,7 @@ import re
 import tarfile
 
 ROOT = Path(__file__).resolve().parents[1]
-FILES = (".gitignore", ".codex/environments/environment.toml", "AGENTS.md", "README.md",
+FILES = (".gitignore", "README.md",
          "Package.swift", "LICENSE", "LICENSING.md", "CONTRIBUTING.md", "SECURITY.md")
 DIRECTORIES = (".github", "Companion", "KeiraRenderer", "NativeWallpaperExtension", "ScreenSaver",
                "Sources", "Tests", "docs", "iOS", "script")

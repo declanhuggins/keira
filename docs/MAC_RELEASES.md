@@ -1,67 +1,46 @@
-# Mac distribution
+# Releasing Keira for Mac
 
-The [MIT source package](../LICENSING.md) includes the Swift renderer. Releases force `KEIRA_RENDERER=mit`. Confirm the [renderer acceptance checks](SCENE_RENDERER_COMPONENT.md) before publishing. Keep Workshop content, shared assets, credentials and private benchmark captures out of the release.
+[Prepare signed Mac release](../.github/workflows/release.yml) builds a notarized app for Apple silicon and macOS 26 or later. It can create a GitHub draft. A maintainer reviews and publishes that draft separately.
 
-## Mac release scope
+## Configure signing
 
-Keira ships for Apple silicon Macs running macOS 26 or later. The iPhone and
-iPad companion is in development for iOS 26 and iPadOS 26 or later. Keep its source
-and tests in the repository. Release builds omit the pairing page in Settings, QR codes,
-Bonjour advertisement and mobile listener. Mac Scene exports still work locally.
+Restrict the `distribution` environment to reviewed commits on `main`. Store the following values as environment secrets.
 
-- [ ] Test with a clean account and a profile that previously enabled pairing. Confirm Settings has no **iPhone & iPad** page or search result and the app advertises no `_keira._tcp` service.
-- [ ] Check the [companion page](https://keiraengine.com/companion/) and FAQ for accurate availability. Use the [capture plan](WEBSITE_SCENE_PREVIEWS.md) before replacing screenshots or recordings.
+| Secret | Value |
+| --- | --- |
+| `DEVELOPER_ID_P12_BASE64`, `DEVELOPER_ID_PASSWORD` | Base64-encoded, password-protected PKCS#12 export of a Developer ID Application certificate and private key, and its password. |
+| `NOTARY_KEY_BASE64`, `NOTARY_KEY_ID`, `NOTARY_ISSUER_ID` | Base64-encoded App Store Connect API key file, key ID and issuer ID for [Apple notarization](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution). |
+| `SPARKLE_PRIVATE_KEY` | Optional Ed25519 signing key for automatic updates. |
 
-## Release files
+For automatic updates, run `"$(./script/prepare_sparkle.sh)/bin/generate_keys"` on a trusted Mac and follow [Sparkle’s signing instructions](https://sparkle-project.org/documentation/publishing/). Store the public key in the environment variable `SPARKLE_PUBLIC_KEY`. Back up the private key securely. Subsequent releases must keep the same signing identity and provide a signed [update feed](https://github.com/declanhuggins/keira/releases/latest/download/appcast.xml).
 
-Use `0.0.2` for the private rehearsal draft. Reserve `1.0.0` for the first public release. Run the workflow again on the reviewed commit with the official version before publishing. The version and build number are embedded in the signed app, so renaming rehearsal files cannot produce the official build.
+## Prepare a draft
 
-The first public release uses these names.
+1. Check the intended commit on `main` against both [required checks](../.github/workflows/check.yml). Verify `KEIRA_RENDERER=mit ./script/check.sh --full` on a physical Apple silicon Mac. Hosted virtual machines may lack Metal features needed for [renderer tests](SCENE_RENDERER_COMPONENT.md).
+2. Start **Prepare signed Mac release** from `main`. Enter an unused, increasing version such as `1.2.3`, without a leading `v`. The workflow rejects existing releases and drafts with the same version. Build numbers are 10000 × major + 100 × minor + patch + 1, up to version 999.99.99.
+3. Select **Create a GitHub draft** to retain the artifacts. Leave it unchecked to test signing and notarization without creating a release. Select **Include Sparkle** if the app should support automatic updates.
+4. Review the Actions summary for the commit and Apple submission ID. The signing job checks the stapled app with Gatekeeper, verifies the archives and checks that `main` still points at the tested revision before creating a draft.
 
-- Tag `v1.0.0`, release title `Keira 1.0.0`, application `Keira.app`, display name Keira, bundle identifier `com.keiraengine.keira`.
-- `Keira-1.0.0-macOS-arm64.zip` contains the signed and stapled Mac app with the renderer and public screen saver. The separate experimental macOS 26 wallpaper provider is a source-build option. It stays outside this archive and is never replaced by Sparkle.
-- `Keira-1.0.0-source.tar.gz` is a deterministic native source archive, built by `script/source_archive.py` from a clean checkout. Verify both MIT notices before distributing.
-- `SHA256SUMS` covers both archives. Leaving **Include Sparkle** off keeps the binary free of the updater and its additional third-party components. Selecting the option (`KEIRA_WITH_SPARKLE=1` locally) signs and includes `appcast.xml` and adds it to the checksums. Only that build uses the [public update feed](https://github.com/declanhuggins/keira/releases/latest/download/appcast.xml). A private draft cannot serve the public feed.
+## Review the files
 
-## One-time setup for the maintainer
+For version `1.2.3` the release tag is `v1.2.3` and the following files are attached.
 
-1. Open the **distribution** environment on the GitHub repository. Limit deployment to the reviewed main branch. Keep the repository private until the redistribution review, public launch and signed-update exercise are complete. Use a separate staging feed to exercise updates while private.
-2. Export a **Developer ID Application** certificate and its private key from Keychain Access in password-protected PKCS#12 format. Save its base64 contents in environment secret `DEVELOPER_ID_P12_BASE64` and its password in `DEVELOPER_ID_PASSWORD`. An Apple Development certificate cannot be used here.
-3. Configure the [Apple notary service](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution) using a team App Store Connect API key. Set `NOTARY_KEY_BASE64` to the base64-encoded p8, and `NOTARY_KEY_ID` and `NOTARY_ISSUER_ID` to its IDs. Use a separate key for this workflow. Never put these values in the project.
-4. For optional updates, run `"$(./script/prepare_sparkle.sh)/bin/generate_keys"` once on a trusted Mac. Back up the private key securely. Set the environment variable in GitHub **Variables** named `SPARKLE_PUBLIC_KEY` to the public Ed25519 key. Use the [Sparkle signing instructions](https://sparkle-project.org/documentation/publishing/) to export the private key into environment secret `SPARKLE_PRIVATE_KEY`. Keep this signing identity stable across versions. The release workflow reads the key through standard input.
-5. Confirm both jobs in [Checks](../.github/workflows/check.yml) pass. Run `KEIRA_RENDERER=mit ./script/codex_check.sh --full` at the same revision on a physical Apple silicon Mac. Hosted runners without a Metal device skip GPU playback and export. Some virtual GPUs advertise Metal but cannot render a reference mesh. Only the affected pixel checks can skip on those GitHub runners. Require the full renderer suite on a physical Mac before signing. Start [Prepare signed Mac release](../.github/workflows/release.yml) on the reviewed `main` commit. Supply the numeric version. Leave **Create a GitHub draft** unchecked for the first run. This sends the app to Apple for real notarization, verifies the extracted ZIP, records the submission ID in the Actions summary and discards the files without reserving a version. To retain a release, rerun on the same reviewed commit with **Create a GitHub draft** checked. This rebuilds and notarizes a fresh archive. Neither mode publishes. The workflow accepts stable versions through 999.99.99. Build numbers are 10000 × major + 100 × minor + patch + 1. Reusing a version, including an existing draft, fails validation. Once a stable release has shipped the Sparkle feed, each subsequent release must include it.
+- `Keira-1.2.3-macOS-arm64.zip` contains the signed app, Swift scene renderer and screen saver. The experimental wallpaper provider stays separate. Release builds omit the companion listener and pairing UI.
+- `Keira-1.2.3-source.tar.gz` contains the corresponding [source](../script/source_archive.py) and both [MIT notices](../LICENSING.md).
+- `appcast.xml` is present only when Sparkle is enabled.
+- `SHA256SUMS` covers the archives and any update feed. Verify the downloaded files with `shasum -a 256 -c SHA256SUMS`.
 
-## Release review
+Check the draft’s target commit and version against the signed app and its source. Keep Workshop content, shared assets, credentials and private captures out of the archives.
 
-GitHub runs the checks with read-only permissions. A separate job in the `distribution` environment signs the app and its nested components, submits the ZIP to Apple and staples the accepted ticket. It verifies the extracted final ZIP with codesign, stapler and Gatekeeper. If selected, Sparkle signs the feed before the source archive is added. The workflow checks the digests and verifies that `main` still points at the tested commit before creating a **draft**.
+## Test the build
 
-[Release categories](../.github/release.yml) group pull requests by label. Describe user-visible changes, migration steps and known compatibility gaps at the top of the draft. For the first release, include a short introduction and the supported Mac configuration. Keep the installation instructions and the single hidden `keira-macos-signed-notarized` line intact. The website uses it to identify publisher-reviewed releases. Only a maintainer publishes a release or makes the repository public.
+- Install from the ZIP on a clean Mac with Gatekeeper enabled. Check the oldest supported macOS version and the current version. Verify the bundle identifier, version and bundled notices.
+- Exercise the Library, Discover, inspector and compact browser at minimum and full window widths. Check keyboard navigation, VoiceOver, focus rings, Reduce Motion and both appearances.
+- Apply a wallpaper, pause and resume from the menu bar, and check that display assignments survive a relaunch. Verify that a Release build omits pairing even for a profile that had it enabled.
+- For Sparkle builds, upgrade a previous version from a staging feed. Verify desktop state, unsaved editor prompts, rollback and rejection of a modified archive. Confirm that the existing wallpaper provider remains intact.
 
-- [ ] Compare the draft’s target commit with the reviewed revision. If the draft predates a fix, prepare a new signed build with an unused version. Editing the release notes does not replace the app or source archive.
-- [ ] Verify a fresh download on a clean Mac with Gatekeeper enabled and no development certificate. Check Finder name, version, signatures, bundled notices and source archive.
-- [ ] For updater builds, install a prior signed build, update from the staging feed, then verify desktop state, unsaved editor prompts, rollback behavior and rejection of an altered archive. Verify the existing provider is left alone.
-- [ ] Review the draft and check the publicly hosted feed and versioned archive URLs once published. Keep full archives and matching sources available. Ship a higher-numbered fix if a release needs replacement.
+## Publish
 
-### Mac interface checks
+Describe user-visible changes, migration steps and known compatibility gaps above the [generated notes](../.github/release.yml). Retain the installation instructions and the single hidden `keira-macos-signed-notarized` marker used to identify verified downloads.
 
-Check the release candidate on the oldest supported macOS version and on the current release. Use a test library and a separate test account. Follow Apple’s [macOS guidance](https://developer.apple.com/design/human-interface-guidelines/designing-for-macos) and [menu bar conventions](https://developer.apple.com/design/human-interface-guidelines/the-menu-bar).
-
-- [ ] At minimum and full window sizes, check the sidebar, title, search, inspector and compact browser in light and dark appearances. Confirm that each toolbar action stays reachable when space is limited.
-- [ ] Use only the keyboard to open Settings (⌘,), hide the sidebar (⌃⌘S), search (⌘F), open a result and return to the library. Check that editing a text field and navigating a sheet leave grid selection unchanged.
-- [ ] Compare File, Edit, View and Wallpaper with no selection, one wallpaper, several wallpapers, Discover and the editor active. Verify that refresh and history operate on the current page. Cancel a new collection and confirm that nothing was saved.
-- [ ] Compare the menu bar extra with Wallpaper during manual pause, an automatic pause, a temporary override and stopped playback. Check that a stopped wallpaper can be restarted.
-- [ ] Cancel profile deletion, Workshop unsubscription and closing an unsaved draft. Verify that Escape preserves the original data and that Return never discards work.
-- [ ] With VoiceOver, check selected thumbnails, named controls, notices and focus after dismissing sheets. With Reduce Motion enabled, verify grid scrolling and compact browser transitions.
-
-## Website handoff
-
-Maintain [keiraengine.com](https://keiraengine.com/) in the separate [keiraengine-com repository](https://github.com/declanhuggins/keiraengine-com). Cloudflare Workers Builds reads public GitHub release metadata at build time. This check needs no GitHub token and makes no requests from a visitor’s browser.
-
-1. **Before opening the repository**, review the history, notices, bundled licenses and [media permissions](WEBSITE_SCENE_PREVIEWS.md). Confirm the issue chooser, main branch rules, version tag protections and distribution environment. Check that the production site serves `/guide/`, `/support/`, `/compatibility/`, `/privacy/` and the `/help` redirect. Verify that the [app links](IDENTITY.md) reach those pages and [Updates](https://app.keiraengine.com/updates) reaches the installation section. A private preview alone cannot validate these destinations.
-2. **When the native repository becomes public**, enable private vulnerability reporting in GitHub and test [the reporting path](../SECURITY.md) as a visitor. In the website checkout, run `npm run release:sync` and `npm run check:source`. Review the change to `app/release.json` in a website pull request. Verify the GitHub link, three issue forms and security policy. The installation guide stays in place until a stable build ships.
-3. **After publishing the reviewed draft**, repeat the website sync and submit the updated snapshot. The website verifies the stable tag, exact filenames, publisher marker and SHA-256 digests against GitHub. The previous snapshot guards against rollbacks and replacement ZIPs for the same version.
-4. **After the website pull request merges**, check the Cloudflare build for that commit. It restores the private media, checks the export and uploads a version of the `keiraengine-com` Worker. Existing traffic stays on the deployed version. For an authorized rollout, promote the reviewed version in Cloudflare.
-5. Verify the homepage, FAQ and Mac guide all point to the same version. Download the ZIP from the site on a clean Mac and check its hash against `SHA256SUMS`. Check the direct release notes link. If a problem appears, fix it in a new version and repeat the review.
-
-Developer builds omit update checking unless `KEIRA_SPARKLE_PUBLIC_KEY` is explicitly set. Updater-enabled builds use Sparkle's standard update consent prompt and the Keira application menu. The app requests no new entitlements for these checks. Local development still uses `script/update_live.sh`.
-
+After publication, check the [Mac download](https://keiraengine.com/download/), release notes and optional update feed. Compare the downloaded ZIP with `SHA256SUMS`. Keep published archives and matching sources available. Ship fixes under a new version.

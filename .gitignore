@@ -7,29 +7,11 @@ NativeWallpaperExtension/build/
 NativeWallpaperExtension/dist/
 *.xcuserstate
 
-# The product website has a separate source repository and deployment.
-/Design/
-/app/
-/public/
-/package.json
-/package-lock.json
-/eslint.config.mjs
-/next.config.ts
-/postcss.config.mjs
-/tsconfig.json
-/wrangler.jsonc
-/script/check_website.mjs
-/script/website_*.mjs
 node_modules/
-.next/
-out/
-.wrangler/
-next-env.d.ts
-cloudflare-env.d.ts
-*.tsbuildinfo
 
 # Local tooling, signing material, and export staging
-/\:-
+/.codex/
+/AGENTS.md
 __pycache__/
 *.pyc
 *.p12

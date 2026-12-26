@@ -32,11 +32,11 @@ def notes(version, updates):
 
 **Apple silicon · macOS 26 or later**
 
-Keira is a free, open-source wallpaper app for Mac. Play personal videos, Apple Aerials and supported Wallpaper Engine projects. Rotate favorites on each display, switch wallpapers at sunset and pause when your desktop is covered.
+Keira plays supported Wallpaper Engine scenes on your Mac. You can also use your own videos and the wallpapers included with macOS.
 
 Download **Keira-{version}-macOS-arm64.zip** from Assets. Open the ZIP, drag **Keira.app** into Applications and open it there. This build is signed with Developer ID and notarized by Apple. {update}
 
-To get started, select an Aerial in the Library and press **⌘ Return**. Workshop downloads require a Steam account that owns Wallpaper Engine. Scene playback is experimental and off by default. Some shaders and scripts may render differently.
+To play a scene, turn on **Settings → Scene Wallpapers**. Workshop downloads require a Steam account that owns Wallpaper Engine. Scene playback is experimental, and some effects may look different.
 
 [Mac guide](https://keiraengine.com/guide/) · [Wallpaper compatibility](https://keiraengine.com/compatibility/) · [Support](https://app.keiraengine.com/support/)
 

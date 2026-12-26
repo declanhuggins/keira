@@ -37,8 +37,19 @@ macos_version="$(sw_vers -productVersion)"
 version_at_least "$macos_version" "26.0" ||
   fail "macOS 26 or newer is required (found $macos_version)"
 
-require_command xcode-select "Install Xcode 16 or newer."
-require_command xcrun "Install Xcode 16 or newer."
+require_command xcode-select "Install full Xcode with the macOS 26 SDK or later."
+require_command xcrun "Install full Xcode with the macOS 26 SDK or later."
+if [[ -z "${DEVELOPER_DIR:-}" && "$(xcode-select -p)" == "/Library/Developer/CommandLineTools" ]]; then
+  if [[ -d /Applications/Xcode.app/Contents/Developer ]]; then
+    export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+  elif [[ -d /Applications/Xcode-beta.app/Contents/Developer ]]; then
+    export DEVELOPER_DIR=/Applications/Xcode-beta.app/Contents/Developer
+  else
+    fail "a full Xcode installation is required"
+  fi
+fi
+
+xcrun --sdk macosx --find xcodebuild >/dev/null 2>&1 || fail "Select full Xcode with xcode-select or DEVELOPER_DIR."
 require_command swift "Install the Swift 6 toolchain with Xcode."
 source "$repository_root/script/renderer_selection.sh"
 select_keira_renderer "$repository_root"
@@ -56,16 +67,6 @@ node_version="$(node --version | sed -E 's/^v//')"
 [[ -n "$swift_version" ]] || fail "could not determine the Swift version"
 version_at_least "$swift_version" "6.0" || fail "Swift 6.0 or newer is required (found $swift_version)"
 version_at_least "$node_version" "20.0" || fail "Node.js 20 or newer is required (found $node_version)"
-
-if [[ "$(xcode-select -p)" == "/Library/Developer/CommandLineTools" ]]; then
-  if [[ -d /Applications/Xcode.app/Contents/Developer ]]; then
-    export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
-  elif [[ -d /Applications/Xcode-beta.app/Contents/Developer ]]; then
-    export DEVELOPER_DIR=/Applications/Xcode-beta.app/Contents/Developer
-  else
-    fail "a full Xcode installation is required"
-  fi
-fi
 
 cd "$repository_root"
 swift package resolve

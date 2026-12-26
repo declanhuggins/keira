@@ -459,7 +459,7 @@ For timed captures of authorized projects, see [Scene A/B testing](SCENE_AB_TEST
 
 ## Acceptance before switching
 
-1. Run the renderer tests above and `./script/codex_check.sh --full`. The synthetic
+1. Run the renderer tests above and `./script/check.sh --full`. The synthetic
    [protocol check](../script/Tests/check_render_provider.py) compares real GPU pixels
    before and after a live property update, validates the PNG dimensions, then
    checks exit and rejection of an application manifest.

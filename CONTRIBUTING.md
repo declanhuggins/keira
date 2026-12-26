@@ -1,31 +1,31 @@
 # Contributing to Keira
 
-If a wallpaper renders incorrectly, the [wallpaper report](https://github.com/declanhuggins/keira/issues/new?template=wallpaper.yml) is the best place to start. Include the Workshop ID and the smallest visible difference. Search [existing issues](https://github.com/declanhuggins/keira/issues) first. Please follow the [security policy](SECURITY.md) for confidential reports.
+For a wallpaper that looks wrong, [search issues](https://github.com/declanhuggins/keira/issues) by Workshop ID. If nobody has reported it, [open a wallpaper report](https://github.com/declanhuggins/keira/issues/new?template=wallpaper.yml) and describe the difference you see. Please report [security issues privately](SECURITY.md).
 
-## Working on a change
+## Pull requests
 
-1. For a new feature or a change to the renderer protocol, describe the intended behavior in an issue first. Small fixes can go straight to a pull request.
-2. Start from an up-to-date `main` on a short-lived branch such as `fix/display-restore`, `feat/collection-order` or `docs/steam-setup`. Use a fork if you don't have write access.
-3. Keep commits focused. Use a short imperative subject that describes the result, for example `Restore display assignments after reconnecting a dock`. Explain non-obvious tradeoffs in the body.
-4. Include a regression test for a bug. For a visual fix, give the before and after behavior, hardware and OS version. Only share media you can redistribute.
-5. Open a draft pull request against `main`. Link the issue and record the checks you ran. Mark it ready when the change is complete. Resolve review conversations and bring your branch up to date with `main`. GitHub requires both checks and uses the PR title for the squash commit. The topic branch is removed after merging.
+Start a branch from the latest `main`. If you’re proposing a feature or changing the renderer protocol, open an issue first so we can agree on the behavior.
 
-Follow the [community code of conduct](docs/CODE_OF_CONDUCT.md) in reports and reviews. Describe what you observed and share enough context to reproduce it.
+Explain what changed, how to reproduce the original problem and which checks you ran. Add a regression test for a fix. For visual changes, include the Mac model, macOS version and before-and-after images if you can share them. Keep the branch up to date with `main` while it’s under review.
 
-## Development setup
+## Tests
 
-The Mac app needs macOS 26 or later, full Xcode and CMake 3.15 or later. The first bundle build downloads and verifies the pinned Now Playing adapter. Use Xcode 27 with the iOS 27 SDK for the full suite, and Node.js 20 or later for the desktop bridge. Run `./script/codex_setup.sh` once. The [development guide](docs/DEVELOPMENT.md) covers builds and live debugging.
+See [Developing Keira](docs/DEVELOPMENT.md) for the required tools and how to build without installing. Choose the checks that exercise your change.
 
-| Change | How to check it |
+| Component | Command |
 | --- | --- |
 | Mac app | `swift test` |
 | Scene renderer | `KEIRA_RENDERER=mit ./script/build_scene_renderer.sh test --configuration Debug` |
 | Desktop bridge | `npm test --prefix Companion` |
-| iOS companion | `swift test --package-path iOS` and `./script/build_ios.sh` |
-| Packaging, renderer or multiple components | `KEIRA_RENDERER=mit ./script/codex_check.sh --full` and `./script/Tests/ReleaseTests.sh` |
+| iPhone and iPad app | `swift test --package-path iOS` and `./script/build_ios.sh` |
+| Packaging or changes across components | `KEIRA_RENDERER=mit ./script/check.sh --full` and `./script/Tests/ReleaseTests.sh` |
 
-Use synthetic fixtures in temporary folders. Keep tests independent of your Steam library, account, real desktop and paired devices. Never commit downloaded wallpapers, shared assets, signing material or private captures. Keep the external compatibility provider outside this repository. Review [licensing](LICENSING.md) before introducing code or dependencies.
+Use synthetic fixtures in temporary directories. Tests should run without a personal Steam library, production credentials or paired devices. Keep downloaded wallpapers, shared assets, pairing codes and signing material out of commits and reports.
 
-## Maintaining the project
+## Code and assets
 
-Triage reproducible issues by area. For wallpaper reports, search for the Workshop ID, note the first affected build and link duplicates to the original report. Include the eventual fix in the release notes. The [release guide](docs/MAC_RELEASES.md) describes the checks for a signed Mac download.
+Treat wallpaper archives, shaders, URLs and companion responses as untrusted. Preserve file size limits, path checks and network restrictions. Scene playback, scripting and audio access each require the user’s consent.
+
+Keep external renderer implementations separate from the MIT app. Review [licensing](LICENSING.md) when adding dependencies or assets, and check [bundle identity](docs/IDENTITY.md) before changing identifiers.
+
+Please follow the [code of conduct](docs/CODE_OF_CONDUCT.md) in issues and reviews.

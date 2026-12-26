@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from compare_workshop_scenes import PACKED_ASSETS, stage
+from compare_workshop_scenes import PACKED_ASSETS, stage, validate_website
 
 
 class ComparisonStageTests(unittest.TestCase):
@@ -16,12 +16,13 @@ class ComparisonStageTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         root = Path(temporary.name).resolve()
-        # The native archive omits the separately hosted website toolchain.
+        self.website = root / "site"
+        self.website.mkdir()
         for filename in ("package.json", "package-lock.json", "next.config.ts", "postcss.config.mjs", "tsconfig.json"):
-            (root / filename).write_text("{}")
-        website = patch("compare_workshop_scenes.REPO", root)
-        website.start()
-        self.addCleanup(website.stop)
+            (self.website / filename).write_text("{}")
+        next_bin = self.website / "node_modules/next/dist/bin/next"
+        next_bin.parent.mkdir(parents=True)
+        next_bin.touch()
         self.preview = root / "preview"
         self.packed = root / "packed"
         self.rows = [
@@ -42,7 +43,8 @@ class ComparisonStageTests(unittest.TestCase):
 
     @patch("compare_workshop_scenes.subprocess.run")
     def test_stages_only_the_private_viewer_and_ordered_catalog(self, run):
-        stage(self.rows, self.packed, self.preview)
+        stage(self.rows, self.packed, self.preview, self.website)
+        self.assertEqual((self.preview / "node_modules").resolve(), self.website / "node_modules")
         app = self.preview / "app"
         self.assertFalse((app / "scene-previews.ts").exists())
         self.assertTrue((app / "page.tsx").is_file())
@@ -62,5 +64,19 @@ class ComparisonStageTests(unittest.TestCase):
         target = self.packed / "other"
         (app / "page.tsx").symlink_to(target)
         with self.assertRaisesRegex(ValueError, "symlink"):
-            stage(self.rows, self.packed, self.preview)
+            stage(self.rows, self.packed, self.preview, self.website)
+        self.assertFalse(target.exists())
+
+    def test_rejects_a_missing_toolchain(self):
+        validate_website(self.website)
+        (self.website / "node_modules/next/dist/bin/next").unlink()
+        with self.assertRaisesRegex(ValueError, "npm ci"):
+            validate_website(self.website)
+
+    def test_preserves_configuration_outside_the_preview(self):
+        self.preview.mkdir()
+        target = self.packed / "other"
+        (self.preview / "package.json").symlink_to(target)
+        with self.assertRaisesRegex(ValueError, "symlink"):
+            stage(self.rows, self.packed, self.preview, self.website)
         self.assertFalse(target.exists())

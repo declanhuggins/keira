@@ -36,7 +36,7 @@ const privacy = `
 
 const updates = `
 <h1>Keira for Mac</h1>
-<p>The first public download will appear here when it’s ready. You’ll need a Mac with Apple silicon running macOS 26 or later.</p>
+<p>Keira requires Apple silicon and macOS 26 or later. <a href="${site}/download/">Download Keira for Mac</a>.</p>
 <p><a href="/compatibility">Check wallpaper compatibility →</a></p>`;
 
 function page(wordmark, content, title) {

@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Version without the v prefix (0.0.2 for rehearsal, 1.0.0 for launch)
+        description: Version without the v prefix (for example, 1.2.3)
         required: true
         type: string
       create_draft:
