@@ -36,7 +36,7 @@ public enum ScenePackageError: Error, Equatable, LocalizedError, Sendable {
     }
 }
 
-/// Safe reader for known Wallpaper Engine `PKGV0001` through `PKGV0024` containers.
+/// Safe reader for known Wallpaper Engine `PKGV0001` through `PKGV0025` containers.
 ///
 /// Entry payload offsets are relative to the first byte after the file table.
 /// The extractor validates every range before writing and refuses absolute,
@@ -284,7 +284,7 @@ public struct ScenePackageExtractor: Sendable {
     private static func isSupportedVersion(_ version: String) -> Bool {
         guard version.utf8.count == 8, version.hasPrefix("PKGV"), version.utf8.suffix(4).allSatisfy({ (48...57).contains($0) }),
               let number = Int(version.suffix(4)) else { return false }
-        return (1 ... 24).contains(number)
+        return (1 ... 25).contains(number)
     }
 
     private func safeOutputURL(for untrustedPath: String, under destination: URL) throws -> URL {

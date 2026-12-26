@@ -4,6 +4,21 @@ import CoreGraphics
 import Foundation
 
 extension Dictionary where Key == String, Value == Any {
+    // An exported child may start at a different slot in an all-origin
+    // table. Only this identity mapping is independent of the start index.
+    func requireNeutralParticlePoints(_ bindings: Bindings, startingAt start: Int) throws {
+        var ids = Set<Int>()
+        for point in try particleControlPoints() {
+            guard let id = point["id"] as? Int, (0...31).contains(id), ids.insert(id).inserted,
+                  point.keys.allSatisfy({ ["id", "flags", "offset"].contains($0) }),
+                  try bindings.scalar(point, "flags") == 0,
+                  try bindings.vector(point, "offset") == .zero else {
+                throw SceneDrawingError.unsupported("child control point mapping")
+            }
+        }
+        guard ids.contains(start) else { throw SceneDrawingError.invalid("child control point index") }
+    }
+
     /// Exports can leave null slots after deleting control points.
     /// References use explicit IDs. Count every slot before skipping holes.
     func particleControlPoints() throws -> [Object] {

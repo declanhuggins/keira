@@ -88,6 +88,20 @@ final class SceneScriptControlFlowTests: XCTestCase {
         }
     }
 
+    func testShortWeekdayTableKeepsSavedTextForMissingDays() throws {
+        let source = """
+            export function update() {
+                const labels = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu'];
+                return labels[new Date().getDay()];
+            }
+            """
+        // 1 January 1970 was a Thursday in UTC.
+        XCTAssertEqual(try label(source), "Thu")
+        XCTAssertEqual(try label(source, at: 86_400), "saved")
+        XCTAssertEqual(try label(source, at: 2 * 86_400), "saved")
+        XCTAssertEqual(try label(source, at: 3 * 86_400), "Sun")
+    }
+
     func testLiteralLabelTableRequiresAllSlotsAndPreservesIndexOrder() throws {
         XCTAssertEqual(try label("""
             export function update() {

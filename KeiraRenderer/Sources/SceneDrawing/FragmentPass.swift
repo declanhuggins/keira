@@ -232,6 +232,8 @@ struct MaterialStep {
     private enum Program {
         case fragment(FragmentPlan, FragmentPass)
         case motion(ImageMotion, ImageMotionPass)
+        case coastalClock(SceneWallClock)
+        case coastalRain(Double)
     }
     private let program: Program
     private let textures: [Int: Texture]
@@ -242,7 +244,21 @@ struct MaterialStep {
         switch program {
         case .fragment(let plan, _): return plan.isStatic
         case .motion(let motion, _): return motion.isStatic
+        case .coastalClock: return false
+        case let .coastalRain(rate): return rate == 0
         }
+    }
+
+    init(coastalRain: Double) {
+        textures = [:]
+        background = []
+        program = .coastalRain(coastalRain)
+    }
+
+    init(coastalClock: SceneWallClock) {
+        textures = [:]
+        background = []
+        program = .coastalClock(coastalClock)
     }
 
     init(motion: ImageMotion, textures: [Int: Texture], resources: SceneResources) throws {
@@ -270,6 +286,19 @@ struct MaterialStep {
               pass["constantshadervalues"] == nil || pass["constantshadervalues"] is Object,
               pass["textures"] == nil || pass["textures"] is [Any] else {
             throw SceneDrawingError.invalid("fragment settings")
+        }
+        // A generator with no inputs. Identify the exact pair, including
+        // its vertex layout, before selecting the fixed Metal equivalent.
+        if pass.count == 5, pass["blending"] as? String == "normal",
+           pass["depthtest"] as? String == "disabled", pass["depthwrite"] as? String == "disabled",
+           pass["cullmode"] as? String == "nocull", shader == "effects/myfirstshader",
+           try MeshProgram.pair(shader, resources: resources) ==
+              "8896dea05b667bcbea27ae0aaadb4e59be4b1025f4e1893ebd8bdd8f20be9284" {
+            let links = try ImageMotion(.links, settings: [:], bindings: bindings, base: nil)
+            textures = [:]
+            background = []
+            program = .motion(links, try resources.motionRenderer())
+            return
         }
         let path = shader.hasPrefix("shaders/") ? shader : "shaders/" + shader
         let fragmentPath = path.hasSuffix(".frag") ? path : path + ".frag"
@@ -344,6 +373,8 @@ struct MaterialStep {
         case let .fragment(plan, renderer):
             return try renderer.apply(plan, time: time, input: input, sources: sources, screenSize: canvas.extent.size,
                                       repeatMask: repeatMask, normalFormat: textures[1]?.texFormat)
+        case let .coastalRain(rate): return try CoastalMaterial.droplets(phase: time * rate)
+        case let .coastalClock(clock): return CoastalMaterial.clock(input, fraction: clock.dayFraction)
         case let .motion(motion, renderer):
             return try renderer.apply(motion, time: time, input: input, sources: sources)
         }

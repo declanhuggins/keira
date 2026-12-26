@@ -19,7 +19,7 @@ final class SceneMaterialScriptTests: XCTestCase {
         """
 
     private func archive(_ source: String, scrolling: Bool = false, generated: Bool = false,
-                         alpha: String? = nil) throws -> SceneArchive {
+                         alpha: String? = nil, count: Int = 3) throws -> SceneArchive {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         for name in ["models", "materials", "workshop/234"] {
             try FileManager.default.createDirectory(at: root.appending(path: name), withIntermediateDirectories: true)
@@ -53,7 +53,7 @@ final class SceneMaterialScriptTests: XCTestCase {
                 export function init() {
                     copies.push(thisLayer);
                     const anchor = thisScene.getLayerIndex(thisLayer);
-                    for (let i = 1; i < 3; ++i) {
+                    for (let i = 1; i < \(count); ++i) {
                         const image = thisScene.createLayer('models/tile.json');
                         thisScene.sortLayer(image, anchor);
                         copies.push(image);
@@ -113,6 +113,14 @@ final class SceneMaterialScriptTests: XCTestCase {
         XCTAssertEqual(disabled.disabledScriptCount, 2)
         XCTAssertFalse(disabled.usesSpectrum)
         XCTAssertEqual(try pixel(disabled, 0, level: 1), [0, 0, 255])
+    }
+
+    func testSolidScrollingBarsKeepLiveColorWithoutAccumulatingIntermediatePasses() throws {
+        let input = try archive(source, scrolling: true, generated: true, count: 64)
+        let scene = try SceneComposition(archive: input, sceneScriptEnabled: true, useSavedScriptValues: true)
+        XCTAssertEqual(scene.disabledScriptCount, 0)
+        XCTAssertEqual(try pixel(scene, 0), [255, 0, 0])
+        XCTAssertEqual(try pixel(scene, 1, level: 1), [0, 255, 0])
     }
 
     func testGenericColorAlphaAndFailedFrameRollback() throws {

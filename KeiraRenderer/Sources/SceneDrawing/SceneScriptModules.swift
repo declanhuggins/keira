@@ -35,24 +35,32 @@ extension ScriptValue {
         switch method {
         case .normalizeColor: return .vector(v / 255, 3)
         case .expandColor: return .vector(v * 255, 3)
-        case .rgb2hsv:
-            let high = max(v.x, v.y, v.z), low = min(v.x, v.y, v.z)
-            let delta = high - low
-            guard delta > 0 else { return .vector(Vector(0, 0, high, 0), 3) }
-            let sector: Double
-            if high == v.x { sector = (v.y - v.z) / delta }
-            else if high == v.y { sector = (v.z - v.x) / delta + 2 }
-            else { sector = (v.x - v.y) / delta + 4 }
-            let hue = sector / 6
-            return .vector(Vector(hue - floor(hue), delta / high, high, 0), 3)
-        case .hsv2rgb:
-            let sector = 6 * (v.x - floor(v.x))
-            func component(_ offset: Double) -> Double {
-                let k = (offset + sector).truncatingRemainder(dividingBy: 6)
-                return v.z * (1 - v.y * min(k, 4 - k).clamped(to: 0...1))
-            }
-            return .vector(Vector(component(5), component(3), component(1), 0), 3)
+        case .rgb2hsv: return .vector(v.rgbToHSV(), 3)
+        case .hsv2rgb: return .vector(v.hsvToRGB(), 3)
         default: throw invalid
         }
+    }
+}
+
+extension Vector {
+    func rgbToHSV() -> Vector {
+        let high = Swift.max(x, y, z), low = Swift.min(x, y, z)
+        let delta = high - low
+        guard delta > 0 else { return Vector(0, 0, high, 0) }
+        let sector: Double
+        if high == x { sector = (y - z) / delta }
+        else if high == y { sector = (z - x) / delta + 2 }
+        else { sector = (x - y) / delta + 4 }
+        let hue = sector / 6
+        return Vector(hue - floor(hue), delta / high, high, 0)
+    }
+
+    func hsvToRGB() -> Vector {
+        let sector = 6 * (x - floor(x))
+        func component(_ offset: Double) -> Double {
+            let k = (offset + sector).truncatingRemainder(dividingBy: 6)
+            return z * (1 - y * Swift.min(k, 4 - k).clamped(to: 0...1))
+        }
+        return Vector(component(5), component(3), component(1), 0)
     }
 }

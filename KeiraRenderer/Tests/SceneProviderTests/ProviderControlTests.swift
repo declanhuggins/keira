@@ -1,9 +1,26 @@
 // SPDX-License-Identifier: MIT
+import AppKit
 import Metal
 import XCTest
 @testable import KeiraSceneProvider
 
 final class ProviderControlTests: XCTestCase {
+    @MainActor
+    func testDesktopWindowIsFullSizeBeforeFirstPresentation() throws {
+        _ = NSApplication.shared
+        let frame = CGRect(x: 17, y: 11, width: 640, height: 360)
+        let layer = CAMetalLayer()
+        let window = Playback.makeDesktopWindow(frame: frame, layer: layer)
+        defer { window.close() }
+        let view = try XCTUnwrap(window.contentView)
+        XCTAssertFalse(window.isVisible)
+        XCTAssertEqual(window.animationBehavior, .none)
+        XCTAssertEqual(window.frame, frame)
+        XCTAssertEqual(view.bounds, CGRect(origin: .zero, size: frame.size))
+        XCTAssertEqual(layer.frame, view.bounds)
+        XCTAssertTrue(layer.animationKeys()?.isEmpty ?? true)
+    }
+
     func testDisplayIntervalsPreserveLowFrameRatesAndBoundWakeGaps() {
         XCTAssertEqual(SceneFrameClock.elapsed(previous: 92, sample: 92.1), 0.1, accuracy: 1e-9)
         XCTAssertEqual(SceneFrameClock.elapsed(previous: 92, sample: 92), 0)

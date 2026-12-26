@@ -20,30 +20,44 @@ enum MetalLightShafts {
                    mix(grain(float2(a,p.y+1)),grain(float2(b,p.y+1)),f.x),f.y);
     }
 
-    float4 lightShaft(float2 q, float t, constant float4 *u, texture2d<float> field) {
+    float4 lightShaft(float2 q, float t, constant float4 *u, texture2d<float> field,
+                      texture2d<float> gradient) {
+        constexpr sampler noise(coord::normalized, address::repeat, filter::linear);
         float2 feather = max(abs(u[9].xy),float2(0.0001f));
         int mode = int(u[1].w), flags = int(u[0].w);
+        bool textured = (flags & 2) != 0;
         float x = q.x, distance = q.y;
         float fade = 1;
         if (mode == 1) {
             float2 delta = q - 0.5f;
             float r = length(delta);
-            if (r == 0 || r <= u[11].y || r >= 0.5f) return 0;
-            x = fract(atan2(delta.y,delta.x)/6.2831853f);
+            // The stock map begins at the left edge and measures radius
+            // in half-widths. The procedural fallback starts on +X and
+            // retains the original full-width units of standalone quads.
+            float inner = u[11].y * (textured ? 0.5f : 1.0f);
+            if (r <= inner || r >= 0.5f) return 0;
+            x = fract(atan2(delta.y,delta.x)/6.2831853f + (textured ? 0.5f : 0.0f));
             float width = u[1].z - u[1].y;
             if (width < 0) width += 1;
             float angle = fract(x-u[1].y);
-            if (width < 1) fade *= smoothstep(0.0f,feather.x,min(angle,width-angle));
-            distance = (r-u[11].y) / max(0.0001f,0.5f-u[11].y);
+            if (textured || width < 1) fade *= smoothstep(0.0f,feather.x,min(angle,width-angle));
+            distance = textured ? smoothstep(inner, 0.5f, r) : (r-inner)/(0.5f-inner);
         } else if (mode == 2) {
             int corner = int(u[2].y);
             float2 p = float2((corner&1) ? 1-q.x : q.x,(corner&2) ? 1-q.y : q.y);
-            float r = length(p);
-            if (r <= u[11].y) return 0;
             x = atan2(p.y,p.x)*0.63661977f;
-            float lengthNoise = shaftField(x*u[2].w*21,t,256,field,flags);
-            float reach = max(0.0001f, 1-u[11].y-saturate(u[11].x)*lengthNoise);
-            distance = (r-u[11].y)/reach;
+            if (textured) {
+                // A corner fan reaches the two opposite edges of a square.
+                // Its radius is perturbed once along each ray, independently
+                // of the scrolling light pattern.
+                if (u[11].y >= 1) return 0;
+                float offset = field.sample(noise,float2(x*u[2].w*0.054111f,0)).r - 0.5f;
+                distance = smoothstep(u[11].y, 1.0f, max(p.x,p.y) + offset*u[11].x);
+            } else {
+                float lengthNoise = shaftField(x*u[2].w*21,t,256,field,flags);
+                float reach = max(0.0001f, 1-u[11].y-saturate(u[11].x)*lengthNoise);
+                distance = (length(p)-u[11].y)/reach;
+            }
         }
         if (mode != 1) fade *= smoothstep(0.0f,feather.x,min(x,1-x));
         fade *= smoothstep(0.0f,feather.y,min(distance,1-distance));
@@ -51,19 +65,22 @@ enum MetalLightShafts {
         float along = distance*u[10].y;
         bool linearImage = mode == 0 && u[11].w == 0;
         float value = 1;
-        if (linearImage && (flags & 2)) {
-            // The projected image pass uses two counter-moving samples.
-            // Their product gives narrow shafts without changing the
-            // authored beam width or repeating an integer lattice.
-            constexpr sampler noise(coord::normalized, address::repeat, filter::linear);
-            float2 xy = float2(x, -distance) * u[10].xy;
+        if (textured) {
+            // Angular emitters traverse four noise periods per turn. The
+            // negative V coordinate accounts for the texture's row order.
+            float2 xy = float2(mode == 0 ? x : 4*x, -distance) * u[10].xy;
             float2 a = xy * float2(0.054111f, 0.003111f) + t * float2(0.003f, -0.000375111f);
             float2 b = xy * float2(0.07333f, 0.005967111f) - t * float2(0.0047111f, -0.0007399f);
             float energy = field.sample(noise,a).r * field.sample(noise,b).r;
             float softness = saturate(u[2].z);
             float coverage = smoothstep(0.29999f * (1 - softness), 0.3f + 0.7f * softness,
                                         pow(saturate(energy), u[11].z)) * fade * (1 - distance);
-            return mix(u[7],u[8],distance) * (coverage * u[2].x * u[0].z);
+            constexpr sampler ramp(coord::normalized, address::clamp_to_edge, filter::linear);
+            float3 color = (flags & 4) ? gradient.sample(ramp,float2(distance,0.5f)).rgb
+                                       : mix(u[7].rgb,u[8].rgb,distance);
+            float3 light = color * (coverage * u[2].x * u[0].z);
+            if (u[11].w != 0) return float4(saturate(light) * coverage, coverage);
+            return float4(light,coverage);
         }
         if (linearImage) {
             // An image's parallel shafts sample a continuous strip. Do not

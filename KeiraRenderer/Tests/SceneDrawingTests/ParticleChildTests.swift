@@ -7,7 +7,8 @@ import XCTest
 
 final class ParticleChildTests: XCTestCase {
     private func system(_ children: [Object], burst: Int = 1, nested: [Object] = [],
-                        instance: Object = [:], fade: Object? = nil) throws -> SpriteSystem {
+                        instance: Object = [:], fade: Object? = nil,
+                        points: [Object] = [], childPoints: [Object] = []) throws -> SpriteSystem {
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -20,7 +21,8 @@ final class ParticleChildTests: XCTestCase {
             let spec: Object = [
                 "emitter": [["name": "boxrandom", "rate": 0, "instantaneous": count] as Object],
                 "initializer": [["name": "velocityrandom", "min": "\(speed) 0 0"] as Object],
-                "material": "sprite.png", "operator": operators, "children": links
+                "material": "sprite.png", "operator": operators, "children": links,
+                "controlpoint": name == "root.json" ? points : childPoints
             ]
             try JSONSerialization.data(withJSONObject: spec).write(to: folder.appending(path: name))
         }
@@ -39,6 +41,19 @@ final class ParticleChildTests: XCTestCase {
             result.append(source.extent.applying(transform).midX)
         })
         return result
+    }
+
+    func testFollowCanStartAtANeutralPointButCannotLoseAnOffsetOrOverride() throws {
+        let child: Object = ["name": "child.json", "type": "eventfollow", "controlpointstartindex": 1]
+        let origin: Object = ["id": 0, "flags": 0, "offset": "0 0 0"]
+        let points: [Object] = [origin, ["id": 1, "flags": 0, "offset": "0 0 0"]]
+        let graph = try system([child], points: points, childPoints: [origin])
+        XCTAssertEqual(try centers(graph, at: 0.5), [20, 20])
+        XCTAssertThrowsError(try system([child], points: [origin], childPoints: [origin]))
+        XCTAssertThrowsError(try system([child], points: points, childPoints: [["id": 0, "offset": "1 0 0"]]))
+        XCTAssertThrowsError(try system([child], instance: ["controlpoint1": "1 0 0"],
+                                        points: points, childPoints: [origin]))
+        XCTAssertThrowsError(try system([["name": "child.json", "controlpointstartindex": -1]]))
     }
 
     func testIndependentSpawnFollowAndDeathShareOneBoundedSink() throws {

@@ -33,34 +33,37 @@ struct SystemIntegrationSettingsView: View {
         SettingsPage(title: "Lock Screen & Saver") {
             Form {
                 Section {
-                    Toggle("Desktop", isOn: $settings.syncSystemWallpaper)
-                    Toggle("Lock Screen and Screen Saver", isOn: $settings.syncScreenSaver)
-                    if settings.syncScreenSaver {
-                        setup
+                    Toggle("Sync desktop background", isOn: $settings.syncSystemWallpaper)
+                    Toggle("Sync Lock Screen and screen saver", isOn: $settings.syncScreenSaver)
+                } footer: {
+                    if settings.syncScreenSaver && status != .installStandalone { setup }
+                }
+                if status == .installStandalone {
+                    Section {
+                        SettingsActionRow("Keira screen saver", "Install", "Install Screen Saver", action: installSaver)
                     }
-                } header: {
-                    Text("Wallpaper Sync")
                 }
 
-                if settings.syncScreenSaver {
+                Section("System Settings") {
+                    SettingsActionRow("Wallpaper", "Open…", "Open Wallpaper Settings…",
+                                      action: store.openWallpaperSettings)
+                    SettingsActionRow("Screen Saver", "Open…", "Open Screen Saver Settings…",
+                                      action: store.openScreenSaverSettings)
+                }
+
+                if settings.syncScreenSaver && (store.nativeLockScreenExtensionAvailable || status != .installStandalone) {
                     Section {
-                        DisclosureGroup("Setup and Repair", isExpanded: $showsMaintenance) {
+                        SettingsDisclosureRow(title: "Troubleshooting", isExpanded: $showsMaintenance)
+                        if showsMaintenance {
                             if store.nativeLockScreenExtensionAvailable {
-                                Divider()
-                                SettingsActionRow("Live Wallpaper", "Repair…", "Repair Live Wallpaper…",
-                                          action: store.repairNativeWallpaperSetup)
+                                SettingsActionRow("Live wallpaper", "Repair…", "Repair Live Wallpaper…",
+                                                  action: store.repairNativeWallpaperSetup)
                             }
                             if status != .installStandalone {
-                                Divider()
                                 let installed = store.screenSaverInstalled
-                                SettingsActionRow("Standalone Screen Saver", installed ? "Repair" : "Install",
-                                          installed ? "Repair Standalone Screen Saver" : "Install Standalone Screen Saver",
-                                          action: installSaver)
-                            }
-                            if status != .chooseStandalone {
-                                Divider()
-                                SettingsActionRow("Screen Saver Settings", "Open…", "Open Screen Saver Settings…",
-                                          action: store.openScreenSaverSettings)
+                                SettingsActionRow("Standalone screen saver", installed ? "Repair" : "Install",
+                                                  installed ? "Repair Standalone Screen Saver" : "Install Standalone Screen Saver",
+                                                  action: installSaver)
                             }
                         }
                     }
@@ -93,27 +96,26 @@ struct SystemIntegrationSettingsView: View {
         case .selected:
             statusLabel("Keira selected in System Settings")
         case .standalone:
-            statusLabel("Standalone screen saver configured")
+            statusLabel("Keira screen saver selected")
         case .chooseNative:
             if store.appliedProjectID == nil {
                 Text("Apply a wallpaper in Keira first.")
                     .foregroundStyle(.secondary)
             } else {
-                SettingsActionRow("Select Keira for both Wallpaper and Screen Saver.",
-                          "Open…", "Open Wallpaper Settings…", action: store.openWallpaperSettings)
+                Text("Open Wallpaper, select Keira, then turn on Show as Screen Saver.")
             }
         case .chooseStandalone:
-            SettingsActionRow("Select Keira in Screen Saver Settings.", "Open…",
-                      "Open Screen Saver Settings…", action: store.openScreenSaverSettings)
+            Text("Open Screen Saver and select Keira.")
         case .installStandalone:
-            SettingsActionRow("Screen Saver", "Install", "Install Screen Saver", action: installSaver)
+            EmptyView()
         }
     }
 
     private func statusLabel(_ text: String) -> some View {
-        Label(text, systemImage: "checkmark.circle")
-            .foregroundStyle(.secondary)
-            .font(.callout)
+        HStack(spacing: 5) {
+            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).accessibilityHidden(true)
+            Text(text)
+        }
     }
 
     private func installSaver() {

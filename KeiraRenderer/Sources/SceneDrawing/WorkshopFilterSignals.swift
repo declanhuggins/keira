@@ -120,7 +120,13 @@ extension WorkshopFilter {
             context.fillPath()
         }
         guard let bitmap = context.makeImage() else { throw SceneDrawingError.budget("waveform image") }
-        return f.fit(CIImage(cgImage: bitmap)).composited(over: input)
+        let waveform = f.fit(CIImage(cgImage: bitmap))
+        if oscilloscope, flags["TRANSPARENCY"] != 1 {
+            // The default pass writes color, preserving the source matte.
+            return waveform.applyingFilter("CISourceAtopCompositing",
+                parameters: [kCIInputBackgroundImageKey: input]).cropped(to: f.rect)
+        }
+        return waveform.composited(over: input)
     }
 
     /// Four fixed octaves bound the work independently of the authored count.

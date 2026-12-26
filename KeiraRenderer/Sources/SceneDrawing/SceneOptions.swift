@@ -13,26 +13,32 @@ struct SceneOptions {
     }
 
     static let objectLimit = 128
-    // A consecutive run of identical simple image models only needs one
-    // material. Keep each instance's transform, identifier and paint order.
-    // Count every other record separately, including interleaved labels.
-    // Only explicit non-casters qualify, to bound shadow pass expansion.
+    // Flat instances of a model share artwork even when other layers
+    // intervene. Keep every transform, identifier and draw in paint order.
+    // Effects, surfaces and framebuffer pixels have independent budgets.
     static let recordLimit = objectLimit + 128
-    static func checkRuns(_ objects: [Object], eligible: (Int) -> Bool) throws {
+    static func checkModels(_ objects: [Object], pivots: Set<Int> = [], eligible: (Int) -> Bool) throws {
         guard objects.count > objectLimit else { return }
         let fields: Set<String> = ["id", "name", "image", "parent", "origin", "angles", "scale",
-                                   "size", "visible", "alpha", "color", "castshadow"]
-        var previous: String?
+                                   "size", "visible", "alpha", "color", "castshadow", "parallaxDepth", "effects"]
+        var models = Set<String>()
         var count = 0
         for (index, object) in objects.enumerated() {
-            var model: String?
+            // Sound-only records have their own 16-layer cap. Validated
+            // transform pivots have no surface or depth pass of their own.
+            if pivots.contains(index) { continue }
+            if object["sound"] != nil, object.keys.allSatisfy({
+                ["id", "name", "sound", "playbackmode", "mintime", "maxtime", "muteineditor",
+                 "startsilent", "volume"].contains($0)
+            }) { continue }
             if let path = object["image"] as? String, !path.isEmpty,
                object["castshadow"] as? Bool == false, object["size"] is String,
-               object.keys.allSatisfy(fields.contains), eligible(index) {
-                model = path
+               object.keys.allSatisfy(fields.contains),
+               object["effects"] == nil || (1...4).contains((object["effects"] as? [Object])?.count ?? 0),
+               eligible(index), !models.insert(path).inserted {
+                continue
             }
-            if model == nil || model != previous { count += 1 }
-            previous = model
+            count += 1
         }
         guard count <= objectLimit else { throw SceneDrawingError.budget("objects") }
     }
@@ -96,7 +102,7 @@ struct SceneOptions {
                 guard active.count <= Self.recordLimit else { throw SceneDrawingError.budget("objects") }
             }
         }
-        try Self.checkRuns(active) { _ in true }
+        try Self.checkModels(active) { _ in true }
         selected = active
         dormant = Array(groups.values)
     }

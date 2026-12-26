@@ -174,6 +174,20 @@ final class SceneMediaTests: XCTestCase {
         }
     }
 
+    func testVideoMaterialsUseDesktopTransferOnlyForOrdinarySDR() {
+        let transfer = kCMFormatDescriptionExtension_TransferFunction as String
+        let primaries = kCMFormatDescriptionExtension_ColorPrimaries as String
+        let matrix = kCMFormatDescriptionExtension_YCbCrMatrix as String
+        XCTAssertTrue(SceneVideo.useDesktopTransfer([:]))
+        XCTAssertTrue(SceneVideo.useDesktopTransfer([transfer: kCVImageBufferTransferFunction_ITU_R_709_2,
+                                                    matrix: kCVImageBufferYCbCrMatrix_ITU_R_601_4]))
+        XCTAssertFalse(SceneVideo.useDesktopTransfer([transfer: kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ]))
+        XCTAssertFalse(SceneVideo.useDesktopTransfer([primaries: kCVImageBufferColorPrimaries_P3_D65]))
+        XCTAssertFalse(SceneVideo.useDesktopTransfer([matrix: kCVImageBufferYCbCrMatrix_ITU_R_2020]))
+        XCTAssertFalse(SceneVideo.useDesktopTransfer([kCMFormatDescriptionExtension_ICCProfile as String: Data()]))
+        XCTAssertFalse(SceneVideo.useDesktopTransfer([kCMFormatDescriptionExtension_GammaLevel as String: 2.2]))
+    }
+
     func testMovieInTEXUsesSceneTimeAndLoops() throws {
         let movieURL = folder.appending(path: "colors.mp4")
         try Self.makeMovie(at: movieURL)

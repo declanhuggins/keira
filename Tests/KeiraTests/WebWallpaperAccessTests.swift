@@ -50,6 +50,38 @@ final class WebWallpaperAccessTests: XCTestCase {
         XCTAssertNil(WebServiceRequest.weather(.init(latitude: 90.1, longitude: 0)).url)
     }
 
+    func testSettingsListOnlySupportedWebWallpapersWithSeparatePermissions() throws {
+        try withTemporaryDirectory { root in
+            func project(_ name: String, _ code: String, kind: WallpaperKind = .web) throws -> WallpaperProject {
+                let folder = root.appendingPathComponent(name)
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                let file = folder.appendingPathComponent("index.html")
+                try writeUTF8(code, to: file)
+                return WallpaperProject(id: name, directoryURL: folder, title: name, kind: kind, entryURL: file)
+            }
+            let projects = try [
+                project("Music", "https://lrclib.net/api/search"),
+                project("Offline", "<html></html>"),
+                project("Scene", "https://lrclib.net/api/search", kind: .scene),
+                project("Covers", "wallpaperRegisterMediaThumbnailListener")
+            ]
+            let options = WebWallpaperAccessView.Option.inspect(projects)
+            XCTAssertEqual(options.map(\.id), ["Covers", "Music"])
+            let covers = try XCTUnwrap(options.first?.manifest)
+            let music = try XCTUnwrap(options.last?.manifest)
+            XCTAssertTrue(covers.artwork && !covers.lyrics)
+            XCTAssertTrue(music.lyrics && !music.artwork)
+            XCTAssertNotEqual(covers.key, music.key)
+            let permissions = WebWallpaperAccessView.Permission.allCases
+            XCTAssertEqual(permissions.filter { $0.supports(covers) }, [.artwork])
+            XCTAssertEqual(permissions.filter { $0.supports(music) }, [.lyrics])
+            var multiple = music
+            multiple.weather = true
+            multiple.fonts = ["Example"]
+            XCTAssertEqual(permissions.filter { $0.supports(multiple) }, [.lyrics, .weather, .fonts])
+        }
+    }
+
     func testScopedGrantAndSourceScan() throws {
         let suite = "WebGrantTests-\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

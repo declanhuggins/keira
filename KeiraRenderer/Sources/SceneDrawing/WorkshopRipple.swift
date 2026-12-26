@@ -33,12 +33,14 @@ final class WorkshopRipple {
     /// Cursor input starts at the top left of the display. Image and mask
     /// coordinates start at the bottom left, after undoing layer placement.
     static func project(_ pointer: CGPoint?, output: CGSize, matrix: CGAffineTransform,
-                        size: CGSize, pivot: CGPoint) -> CGPoint? {
+                        size: CGSize, pivot: CGPoint, clipToLayer: Bool = true) -> CGPoint? {
         guard let pointer, (0...1).contains(pointer.x), (0...1).contains(pointer.y),
               size.width > 0, size.height > 0, abs(matrix.a * matrix.d - matrix.b * matrix.c) > 1e-12 else { return nil }
         let local = CGPoint(x: pointer.x * output.width, y: (1 - pointer.y) * output.height).applying(matrix.inverted())
         let point = CGPoint(x: local.x / size.width + pivot.x, y: local.y / size.height + pivot.y)
-        return (0...1).contains(point.x) && (0...1).contains(point.y) ? point : nil
+        // A reveal sprite can still overlap the image when its center
+        // has moved past an edge. A ripple needs an actual contact point.
+        return !clipToLayer || ((0...1).contains(point.x) && (0...1).contains(point.y)) ? point : nil
     }
 
     func apply(_ input: CIImage, frame f: WorkshopFrame, active: Bool, pressed: Bool,

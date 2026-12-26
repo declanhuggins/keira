@@ -61,6 +61,54 @@ final class SceneImageMaterialTests: XCTestCase {
         return bytes
     }
 
+    func testCoastalMotionUsesAuthoredCanvasAtReducedResolution() throws {
+        let rect = CGRect(x: 0, y: 0, width: 320, height: 96)
+        let red = CIImage(color: .red).cropped(to: CGRect(x: 0, y: 0, width: 160, height: 96))
+        let split = red.composited(over: CIImage(color: .blue).cropped(to: rect))
+        let clear = CIImage(color: .clear).cropped(to: rect)
+        let mask = CIImage(color: .white).cropped(to: rect)
+        let motion = try ImageMotion(.cloud, settings: ["speed": 0.25, "amount": 1],
+                                     bindings: Bindings([:]), base: Texture(split))
+        let renderer = try ImageMotionPass()
+        func sample(_ time: Double, mask: CIImage) throws -> [UInt8] {
+            let image = try renderer.apply(motion, time: time, input: split, sources: [1: mask])
+            var bytes = [UInt8](repeating: 0, count: 16)
+            context.render(image, toBitmap: &bytes, rowBytes: 16,
+                           bounds: CGRect(x: 158, y: 48, width: 4, height: 1), format: .RGBA8, colorSpace: nil)
+            return bytes
+        }
+        XCTAssertNotEqual(try sample(0, mask: mask), try sample(2, mask: mask))
+        XCTAssertEqual(try sample(0, mask: clear), try sample(2, mask: clear))
+        XCTAssertThrowsError(try scene("effects/cloud", maps: ["split", "white"], flags: [:], parameters: [:]))
+    }
+
+    func testCoastalRainUsesLayerCoordinatesAndWraps() throws {
+        func alpha(_ phase: Double) throws -> UInt8 {
+            let image = try CoastalMaterial.droplets(phase: phase)
+            XCTAssertEqual(image.extent, CGRect(x: 0, y: 0, width: 418, height: 536))
+            var pixel = [UInt8](repeating: 0, count: 4)
+            context.render(image, toBitmap: &pixel, rowBytes: 4,
+                           bounds: CGRect(x: 330, y: 286, width: 1, height: 1), format: .RGBA8, colorSpace: nil)
+            return pixel[3]
+        }
+        XCTAssertEqual(try alpha(0), 0)
+        XCTAssertGreaterThan(try alpha(0.069), 100)
+        XCTAssertEqual(try alpha(0.069), try alpha(1.069))
+        XCTAssertEqual(try alpha(0.08), 0)
+    }
+
+    func testCoastalAtlasAndEyePreserveTheirLocalBounds() throws {
+        let base = CGRect(x: 0, y: 0, width: 312, height: 144)
+        let white = CIImage(color: .white).cropped(to: base)
+        let iris = CIImage(color: .red).cropped(to: CGRect(x: 0, y: 0, width: 300, height: 270))
+        let lid = CIImage(color: .clear).cropped(to: base)
+        let eye = try CoastalMaterial.eye([white, iris, iris, iris, lid])
+        XCTAssertEqual(eye.extent, base)
+        XCTAssertThrowsError(try CoastalMaterial.eye([white, white, iris, iris, lid]))
+        let atlas = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 1344, height: 240))
+        XCTAssertEqual(CoastalMaterial.clock(atlas, fraction: 0.5).extent, CGRect(x: 0, y: 0, width: 362, height: 168))
+    }
+
     func testInstancedImageUsesItsOwnLocalArtworkWhenMediaIsUnavailable() throws {
         let pass: Object = ["shader": "genericimage2", "textures": ["white.png"], "combos": ["version": 2]]
         let material: Object = ["passes": [pass]]
@@ -136,6 +184,34 @@ final class SceneImageMaterialTests: XCTestCase {
         XCTAssertGreaterThan(try sample(0.1)[0], plain[0])
     }
 
+    func testRayThresholdsUsePointLitImageBeforeCasting() throws {
+        try requireMeshOutput()
+        let color = CIColor(red: 49.0 / 255, green: 49.0 / 255, blue: 49.0 / 255)
+        let art = CIImage(color: color).cropped(to: CGRect(origin: .zero, size: size))
+        try context.writePNGRepresentation(of: art, to: directory.appendingPathComponent("gray.png"), format: .RGBA8,
+                                           colorSpace: XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)))
+        let point: Object = ["light": "lpoint", "origin": "12 12 10.575", "radius": 31.25, "intensity": 6.83]
+        func surface(_ effects: [Object]) throws -> SceneComposition {
+            try scene("genericimage4", maps: ["gray.png"], flags: ["LIGHTING": 1, "REFLECTION": 1],
+                      parameters: [:], lights: [point], effects: effects, ambient: "0.3 0.3 0.3")
+        }
+        let plain = try surface([])
+        let center = try pixel(plain), edge = try pixel(plain, x: 1)
+        // A uniform 49-gray panel falls on opposite sides of the gate
+        // after illumination. Only red receives the extracted highlight.
+        for name in ["shine", "godrays"] {
+            let gate: Object = ["constantshadervalues": ["raythreshold": 0.23, "noiseamount": 0]]
+            let cast: Object = ["constantshadervalues": ["color": "1 0 0", "raylength": 0,
+                                                         "rayintensity": name == "shine" ? 0.1375 : 0.55]]
+            let blur: Object = ["constantshadervalues": ["blurscale": "0 0"]]
+            let image = try surface([["file": "effects/\(name)/effect.json", "passes": [gate, cast, blur, blur, [:]]]])
+            let result = try pixel(image)
+            XCTAssertGreaterThan(Int(result[0]), Int(center[0]) + 20, name)
+            XCTAssertEqual(Int(result[1]), Int(center[1]), accuracy: 2, name)
+            XCTAssertEqual(Int(try pixel(image, x: 1)[0]), Int(edge[0]), accuracy: 2, name)
+        }
+    }
+
     func testPackedEmissionCompetesWithDirectLightAndPreservesAmbient() throws {
         try requireMeshOutput()
         func sample(_ emission: Double, lit: Bool, ambient: String = "0.15 0.15 0.15") throws -> Int {
@@ -158,22 +234,41 @@ final class SceneImageMaterialTests: XCTestCase {
         try requireMeshOutput()
         let url = directory.appendingPathComponent("scene.json")
         try Data("{}".utf8).write(to: url)
+        // A fixed noise map makes the dropout and channel positions repeatable.
+        let gray = CGFloat(128) / 255
+        let noise = CIImage(color: CIColor(red: gray, green: gray, blue: gray))
+            .cropped(to: CGRect(origin: .zero, size: size))
+        let display = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        try context.writePNGRepresentation(of: noise, to: directory.appendingPathComponent("gray.png"),
+                                           format: .RGBA8, colorSpace: display)
         let resources = SceneResources(try SceneArchive(manifestURL: url))
-        let bounds = CGRect(origin: .zero, size: size)
-        let right = CIImage(color: .white).cropped(to: CGRect(x: 12, y: 0, width: 12, height: 24))
+        let bounds = CGRect(x: 0, y: 0, width: 1280, height: 24)
+        let right = CIImage(color: .white).cropped(to: CGRect(x: 640, y: 0, width: 640, height: 24))
         let source = right.composited(over: CIImage(color: .clear).cropped(to: bounds))
-        func sample(_ strength: Double, x: Int) throws -> [UInt8] {
-            let pass: Object = ["constantshadervalues": ["strength": strength, "chromatic": 1, "distortionstrength": 0]]
+        func render(_ strength: Double) throws -> CIImage {
+            let pass: Object = ["textures": [NSNull(), "gray.png"],
+                                "constantshadervalues": ["strength": strength, "chromatic": 1,
+                                                        "distortionstrength": 0, "tracking": 0, "artifacts": 0]]
             let effect = try SurfaceEffect(kind: .vhs, passes: [pass], bindings: Bindings([:]), resources: resources)
-            let result = try effect.apply(to: source, time: 0, spectrum: [], pointer: .zero, previousLayers: [:])
+            return try effect.apply(to: source, time: 0, spectrum: [], pointer: .zero, previousLayers: [:])
+        }
+        func sample(_ result: CIImage, x: Int) -> [UInt8] {
             var rgba = [UInt8](repeating: 0, count: 4)
             context.render(result, toBitmap: &rgba, rowBytes: 4, bounds: CGRect(x: x, y: 12, width: 1, height: 1),
-                           format: .RGBA8, colorSpace: nil)
+                           format: .RGBA8, colorSpace: display)
             return rgba
         }
-        XCTAssertEqual(try sample(0, x: 12), [255, 255, 255, 255])
-        XCTAssertEqual(try sample(1, x: 12), [255, 255, 0, 255])
-        XCTAssertEqual(try sample(1, x: 11), [0, 0, 0, 0])
+        let plain = try render(0), separated = try render(1)
+        XCTAssertEqual(sample(plain, x: 640), [255, 255, 255, 255])
+        XCTAssertEqual(sample(plain, x: 639), [0, 0, 0, 0])
+        // On a 1280-pixel desktop the primary sample moves the edge by
+        // 8.13 pixels. Its coverage also gates the other two channels.
+        XCTAssertEqual(sample(separated, x: 630), [0, 0, 0, 0])
+        XCTAssertEqual(sample(separated, x: 632), [255, 0, 0, 255])
+        let edge = sample(separated, x: 631)
+        XCTAssertEqual(Int(edge[3]), 33, accuracy: 2)
+        XCTAssertEqual(Int(edge[0]), 4, accuracy: 2)
+        XCTAssertEqual(Int(sample(separated, x: 640)[2]), 52, accuracy: 8)
     }
 
     func testImageOpacityOnlyFadesItsOwnPaintWhileGroupOpacityAndVisibilityPropagate() throws {
@@ -279,6 +374,21 @@ final class SceneImageMaterialTests: XCTestCase {
         XCTAssertGreaterThan(try pixel(lit, x: 18, y: 2)[1], 220)
         XCTAssertGreaterThan(try pixel(make(1, []), x: 22, y: 2)[0], 220)
         XCTAssertGreaterThan(try pixel(make(0, [opacity]), x: 22, y: 2)[0], 220)
+    }
+
+    func testLitScrollRetainsOpacityAndSceneCoverage() throws {
+        try requireMeshOutput()
+        let scroll: Object = ["file": "effects/scroll/effect.json",
+                              "passes": [["constantshadervalues": ["speedx": 0.5, "speedy": 0]]]]
+        let graph = try scene("genericimage4", maps: ["split.png"], flags: ["LIGHTING": 1],
+                              parameters: [:], effects: [scroll], ambient: "1 1 1", layerAlpha: 0.5)
+        let red = try pixel(graph, x: 9)
+        let blue = try pixel(graph, at: 1, x: 9)
+        XCTAssertGreaterThan(red[0], 100)
+        XCTAssertGreaterThan(blue[2], 100)
+        XCTAssertGreaterThan(red[1], 100)
+        XCTAssertEqual(red[1], blue[1], accuracy: 2)
+        XCTAssertEqual(blue[0], 0)
     }
 
     func testLitImageBatchPreservesDisplaySpaceFade() throws {
@@ -513,6 +623,50 @@ final class SceneImageMaterialTests: XCTestCase {
         return try scene("genericimage", maps: ["split.png"], flags: [:], parameters: [:], effects: [effect])
     }
 
+    func testRefractingPanelClipsItsChildToTheLocalCapture() throws {
+        let folder = directory.appendingPathComponent("models/util")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let pass: Object = ["shader": "composelayer", "textures": ["_rt_FullFrameBuffer"]]
+        try JSONSerialization.data(withJSONObject: ["passes": [pass]])
+            .write(to: folder.appendingPathComponent("composelayer.json"))
+        let effect: Object = ["file": "effects/refraction/effect.json",
+                              "passes": [Object(), ["textures": [NSNull(), NSNull(), "side.png"],
+                                          "constantshadervalues": ["strength": 0.01]]]]
+        let group: Object = ["id": 2, "image": "models/util/composelayer.json",
+                             "size": "12 8", "origin": "12 12", "effects": [effect]]
+        let objects: [Object] = [["image": "red.png", "size": "24 24"], group,
+                                 ["parent": 2, "image": "white.png", "size": "24 24", "origin": "0 0"]]
+        let scene: Object = ["general": ["orthogonalprojection": ["width": 24, "height": 24]], "objects": objects]
+        let url = directory.appendingPathComponent("scene.json")
+        try JSONSerialization.data(withJSONObject: scene).write(to: url)
+        let graph = try SceneComposition(archive: SceneArchive(manifestURL: url))
+        XCTAssertEqual(try pixel(graph), [255, 255, 255, 255])
+        XCTAssertEqual(try pixel(graph, x: 3), [255, 0, 0, 255])
+        XCTAssertEqual(try pixel(graph, y: 18), [255, 0, 0, 255])
+    }
+
+    func testOversizedCompositionKeepsTintMaskInLayerCoordinates() throws {
+        let folder = directory.appendingPathComponent("models/util")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let pass: Object = ["shader": "composelayer", "textures": ["_rt_FullFrameBuffer"]]
+        try JSONSerialization.data(withJSONObject: ["passes": [pass]])
+            .write(to: folder.appendingPathComponent("composelayer.json"))
+        let paint: Object = ["textures": [NSNull(), "split.png"], "constantshadervalues": ["color": "0 0 0"]]
+        let tint: Object = ["file": "effects/tint/effect.json", "passes": [paint]]
+        let layer: Object = ["image": "models/util/composelayer.json", "size": "24 24",
+                             "origin": "7 12", "scale": "2 2 1", "effects": [tint]]
+        let base: Object = ["image": "white.png", "size": "24 24"]
+        let scene: Object = ["general": ["orthogonalprojection": ["width": 24, "height": 24]],
+                             "objects": [base, layer]]
+        let url = directory.appendingPathComponent("scene.json")
+        try JSONSerialization.data(withJSONObject: scene).write(to: url)
+        let graph = try SceneComposition(archive: SceneArchive(manifestURL: url))
+        // The painted half ends at the layer center (7), even though both
+        // edges of the composition extend beyond the 24-pixel viewport.
+        XCTAssertEqual(try pixel(graph, x: 4), [0, 0, 0, 255])
+        XCTAssertEqual(try pixel(graph, x: 9), [255, 255, 255, 255])
+    }
+
     func testAdjustableCompositionCapturesAndClipsBeforeScrolling() throws {
         let folder = directory.appendingPathComponent("models/util")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -672,7 +826,9 @@ final class SceneImageMaterialTests: XCTestCase {
             XCTAssertGreaterThan(try pixel(neutral, at: time, x: 12)[2], 235)
             XCTAssertGreaterThan(try pixel(neutral, at: time, x: 11)[0], 235)
         }
-        XCTAssertEqual(try pixel(shake(255, 127), at: .pi / 2, x: 10), [0, 0, 255, 255])
+        for y: UInt8 in [0, 1, 127] {
+            XCTAssertEqual(try pixel(shake(255, y), at: .pi / 2, x: 10), [0, 0, 255, 255])
+        }
         XCTAssertGreaterThan(try pixel(shake(127, 32), at: .pi / 2, x: 12)[2], 235)
     }
 
@@ -728,6 +884,24 @@ final class SceneImageMaterialTests: XCTestCase {
         XCTAssertEqual(try pixel(sway, at: .pi / 2, x: 10), [0, 0, 255, 255])
         let noAsset = try movement("foliagesway", settings, ["white.png"])
         XCTAssertEqual(try pixel(noAsset, at: .pi / 2, x: 10), [0, 0, 255, 255])
+    }
+
+    func testFoliageAndPulseSampleNoiseChannelsIndependentlyOfAlpha() throws {
+        let field = CIImage(color: CIColor(red: 1, green: 1, blue: 1, alpha: 0.25))
+            .cropped(to: CGRect(origin: .zero, size: size))
+        try context.writePNGRepresentation(of: field, to: directory.appendingPathComponent("field.png"),
+                                           format: .RGBA8, colorSpace: XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)))
+        let settings: Object = ["speeduv": 1, "strength": 0.95, "phase": 0.5, "ratio": 0.03]
+        let sway = try movement("foliagesway", settings, ["white.png", "field.png"])
+        let opaque = try movement("foliagesway", settings, ["white.png", "white.png"])
+        for x in 6...17 {
+            XCTAssertEqual(try pixel(sway, x: CGFloat(x)), try pixel(opaque, x: CGFloat(x)))
+        }
+        let values: Object = ["amount": 0, "noiseamount": 0.5, "power": 1]
+        let combos: Object = ["PULSEALPHA": 1, "PULSECOLOR": 0]
+        let pulse = try movement("pulse", values, ["field.png"], combos: combos)
+        let reference = try movement("pulse", values, ["white.png"], combos: combos)
+        XCTAssertEqual(try pixel(pulse, x: 6), try pixel(reference, x: 6))
     }
 
     func testReflectionRotatesAfterFlippingAndDefaultsToAdditiveLight() throws {

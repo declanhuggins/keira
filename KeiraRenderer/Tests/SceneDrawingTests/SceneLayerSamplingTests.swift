@@ -9,6 +9,64 @@ import XCTest
 final class SceneLayerSamplingTests: XCTestCase {
     private let context = CIContext(options: [.workingColorSpace: NSNull(), .cacheIntermediates: false])
 
+    func testImageMeshDetailDependsOnProjectionAndFilterOrder() throws {
+        let high = SceneSampling.standard
+        let low = try XCTUnwrap(SceneSampling(tier: .low, maximumDimension: 2048, samples: 1))
+        func filter(_ sampling: SceneSampling, fit: CGFloat = 0.5, stages: Int = 1, warp: Bool = true,
+                    lit: Bool = false, perspective: Bool = true) -> SceneSampling.ImageMeshFilter? {
+            sampling.imageMeshFilter(fitting: fit, stages: stages, warp: warp,
+                                     illuminated: lit, perspective: perspective)
+        }
+        XCTAssertEqual(filter(high)?.detail, 2)
+        XCTAssertEqual(filter(high, stages: 3, lit: true, perspective: false), .illuminatedWarp)
+        XCTAssertEqual(filter(high, stages: 5, warp: false, perspective: false), .shadedPuppet)
+        XCTAssertNil(filter(high, fit: 0.25))
+        XCTAssertNil(filter(high, stages: 2))
+        XCTAssertNil(filter(high, perspective: false))
+        XCTAssertNil(filter(high, warp: false, lit: true))
+        XCTAssertNil(filter(low))
+    }
+
+    func testDepthParallaxProjectsEachScreenDirectionIntoLayerUV() {
+        let point = CGPoint(x: 0.625, y: 0.625)
+        func project(_ transform: CGAffineTransform) -> CGPoint {
+            SceneComposition.depthPointer(point, transform: transform, size: CGSize(width: 320, height: 180))
+        }
+        let offset = CGAffineTransform(translationX: 460, y: 220)
+        XCTAssertEqual(project(offset.scaledBy(x: 2, y: 2)), point)
+        XCTAssertEqual(project(offset.scaledBy(x: -3, y: 3)), CGPoint(x: 0.375, y: 0.625))
+        XCTAssertEqual(project(offset.scaledBy(x: 0, y: 1)), point)
+
+        // Values inferred from displacement at five constant depth levels.
+        let rotated = project(offset.rotated(by: 0.4).scaledBy(x: 3, y: 3))
+        XCTAssertEqual(rotated.x, 0.6287, accuracy: 0.001)
+        XCTAssertEqual(rotated.y, 0.5469, accuracy: 0.001)
+        let stretched = project(offset.rotated(by: 0.2).scaledBy(x: 3, y: 2))
+        XCTAssertEqual(stretched.x, 0.619, accuracy: 0.001)
+        XCTAssertEqual(stretched.y, 0.565, accuracy: 0.001)
+    }
+
+    func testZoomReusesFinerGridWithoutChangingTheGraphBudget() throws {
+        let source = CGRect(x: 0, y: 0, width: 5000, height: 5000)
+        func grid(_ zoom: Double) throws -> CGRect {
+            let sampling = SceneLayerSampling()
+            let side = ceil(zoom * 1800)
+            let target = CGRect(x: 0, y: 0, width: side, height: side)
+            let before = sampling.available
+            let result = try XCTUnwrap(sampling.zoomDetail(source, target: target, scale: 0.36 * zoom,
+                                                           zoom: zoom, stages: 2))
+            XCTAssertTrue(result.contains(target))
+            XCTAssertEqual(before - sampling.available, 3 * Int(result.width * result.height - side * side))
+            return result
+        }
+        XCTAssertEqual(try grid(1.49), try grid(1.48))
+        let sampling = SceneLayerSampling()
+        let before = sampling.available
+        let box = CGRect(x: 0, y: 0, width: 4050, height: 4050)
+        XCTAssertNil(sampling.zoomDetail(source, target: box, scale: 0.81, zoom: 1.001, stages: 8))
+        XCTAssertEqual(sampling.available, before)
+    }
+
     /// Alternating two-pixel bands distinguish a trilinear sample from either
     /// bilinear filtering at the original resolution or a single mip.
     private func stripes() -> CIImage {
@@ -117,6 +175,35 @@ final class SceneLayerSamplingTests: XCTestCase {
             XCTAssertEqual(Double(pixel(image, x: 3, y: 2)[channel]), 128, accuracy: 1)
         }
         XCTAssertEqual(before - sampling.available, 12 * 12 + 6 * 6)
+    }
+
+    func testFractionalMipPlacementRetainsSubpixelEdgeInMetalTexture() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Requires Metal") }
+        let source = CIImage(color: .white).cropped(to: CGRect(x: 64, y: 0, width: 73, height: 56))
+            .composited(over: CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: 137, height: 56)))
+        let transform = CGAffineTransform(translationX: 64.75, y: 10).scaledBy(x: 0.25, y: 0.25)
+        let clip = source.extent.applying(transform).integral
+        let result = SceneLayerSampling().place(source, by: transform, croppedTo: clip,
+                                                pageSize: CGSize(width: 160, height: 64))
+        XCTAssertEqual(result.extent, CGRect(x: 65, y: 10, width: 34, height: 14))
+        let format = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: Int(clip.width),
+                                                            height: Int(clip.height), mipmapped: false)
+        format.usage = [.shaderRead, .shaderWrite, .renderTarget]
+        format.storageMode = .shared
+        let texture = try XCTUnwrap(device.makeTexture(descriptor: format))
+        let buffer = try XCTUnwrap(device.makeCommandQueue()?.makeCommandBuffer())
+        let gpu = CIContext(mtlDevice: device, options: [.workingColorSpace: NSNull()])
+        gpu.render(result, to: texture, commandBuffer: buffer, bounds: clip, colorSpace: CGColorSpaceCreateDeviceRGB())
+        buffer.commit()
+        buffer.waitUntilCompleted()
+        XCTAssertEqual(buffer.status, .completed)
+        var sample = SIMD4<UInt8>.zero
+        // The first pixel center, 64.5, falls outside the translated quad.
+        texture.getBytes(&sample, bytesPerRow: 4, from: MTLRegionMake2D(0, 7, 1, 1), mipmapLevel: 0)
+        XCTAssertEqual(sample.w, 0)
+        texture.getBytes(&sample, bytesPerRow: 4, from: MTLRegionMake2D(16, 7, 1, 1), mipmapLevel: 0)
+        // The edge falls at x=16.75 relative to the integral clip.
+        XCTAssertEqual(Int(sample.x), 64, accuracy: 2)
     }
 
     func testNoScratchForNativeScaleOrOversizedPyramid() {
@@ -248,6 +335,7 @@ final class SceneLayerSamplingTests: XCTestCase {
         XCTAssertEqual(pixel(image, x: 1, y: 2), [255, 0, 0, 255])
         XCTAssertEqual(pixel(image, x: 1, y: 1), [0, 0, 255, 255])
         XCTAssertEqual(pixel(image, x: 2, y: 2), [0, 0, 255, 255])
+        XCTAssertEqual(pixel(image, x: 3, y: 2)[3], 0)
         XCTAssertEqual(budget - sampling.available, 4 * 4)
     }
 

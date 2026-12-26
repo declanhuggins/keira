@@ -7,6 +7,7 @@ final class TemporalBlur {
     private let rate: Track
     private let mask: Texture?
     private let renderer: SurfaceRenderer
+    private var historyPixels = 0
     private var time: Double?
     private var current: CIImage?
     private var history: CIImage?
@@ -20,7 +21,7 @@ final class TemporalBlur {
         let pass = passes[0]
         try pass.rejectActive(["command", "target", "bind"])
         let values = pass["constantshadervalues"] as? Object ?? [:]
-        rate = try bindings.track(values, "rate", Vector(repeating: 0.5))
+        rate = try bindings.track(values, "rate", Vector(repeating: 0.8))
         guard let slots = (pass["textures"] ?? []) as? [Any], slots.count <= 3 else {
             throw SceneDrawingError.invalid("motion trail inputs")
         }
@@ -58,7 +59,9 @@ final class TemporalBlur {
             return image.transformed(by: scale).transformed(by: .init(translationX: rect.minX, y: rect.minY))
         }
         if let history {
-            let retention = pow(rate.at(seconds).x.clamped(to: 0...0.999), 60 * elapsed)
+            // Accumulation rate weights the incoming image. At 1 the
+            // previous image must disappear entirely on the next tick.
+            let retention = pow(1 - rate.at(seconds).x.clamped(to: 0.001...1), 60 * elapsed)
             let mixed = input.applyingFilter("CIDissolveTransition", parameters: [
                 kCIInputTargetImageKey: fit(history), kCIInputTimeKey: retention
             ]).cropped(to: rect)
@@ -68,7 +71,7 @@ final class TemporalBlur {
                 ]).cropped(to: rect)
             } else { result = mixed }
         }
-        current = try renderer.historyImage(result)
+        current = try renderer.historyImage(result, reservation: &historyPixels)
         return result
     }
 }

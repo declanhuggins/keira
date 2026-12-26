@@ -253,10 +253,10 @@ final class DesktopWindowController {
     func setMuted(_ muted: Bool) {
         // Keep the stored choices in sync for windows released by playback policy.
         if let wallpaper = activeWallpaper {
-            activeWallpaper?.muted = muted || wallpaper.presentation.audioVolume <= 0.001
+            activeWallpaper?.muted = wallpaper.presentation.audioMuted(defaultMuted: muted)
         }
         for (id, wallpaper) in displayWallpapers {
-            displayWallpapers[id]?.muted = muted || wallpaper.presentation.audioVolume <= 0.001
+            displayWallpapers[id]?.muted = wallpaper.presentation.audioMuted(defaultMuted: muted)
         }
         for target in rendererTargets(using: activeWallpaper, displayWallpapers: displayWallpapers) {
             guard let window = windows[target.displayID] else { continue }

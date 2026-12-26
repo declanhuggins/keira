@@ -1394,7 +1394,11 @@ final class WallpaperStore {
             startPreparationWorker()
             return
         }
-        applyValidatedProject(project, remember: true)
+        // Once issued, a live switch can reach the desktop even if a newer
+        // selection supersedes it. Keep quick browsing in cancellable preflight.
+        let settleUntil = appliedProjectID != nil && !isApplyingPlaylistSelection
+            ? ContinuousClock.now + .milliseconds(250) : nil
+        applyValidatedProject(project, remember: true, sceneStart: settleUntil)
     }
 
     private func isAppliedOrLoading(_ project: WallpaperProject) -> Bool {
@@ -1497,7 +1501,9 @@ final class WallpaperStore {
         applyValidatedProject(project, remember: remember)
     }
 
-    private func applyValidatedProject(_ project: WallpaperProject, remember: Bool) {
+    private func applyValidatedProject(
+        _ project: WallpaperProject, remember: Bool, sceneStart: ContinuousClock.Instant? = nil
+    ) {
         workshopAcquisition.cancelInstantApply()
         if remember {
             // Neither the bootstrap parser nor a late full scan may restore an
@@ -1513,7 +1519,7 @@ final class WallpaperStore {
                 beginSceneRequest(issued)
                 return
             }
-            startSceneApply(project: project, remember: remember)
+            startSceneApply(project: project, remember: remember, notBefore: sceneStart)
             return
         }
 
@@ -1597,7 +1603,7 @@ final class WallpaperStore {
                 project: project,
                 scaling: presentation(for: project).scaling,
                 frameRate: settings.frameRate.framesPerSecond,
-                muted: settings.muteAudio || presentation(for: project).audioVolume <= 0.001,
+                muted: presentation(for: project).audioMuted(defaultMuted: settings.muteAudio),
                 renderResolutionScale: settings.renderResolutionScale,
                 displayMode: settings.displayMode,
                 allowsInteraction: settings.allowsInteraction,
@@ -1926,7 +1932,9 @@ final class WallpaperStore {
     func muteSettingDidChange() {
         // Audio changes are live, including per-display overrides and providers
         // waiting for their first frame. Reapplying would reset the Scene clock.
-        sceneRuntime.setUserMuted(settings.muteAudio)
+        sceneRuntime.setUserMuted { id in
+            id.flatMap { self.presentationValues[$0]?.muteOverride } ?? self.settings.muteAudio
+        }
         desktopController.setMuted(settings.muteAudio)
     }
 
@@ -1940,17 +1948,13 @@ final class WallpaperStore {
     }
 
     func presentation(for project: WallpaperProject) -> WallpaperPresentation {
-        if let value = presentationValues[project.id] { return value }
-        var value = WallpaperPresentation.default
-        value.scaling = settings.scaling
-        return value
+        presentationValues[project.id]?.resolved(scale: settings.scaling) ?? .inheriting(scale: settings.scaling)
     }
 
     func setPresentation(_ value: WallpaperPresentation, for project: WallpaperProject) {
-        var normalized = value
+        var normalized = value.resolved(scale: settings.scaling)
         normalized.normalize()
-        var baseline = WallpaperPresentation.default
-        baseline.scaling = settings.scaling
+        let baseline = WallpaperPresentation.inheriting(scale: settings.scaling)
         presentationValues[project.id] = normalized == baseline ? nil : normalized
         schedulePresentationPersistence()
 
@@ -1958,9 +1962,9 @@ final class WallpaperStore {
             pictureMonitor?.mode = normalized.pictureMode
             updateNativePresentationIfAvailable(normalized, for: project)
         }
-        let muted = settings.muteAudio || normalized.audioVolume <= 0.001
+        let muted = normalized.audioMuted(defaultMuted: settings.muteAudio)
         if project.kind == .scene {
-            if !sceneRuntime.applyPresentation(normalized, muted: settings.muteAudio, for: project),
+            if !sceneRuntime.applyPresentation(normalized, muted: normalized.muteOverride ?? settings.muteAudio, for: project),
                appliedProjectID == project.id {
                 rendererSettingsDidChange()
             }
@@ -1970,9 +1974,7 @@ final class WallpaperStore {
     }
 
     func resetPresentation(for project: WallpaperProject) {
-        var baseline = WallpaperPresentation.default
-        baseline.scaling = settings.scaling
-        setPresentation(baseline, for: project)
+        setPresentation(.inheriting(scale: settings.scaling), for: project)
     }
 
     func presentationIsModified(for project: WallpaperProject) -> Bool {
@@ -2653,7 +2655,9 @@ final class WallpaperStore {
         notice = nil
     }
 
-    private func startSceneApply(project: WallpaperProject, remember: Bool) {
+    private func startSceneApply(
+        project: WallpaperProject, remember: Bool, notBefore: ContinuousClock.Instant? = nil
+    ) {
         guard settings.enablesExperimentalSceneRuntime else {
             let message = "Enable Scene wallpapers in Settings → Scene Wallpapers first."
             applyLifecycle = .failed(projectID: project.id, message: message)
@@ -2670,7 +2674,11 @@ final class WallpaperStore {
         beginSceneRequest(request)
 
         preparationWorker?.cancel()
-        sceneHandoff.submit { [weak self] in
+        sceneHandoff.submit(preservingLiveScene: appliedProjectID != nil && sceneRuntime.isRunning) { [weak self] in
+            if let notBefore {
+                do { try await Task.sleep(until: notBefore, clock: .continuous) }
+                catch { return }
+            }
             guard let self, !Task.isCancelled else { return }
             let key = self.preparationKey(project)
             let still = self.settings.displayMode == .perDisplay ? nil : key.flatMap { self.preparation.showWhileLoading($0) }
@@ -2701,7 +2709,7 @@ final class WallpaperStore {
                         sceneQualityOptions: self.settings.sceneQualityOptions,
                         renderResolutionScale: self.settings.renderResolutionScale,
                         scaling: self.presentation(for: project).scaling,
-                        muted: self.settings.muteAudio,
+                        muted: self.presentation(for: project).muteOverride ?? self.settings.muteAudio,
                         allowsInteraction: self.settings.allowsInteraction,
                         allowsAudioResponse: self.settings.allowsSceneAudioResponse,
                         allowsSceneScripts: self.settings.allowsSceneScripts,

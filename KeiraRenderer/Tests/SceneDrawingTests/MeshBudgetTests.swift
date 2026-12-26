@@ -84,7 +84,7 @@ final class MeshBudgetTests: XCTestCase {
         return result
     }
 
-    private func composition(_ objects: [Object]) throws -> SceneComposition {
+    private func composition(_ objects: [Object], savedValues: Bool = false) throws -> SceneComposition {
         guard MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("Metal unavailable") }
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -92,9 +92,13 @@ final class MeshBudgetTests: XCTestCase {
         let white = CIImage(color: .white).cropped(to: CGRect(origin: .zero, size: size))
         try context.writePNGRepresentation(of: white, to: directory.appendingPathComponent("base.png"),
                                            format: .RGBA8, colorSpace: XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)))
+        let pass: Object = ["shader": "genericimage4", "textures": ["base.png"], "blending": "translucent",
+                            "depthtest": "disabled", "depthwrite": "disabled"]
+        try JSONSerialization.data(withJSONObject: ["passes": [pass]])
+            .write(to: directory.appendingPathComponent("plane.json"))
         let manifest = directory.appendingPathComponent("scene.json")
         try JSONSerialization.data(withJSONObject: ["objects": objects]).write(to: manifest)
-        return try SceneComposition(archive: SceneArchive(manifestURL: manifest))
+        return try SceneComposition(archive: SceneArchive(manifestURL: manifest), useSavedScriptValues: savedValues)
     }
 
     func testEffectCheckpointStaysOutsideMeshesWhenSeparatorVanishes() throws {
@@ -154,6 +158,31 @@ final class MeshBudgetTests: XCTestCase {
         XCTAssertThrowsError(try composition(objects)) { error in
             guard case SceneDrawingError.budget("mesh passes") = error else { return XCTFail("\(error)") }
         }
+    }
+
+    func testDepthDisabledChildrenKeepTheirPositionAndPaintOrderAcrossBatches() throws {
+        try requireMeshOutput()
+        let plane: Object = ["image": "plane.json", "lighting": true, "color": "0 1 0", "origin": "4 4 3"]
+        let flat: Object = ["image": "plane.json", "color": "1 0 0", "origin": "0 0 -1", "parent": 1]
+        var objects: [Object] = [["id": 1, "empty": true, "origin": "4 4 0"]]
+        for _ in 0..<10 { objects += [plane, flat] }
+        let scene = try composition(objects)
+        XCTAssertEqual(try sample(scene.frame(at: 0, size: size, pointer: nil)), [255, 0, 0, 255])
+    }
+
+    func testDenseMeshBatchesReleaseInputsOnlyAtPermanentSeparators() throws {
+        try requireMeshOutput()
+        let tint = ["file": "effects/tint/effect.json", "passes": [Object()]] as Object
+        let mesh: Object = ["image": "base.png", "lighting": true, "effects": [tint]]
+        let gap: Object = ["image": "base.png", "blending": "screen"]
+        let batch = Array(repeating: mesh, count: 23)
+        let copies = Array(repeating: ["image": "base.png", "castshadow": false, "size": "8 8"] as Object, count: 62)
+        var records = batch + [gap] + batch + [gap] + batch + copies
+        for i in records.indices { records[i]["id"] = i }
+        let scene = try composition(records, savedValues: true)
+        XCTAssertEqual(try sample(scene.frame(at: 0, size: size, pointer: nil))[3], 255)
+        records[23]["alpha"] = 0
+        XCTAssertThrowsError(try composition(records, savedValues: true))
     }
 
     func testProjectedUploadsRetainTheFinerOfTwoAdjacentMipLevels() {

@@ -7,7 +7,6 @@ import SwiftUI
 /// rebuilding the search field and complete toolbar hierarchy.
 private struct ModernTitlebarControlsRevision: Hashable {
   let showsFullToolbar: Bool
-  let isSidebarPresented: Bool
   let isCompactBrowserPresented: Bool
   let isPresentationTransitioning: Bool
   let selectedProjectPositionTitle: String
@@ -64,14 +63,18 @@ struct ContentView: View {
     LibraryShellMetrics.defaultExpandedContentWidth
   )
   @AppStorage("library.compactBrowser.isPresented") private var isCompactBrowserPresented = false
-  @Environment(\.openSettings) private var openSettings
+  @Environment(\.openWindow) private var openWindow
   @State private var freezesExpandedContentWidth = false
   @State private var modernPresentationPhase: ModernLibraryPresentationPhase?
+  @State private var fullScreenState = LibraryWindowModeReporter.FullScreenState()
   @State private var isWindowResizing = false
   @State private var isDividerDragging = false
   @State private var commandDialogs = WallpaperActionDialogs()
+  @State private var creatingCollection = false
   @State private var isToolbarSearchExpanded = false
   @State private var searchGeometry = ToolbarSearchGeometry()
+  @State private var noticeCoversTitle = false
+  @State private var toolbarTitleWidth: CGFloat = 0
   @State private var toolbarLayout = LibraryShellMetrics.NativeToolbarLayout(showsActions: true, titleClearance: .infinity)
   @State private var modernInspectorWidthCache = ModernInspectorWidthCache()
   @State private var frozenModernInspectorWidth: CGFloat?
@@ -111,12 +114,20 @@ struct ContentView: View {
         workshopDiscoveryStore.configureTranslation(configuration)
       }
       .modifier(WallpaperActionPresenter(store: store, dialogs: commandDialogs))
+      .sheet(isPresented: $creatingCollection) {
+        PlaylistEditorView(store: store, playlistID: nil) { id in
+          setCompactBrowserPresented(false)
+          setLibraryDestination(.library)
+          store.selectLibraryPlaylist(id)
+        }
+      }
       .focusedSceneValue(\.libraryCommands, libraryCommands)
       .onChange(of: menuNavigation.library, initial: true) { _, page in
         guard let page else { return }
         menuNavigation.library = nil
         setCompactBrowserPresented(page == .compact)
         setLibraryDestination(page == .discover ? .discover : .library)
+        if page == .discover { workshopDiscoveryStore.showWallpaperBrowser() }
         if page == .playlists { isPlaylistTrayExpanded = true }
         if page == .favorites { store.libraryFilter = .favorites }
       }
@@ -147,9 +158,17 @@ struct ContentView: View {
       collections: $isPlaylistTrayExpanded,
       navigate: { destination in
         setCompactBrowserPresented(false)
+        if destination == .discover { workshopDiscoveryStore.showWallpaperBrowser() }
         setLibraryDestination(destination)
       },
-      openWorkshopItem: openSelectedWorkshopItem
+      openWorkshopItem: openSelectedWorkshopItem,
+      newCollection: { creatingCollection = true },
+      browseCollections: {
+        setCompactBrowserPresented(false)
+        workshopDiscoveryStore.openCollections()
+        setLibraryDestination(.discover)
+      },
+      moveWallpaper: moveWallpaper
     )
   }
 
@@ -211,11 +230,12 @@ struct ContentView: View {
       // which is what made the compact controls clip above the window and the
       // full inspector jump downward on expansion.
       let sidebar = isSidebarPresented ? sidebarWidth : 0
+      let expandedWidth = showsFullModernToolbar ? nil : frozenExpandedContentWidth
       let content: LibraryShellMetrics.ModernTitlebarContent = showsWorkshopDiscovery ? .discover : .library
       libraryWindowContent
         .onGeometryChange(for: LibraryShellMetrics.NativeToolbarLayout.self) { geometry in
           LibraryShellMetrics.nativeToolbarLayout(
-            windowWidth: geometry.size.width, sidebarWidth: sidebar, content: content
+            windowWidth: expandedWidth ?? geometry.size.width, sidebarWidth: sidebar, content: content
           )
         } action: { toolbarLayout = $0 }
         .toolbar(removing: .title)
@@ -231,9 +251,11 @@ struct ContentView: View {
         .toolbar { modernFallbackToolbar }
         .searchable(
           text: activeSearchText,
+          isPresented: $isToolbarSearchExpanded,
           placement: .toolbar,
           prompt: Text(searchPrompt)
         )
+        .focusedSceneValue(\.toolbarSearchIsPresented, $isToolbarSearchExpanded)
     }
   }
 
@@ -249,6 +271,8 @@ struct ContentView: View {
       .background {
         ZStack {
           LibraryWindowModeReporter(
+            fullScreenState: fullScreenState,
+            onCompactAfterExit: { setCompactBrowserPresented(true) },
             isCompact: isCompactBrowserPresented,
             isSidebarPresented: isSidebarPresented,
             isInspectorPresented: isInspectorPresented,
@@ -338,81 +362,83 @@ struct ContentView: View {
   /// hierarchy cannot prevent AppKit from shrinking to compact width.
   private var modernLibraryPresentation: some View {
     GeometryReader { geometry in
-      let compactViewportWidth =
-        freezesExpandedContentWidth
-        ? compactPresentationWidth
-        : geometry.size.width
-
-      ZStack(alignment: .trailing) {
-        if rendersCompactModernContent {
-          modernCompactLibrary(viewportWidth: compactViewportWidth)
-        } else {
-          modernExpandedPresentationLayer
+      // Keep one native inspector alive across window modes. Only the
+      // viewport changes, so scrolling, previews and action state survive.
+      let compactWidth = rendersCompactModernContent
+        ? min(LibraryShellMetrics.maximumInspectorWidth,
+              max(LibraryShellMetrics.minimumModernInspectorWidth, geometry.size.width))
+        : compactTransitionInspectorWidth
+      modernExpandedPresentationLayer(compactWidth: compactWidth)
+        .frame(
+          width: geometry.size.width,
+          height: geometry.size.height,
+          alignment: .trailing
+        )
+        .clipped()
+        .overlay(alignment: .top) {
+          let room = noticeToolbarRoom(windowWidth: geometry.size.width, titleWidth: toolbarTitleWidth)
+          NoticeOverlay(
+            notice: store.notice,
+            dismiss: store.dismissNotice,
+            toolbarRoom: room,
+            roomWithoutTitle: noticeToolbarRoom(windowWidth: geometry.size.width, titleWidth: 0)
+          )
+          .onGeometryChange(for: Bool.self) { proxy in
+            proxy.size.height <= LibraryShellMetrics.unifiedToolbarHeight && proxy.size.width > room
+          } action: { noticeCoversTitle = $0 }
+          .padding(.horizontal, 12)
         }
-      }
-      .frame(
-        width: geometry.size.width,
-        height: geometry.size.height,
-        alignment: .trailing
-      )
-      .clipped()
-      .overlay(alignment: .top) {
-        NoticeOverlay(notice: store.notice, dismiss: store.dismissNotice)
-          .padding(.top, LibraryShellMetrics.unifiedToolbarHeight)
-      }
-      .onAppear {
-        recordViewportWidth(geometry.size.width)
-      }
-      .onChange(of: isWindowResizing ? nil : geometry.size.width) { _, width in
-        if let width { recordViewportWidth(width) }
-      }
+        .onAppear {
+          recordViewportWidth(geometry.size.width)
+        }
+        .onChange(of: isWindowResizing ? nil : geometry.size.width) { _, width in
+          if let width { recordViewportWidth(width) }
+        }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
-    // Let NavigationSplitView own the complete full-size window surface. This
-    // is what allows its native source-pane material and tracking separator to
-    // continue through the transparent titlebar instead of placing a separate
-    // toolbar strip over the sidebar.
+    // Keep the native pane material continuous through the titlebar.
     .ignoresSafeArea(.container, edges: .top)
   }
 
-  private var modernExpandedPresentationLayer: some View {
-    modernNavigationSplitView
-      .frame(
-        width: freezesExpandedContentWidth || isCompactBrowserPresented
-          ? frozenExpandedContentWidth
-          : nil
-      )
-      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
-      .clipped()
+  private func noticeToolbarRoom(windowWidth: CGFloat, titleWidth: CGFloat) -> CGFloat {
+    guard #available(macOS 26, *), store.notice?.automaticDismissalDelay != nil,
+      showsFullModernToolbar, !isLibraryLayoutTransitioning, !isToolbarSearchExpanded,
+      toolbarTitleWidth > 0
+    else { return 0 }
+
+    let metrics = LibraryShellMetrics.self
+    let leading = max(modernTitlebarContentLeadingEdge ?? 0,
+                      metrics.sidebarButtonLeadingEdge + metrics.unifiedToolbarControlDiameter)
+    let history = showsWorkshopDiscovery ? 2 * (metrics.unifiedToolbarControlDiameter + metrics.unifiedToolbarControlSpacing) : 0
+    return metrics.centeredNoticeWidth(
+      windowWidth: windowWidth, titleEnd: leading + history + titleWidth,
+      showsActions: toolbarLayout.showsActions
+    )
   }
 
-  private func modernCompactLibrary(viewportWidth: CGFloat) -> some View {
-    modernCompactBrowserContent
-      .environment(workshopDiscoveryStore)
+  private func modernExpandedPresentationLayer(compactWidth: CGFloat?) -> some View {
+    let sidebar = isSidebarPresented ? sidebarWidth : 0
+    let width = compactWidth.map {
+      max(frozenExpandedContentWidth, sidebar + LibraryShellMetrics.minimumLibraryContentWidth + $0)
+    }
+    return modernNavigationSplitView(compactWidth: compactWidth)
+      .frame(width: width)
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+      .clipped()
       .background {
         WallpaperGridKeyboardMonitor(
           isActive: LibraryNavigationShortcutPolicy.handlesPlainArrow(isCompact: rendersCompactModernContent),
           scope: .compact,
           move: { direction in
             switch direction {
-            case .left: moveInCompactBrowser(-1)
-            case .right: moveInCompactBrowser(1)
+            case .left: moveWallpaper(-1)
+            case .right: moveWallpaper(1)
             case .up, .down: break
             }
           },
           apply: nil
         )
         .frame(width: 0, height: 0)
-      }
-      .frame(width: viewportWidth)
-      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
-      .overlay(alignment: .top) {
-        if #available(macOS 26.0, *) {
-          modernToolbarBackdrop
-            .frame(height: LibraryShellMetrics.unifiedToolbarHeight)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-        }
       }
   }
 
@@ -424,67 +450,36 @@ struct ContentView: View {
     modernPresentationPhase ?? .stable(isCompact: isCompactBrowserPresented)
   }
 
-  @ViewBuilder private var modernCompactBrowserContent: some View {
-    if showsWorkshopDiscovery {
-      SteamWorkshopItemInspectorView(
-        item: workshopDiscoveryStore.selectedItem,
-        library: store,
-        scrollerTopInset: LibraryShellMetrics.modernInspectorScrollerTopInset,
-        contentTopInset: LibraryShellMetrics.modernCompactInspectorContentTopInset
-      )
-      .environment(workshopDiscoveryStore.titleIndex)
-      .background { KeiraSidebarMaterial() }
-    } else {
-      compactLibraryInspector
-    }
-  }
-
-  private var compactLibraryInspector: some View {
-    CompactLibraryBrowserView(
-      store: store,
-      isCompact: true
-    ) {
-      InspectorView(
-        store: store,
-        modernContentTopPadding: LibraryShellMetrics.modernCompactInspectorContentTopInset,
-        modernScrollerTopInset: LibraryShellMetrics.modernInspectorScrollerTopInset,
-        usesSoftTopScrollEdge: true,
-        previewLoadingPolicy: .inspector(
-          isLayoutTransitioning: isLibraryLayoutTransitioning
-        ),
-        previewContinuity: inspectorPreviewContinuity
-      )
-    }
-  }
-
-  private var modernNavigationSplitView: some View {
+  private func modernNavigationSplitView(compactWidth: CGFloat?) -> some View {
     KeiraNativeSplitView(
       isSidebarPresented: $isSidebarPresented,
-      isInspectorPresented: $isInspectorPresented,
+      isInspectorPresented: compactWidth == nil ? $isInspectorPresented : .constant(true),
       sidebarWidth: sidebarWidth,
       minimumSidebarWidth: LibraryShellMetrics.minimumSidebarWidth,
       maximumSidebarWidth: LibraryShellMetrics.maximumSidebarWidth,
       minimumContentWidth: LibraryShellMetrics.minimumLibraryContentWidth,
-      inspectorWidth: resolvedModernInspectorWidth,
-      minimumInspectorWidth: modernInspectorMinimumColumnWidth,
-      maximumInspectorWidth: modernInspectorMaximumColumnWidth,
+      inspectorWidth: compactWidth ?? resolvedModernInspectorWidth,
+      minimumInspectorWidth: compactWidth ?? modernInspectorMinimumColumnWidth,
+      maximumInspectorWidth: compactWidth ?? modernInspectorMaximumColumnWidth,
       sidebarTopSafeAreaInset: LibraryShellMetrics.unifiedToolbarHeight,
       sidebar: AnyView(modernSidebar),
       content: AnyView(modernLibraryColumn.environment(activeTitleIndex)),
       inspector: AnyView(modernInspectorColumn
         .environment(activeTitleIndex)
         .environment(workshopDiscoveryStore)),
-      toolbarBackdrop: nativeToolbarBackdrop,
+      toolbarBackdrop: rendersCompactModernContent ? .material : nativeToolbarBackdrop,
+      showsOnlyInspector: rendersCompactModernContent,
+      pinsInspector: compactWidth != nil,
       onDividerDragChange: { isDividerDragging = $0 },
       onContentLeadingEdgeChange: { leadingEdge in
         modernTitlebarGeometryRelay.updateContentLeadingEdge(leadingEdge)
       },
       onSidebarWidthChange: { width in
-        guard !isSidebarVisibilityTransitioning else { return }
+        guard compactWidth == nil, !isSidebarVisibilityTransitioning else { return }
         storedSidebarWidth = Double(LibraryShellMetrics.sidebarWidth(Double(width)))
       },
       onInspectorWidthChange: { width in
-        guard frozenModernInspectorWidth == nil else { return }
+        guard compactWidth == nil, frozenModernInspectorWidth == nil else { return }
         recordModernInspectorWidth(width)
       },
       onSidebarTransitionCompleted: {
@@ -496,20 +491,12 @@ struct ContentView: View {
     )
   }
 
-  @available(macOS 26.0, *)
-  private var modernToolbarBackdrop: some View {
-    KeiraToolbarMaterial()
-      .overlay { modernPaneTint }
-      .ignoresSafeArea()
-  }
+  @Environment(\.accessibilityReduceTransparency) private var reduceToolbarTransparency
+  @Environment(\.colorSchemeContrast) private var toolbarContrast
 
-  private var nativeToolbarBackdrop: AnyView? {
+  private var nativeToolbarBackdrop: KeiraNativeSplitView.ToolbarBackdrop? {
     if #available(macOS 26.0, *) {
-      return AnyView(
-        modernToolbarBackdrop
-          .allowsHitTesting(false)
-          .accessibilityHidden(true)
-      )
+      return reduceToolbarTransparency || toolbarContrast == .increased ? .material : .diffuse
     }
     return nil
   }
@@ -538,13 +525,10 @@ struct ContentView: View {
           scrollerTopInset: LibraryShellMetrics.modernInspectorScrollerTopInset
         )
       } else {
-        // Match Discover's direct inspector hierarchy. The compact-browser
-        // wrapper clips its child at the pane boundary, which prevents the
-        // trailing content from contributing to the titlebar's automatic
-        // Liquid Glass diffusion even though its SwiftUI background is clear.
         InspectorView(
           store: store,
           modernScrollerTopInset: LibraryShellMetrics.modernInspectorScrollerTopInset,
+          usesSoftTopScrollEdge: rendersCompactModernContent,
           previewLoadingPolicy: .inspector(
             isLayoutTransitioning: isLibraryLayoutTransitioning
           ),
@@ -552,9 +536,18 @@ struct ContentView: View {
         )
       }
     }
+    .safeAreaInset(edge: .bottom, spacing: 0) {
+      if rendersCompactModernContent && !showsWorkshopDiscovery {
+        LibraryStatusBar(store: store, matchesCompactToolbar: true)
+      }
+    }
     .background {
       ZStack {
-        modernPaneTint
+        if rendersCompactModernContent {
+          KeiraSidebarMaterial().ignoresSafeArea(.container, edges: .top)
+        } else {
+          modernPaneTint
+        }
 
         KeiraInspectorDividerOffsetInstaller(
           topInset: LibraryShellMetrics.unifiedToolbarHeight,
@@ -574,6 +567,7 @@ struct ContentView: View {
       filterExpansionState: sidebarFilterExpansionState,
       destination: libraryDestinationBinding
     )
+    .environment(\.sidebarHasDetachedToolbar, fullScreenState.isFullScreen)
     .background {
       ZStack {
         // The hosting controller reserves the unified-toolbar safe area for
@@ -612,9 +606,14 @@ struct ContentView: View {
       if toolbarLayout.titleClearance > 0 {
         ToolbarItem(placement: .navigation) {
           FadingToolbarTitle(
-            title: libraryTitle, subtitle: librarySubtitle, leading: showsWorkshopDiscovery ? 8 : 12,
+            title: libraryTitle, subtitle: librarySubtitle, leading: showsWorkshopDiscovery ? 8 : 18,
             layout: toolbarLayout, search: searchGeometry
           )
+          // Keep the slot occupied so the buttons stay put while a notice uses it.
+          .opacity(noticeCoversTitle ? 0 : 1)
+          .animation(.easeOut(duration: 0.12), value: noticeCoversTitle)
+          .allowsHitTesting(!noticeCoversTitle)
+          .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { toolbarTitleWidth = $0 }
         }
         .sharedBackgroundVisibility(.hidden)
       }
@@ -627,7 +626,6 @@ struct ContentView: View {
       if toolbarLayout.showsActions {
         ToolbarItemGroup(placement: .primaryAction) {
           modernPrimaryAction
-          modernSettingsButton
           modernCompactBrowserButton
           modernInspectorButton
         }
@@ -721,7 +719,6 @@ struct ContentView: View {
   private var modernTitlebarControlsRevision: ModernTitlebarControlsRevision {
     ModernTitlebarControlsRevision(
       showsFullToolbar: showsFullModernToolbar,
-      isSidebarPresented: isSidebarPresented,
       isCompactBrowserPresented: isCompactBrowserPresented,
       isPresentationTransitioning: resolvedModernPresentationPhase.isTransitioning,
       selectedProjectPositionTitle: showsFullModernToolbar ? "" : compactPosition,
@@ -757,11 +754,9 @@ struct ContentView: View {
             }
         }
         .disabled(!workshopDiscoveryStore.canGoBack)
-        .keyboardShortcut("[", modifiers: .command)
         .help("Back")
         Button("Forward", systemImage: "chevron.forward") { workshopDiscoveryStore.goForward() }
           .disabled(!workshopDiscoveryStore.canGoForward)
-          .keyboardShortcut("]", modifiers: .command)
           .help("Forward")
       }
     }
@@ -769,9 +764,9 @@ struct ContentView: View {
 
   private var viewActionsMenu: some View {
     Menu("View Actions", systemImage: "square.grid.3x2") {
-      Toggle("Wallpaper Details", isOn: Binding(
-        get: { isInspectorPresented }, set: setInspectorPresented
-      ))
+      Button(isInspectorPresented ? "Hide Inspector" : "Show Inspector") {
+        setInspectorPresented(!isInspectorPresented)
+      }
       Button("Show Compact Browser") { setCompactBrowserPresented(true) }
         .disabled(!canOpenCompactBrowser || resolvedModernPresentationPhase.isTransitioning)
       Divider()
@@ -779,12 +774,11 @@ struct ContentView: View {
         Button("Open Workshop Page", action: openSelectedWorkshopItem)
           .disabled(workshopDiscoveryStore.selectedItem == nil)
       } else {
-        Toggle("Single-click Apply", isOn: Binding(
+        Toggle("Apply on Single Click", isOn: Binding(
           get: { store.settings.appliesWallpaperOnSelection },
           set: { store.settings.appliesWallpaperOnSelection = $0 }
         ))
       }
-      Button("Settings…", action: presentSettings)
     }
     .help("View Actions")
   }
@@ -820,11 +814,16 @@ struct ContentView: View {
         modernCompactBrowserButton
       }
     } else {
+      ToolbarItem(placement: .navigation) {
+        Button(isSidebarPresented ? "Hide Sidebar" : "Show Sidebar", systemImage: "sidebar.leading") {
+          setSidebarPresented(!isSidebarPresented)
+        }
+        .help(isSidebarPresented ? "Hide sidebar" : "Show sidebar")
+      }
       workshopHistoryControls
       ToolbarItemGroup(placement: .primaryAction) {
         sortMenu
         modernPrimaryAction
-        modernSettingsButton
         modernCompactBrowserButton
         modernInspectorButton
       }
@@ -860,7 +859,7 @@ struct ContentView: View {
       store.settings.appliesWallpaperOnSelection.toggle()
     } label: {
       Label(
-        "Single-click Apply",
+        "Apply on Single Click",
         systemImage: store.settings.appliesWallpaperOnSelection ? "bolt.fill" : "bolt"
       )
       .labelStyle(.iconOnly)
@@ -873,15 +872,6 @@ struct ContentView: View {
     )
     .accessibilityLabel("Apply wallpaper with one click")
     .accessibilityValue(store.settings.appliesWallpaperOnSelection ? "On" : "Off")
-  }
-
-  private var modernSettingsButton: some View {
-    Button(action: presentSettings) {
-      Label("Settings", systemImage: "gearshape")
-        .labelStyle(.iconOnly)
-        .modifier(GroupedToolbarHighlight())
-    }
-    .help("Open Keira Settings")
   }
 
   private var modernDiscoverOpenButton: some View {
@@ -898,11 +888,11 @@ struct ContentView: View {
     Button {
       setInspectorPresented(!isInspectorPresented)
     } label: {
-      Label("Wallpaper Details", systemImage: "sidebar.trailing")
+      Label(isInspectorPresented ? "Hide Inspector" : "Show Inspector", systemImage: "sidebar.trailing")
         .labelStyle(.iconOnly)
         .modifier(GroupedToolbarHighlight())
     }
-    .help(isInspectorPresented ? "Hide wallpaper details" : "Show wallpaper details")
+    .help(isInspectorPresented ? "Hide inspector" : "Show inspector")
   }
 
   private var canOpenCompactBrowser: Bool {
@@ -926,8 +916,7 @@ struct ContentView: View {
       .labelStyle(.iconOnly)
       .modifier(GroupedToolbarHighlight(active: !isRenderedCompact))
     }
-    .disabled(!isRenderedCompact && !canOpenCompactBrowser)
-    .allowsHitTesting(!resolvedModernPresentationPhase.isTransitioning)
+    .disabled(resolvedModernPresentationPhase.isTransitioning || (!isRenderedCompact && !canOpenCompactBrowser))
     .help(
       isRenderedCompact
         ? (showsWorkshopDiscovery ? "Return to Discover" : "Expand to the full wallpaper library")
@@ -948,10 +937,14 @@ struct ContentView: View {
     showsWorkshopDiscovery ? workshopDiscoveryStore.neighbor(1) != nil : store.canSelectNextVisibleProject
   }
 
-  private func moveInCompactBrowser(_ offset: Int) {
+  private func moveWallpaper(_ offset: Int) {
     if showsWorkshopDiscovery {
       if let item = workshopDiscoveryStore.neighbor(offset) {
-        workshopDiscoveryStore.selectedItem = item
+        if isCompactBrowserPresented {
+          workshopDiscoveryStore.selectedItem = item
+        } else {
+          selectDiscoveredItem(item)
+        }
       }
     } else if offset < 0 {
       store.selectPreviousVisibleProject()
@@ -962,7 +955,7 @@ struct ContentView: View {
 
   private var modernPreviousWallpaperButton: some View {
     Button {
-      moveInCompactBrowser(-1)
+      moveWallpaper(-1)
     } label: {
       Label("Previous Wallpaper", systemImage: "chevron.left")
         .labelStyle(.iconOnly)
@@ -975,7 +968,7 @@ struct ContentView: View {
 
   private var modernNextWallpaperButton: some View {
     Button {
-      moveInCompactBrowser(1)
+      moveWallpaper(1)
     } label: {
       Label("Next Wallpaper", systemImage: "chevron.right")
         .labelStyle(.iconOnly)
@@ -1038,6 +1031,16 @@ struct ContentView: View {
     return "\(visible) of \(total) wallpapers"
   }
 
+  // Calculate the endpoint once and skip intermediate column counts.
+  private var paneTransitionWidth: CGFloat? {
+    guard isSidebarVisibilityTransitioning || isInspectorVisibilityTransitioning,
+      let window = fullScreenState.window else { return nil }
+    let sidebar = isSidebarPresented ? sidebarWidth : 0
+    let inspector = isInspectorPresented ? resolvedModernInspectorWidth : 0
+    return max(LibraryShellMetrics.minimumLibraryContentWidth,
+               max(window.frame.width, expandedMinimumContentWidth) - sidebar - inspector)
+  }
+
   @ViewBuilder
   private var libraryColumn: some View {
     VStack(spacing: 0) {
@@ -1051,15 +1054,18 @@ struct ContentView: View {
           },
           onSelect: selectDiscoveredItem
         )
-        .environment(\.workshopLayoutTransitioning, isLibraryLayoutTransitioning)
+        .environment(\.workshopLayoutTransitioning, isLibraryLayoutTransitioning || rendersCompactModernContent)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
       } else {
-        LibraryGridView(
+        LibraryGridViewport(
           store: store,
-          isLiveResizing: isWindowResizing || isDividerDragging
-            || isSidebarVisibilityTransitioning || isInspectorVisibilityTransitioning,
-          isLayoutTransitioning: isLibraryLayoutTransitioning
+          isLiveResizing: isWindowResizing || isDividerDragging,
+          isLayoutTransitioning: rendersCompactModernContent || isLibraryLayoutTransitioning,
+          paneTransitionWidth: paneTransitionWidth
         )
+        // The scroll view needs the full titlebar area for color diffusion.
+        // Its hosting view applies the window's inset to the scroll content.
+        .ignoresSafeArea(.container, edges: .top)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
       }
 
@@ -1144,7 +1150,7 @@ struct ContentView: View {
       !freezesExpandedContentWidth
     else { return }
 
-    guard !isCompactBrowserPresented else { return }
+    guard !isCompactBrowserPresented, !fullScreenState.isFullScreen else { return }
 
     storedExpandedContentWidth = Double(max(viewportWidth, expandedMinimumContentWidth))
   }
@@ -1156,6 +1162,13 @@ struct ContentView: View {
     else { return }
 
     if isPresented {
+      guard !fullScreenState.exitBeforeCompacting() else { return }
+      // During a native fullscreen exit the last geometry callback may
+      // precede didExitFullScreen. Pin the actual restored window, not a
+      // stale fullscreen proposal from scene storage.
+      if let window = fullScreenState.window {
+        storedExpandedContentWidth = Double(window.contentRect(forFrameRect: window.frame).width)
+      }
       if showsWorkshopDiscovery {
         guard canOpenCompactBrowser, let item = workshopDiscoveryStore.selectedItem ?? workshopDiscoveryStore.inspectableItems.first else { return }
         workshopDiscoveryStore.selectedItem = item
@@ -1169,6 +1182,7 @@ struct ContentView: View {
     var modeTransaction = Transaction(animation: nil)
     modeTransaction.disablesAnimations = true
     withTransaction(modeTransaction) {
+      if isPresented { isToolbarSearchExpanded = false }
       compactTransitionInspectorWidth = transitionInspectorWidth
       modernPresentationPhase = isPresented ? .collapsing : .expanding
       isCompactBrowserPresented = isPresented
@@ -1193,11 +1207,7 @@ struct ContentView: View {
       modernPresentationPhase = .stable(isCompact: isCompact)
     }
 
-    // Render the destination hierarchy once at the exact width captured from
-    // the native inspector. Releasing both pins in the same transaction as the
-    // hierarchy swap lets SwiftUI consume AppKit's just-published window width
-    // instead, which can differ by one backing pixel and makes the inspector
-    // content twitch at the end of the compact transition.
+    // Release the width pin after the final native window layout.
     DispatchQueue.main.async {
       guard isCompactBrowserPresented == isCompact,
         resolvedModernPresentationPhase == .stable(isCompact: isCompact)
@@ -1372,7 +1382,7 @@ struct ContentView: View {
   private func presentSettings() {
     if !ApplicationPresentationController.shared.activateExistingWorkspace(.settings) {
       ApplicationPresentationController.shared.prepareToPresentWorkspace()
-      openSettings()
+      openWindow(id: "settings")
     }
   }
 
@@ -1406,6 +1416,7 @@ private struct FadingToolbarTitle: View {
   var body: some View {
     let opacity = layout.titleOpacity(searchWidth: search.width)
     LibraryToolbarTitle(title: title, subtitle: subtitle)
+      .shadow(color: Color(nsColor: .textBackgroundColor).opacity(0.85), radius: 2)
       .padding(.leading, leading)
       .opacity(opacity)
       // Release the native toolbar slot only after the last visible frame.

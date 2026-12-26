@@ -300,15 +300,20 @@ private struct PuppetReader {
             throw SceneDrawingError.invalid("puppet draw ranges")
         }
         var active = Set<Int>()
+        var singleSurface = false
         for _ in 0..<(size / 16) {
             let bone = try word(), flags = try word(), start = try word(), count = try word()
             guard bone < size / 16, flags == 0, start + count <= indexCount, count.isMultiple(of: 3) else {
                 throw SceneDrawingError.invalid("puppet draw range")
             }
             if count > 0 { active.insert(bone) }
+            // A single root range spanning the entire index buffer describes
+            // the surface, not a per-bone table. Joint validation still uses
+            // the actual skeleton, including bones with no separate draw.
+            singleSurface = version == 23 && size == 16 && start == 0 && count == indexCount
         }
         if version >= 23, try word() != 0 { throw SceneDrawingError.unsupported("MDLV submeshes") }
-        return (size / 16, active)
+        return singleSurface ? nil : (size / 16, active)
     }
 
     private mutating func readAttachments(bones: Int) throws -> [String: PuppetModel.Attachment] {

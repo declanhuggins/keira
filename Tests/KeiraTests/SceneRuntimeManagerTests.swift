@@ -1210,8 +1210,20 @@ final class SceneRuntimeManagerTests: XCTestCase {
             }
             store.selectFromPlaylist(project: first)
             try await waitUntil("initial wallpaper") { store.appliedProjectID == first.id }
+            // A quick round trip should never reach the renderer. Allow the main
+            // actor to process the selection before returning to the active scene.
+            store.selectFromPlaylist(project: third)
+            XCTAssertEqual(store.applyingSceneProjectID, third.id)
+            await Task.yield()
+            store.selectFromPlaylist(project: first)
+            XCTAssertEqual(store.applyLifecycle, .active(projectID: first.id))
+            XCTAssertNil(store.applyingSceneProjectID)
+            XCTAssertTrue(switches().isEmpty)
+
+            let selectedAt = ContinuousClock.now
             store.selectFromPlaylist(project: second)
             try await waitUntil("switch issued") { switches().count == 1 }
+            XCTAssertGreaterThanOrEqual(selectedAt.duration(to: .now), .milliseconds(250))
             store.selectFromPlaylist(project: third)
             store.selectFromPlaylist(project: second)
             store.applyFromPlaylistDoubleClick(second)
@@ -1224,6 +1236,11 @@ final class SceneRuntimeManagerTests: XCTestCase {
             try await waitUntil("next switch issued") { switches().last?.contains("/third/") == true }
             store.selectFromPlaylist(project: second)
             XCTAssertEqual(store.applyingSceneProjectID, second.id)
+            // Hold the response beyond the cold-launch grace period. Cancelling
+            // the warm command here would remove the only desktop window.
+            try await Task.sleep(for: .seconds(1))
+            XCTAssertTrue(manager.isRunning)
+            XCTAssertTrue(store.isApplyingScene)
             try writeUTF8("", to: gate)
             try await waitUntil("returned to second wallpaper") { !store.isApplyingScene }
             XCTAssertEqual(store.applyLifecycle, .active(projectID: second.id))

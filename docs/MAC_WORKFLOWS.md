@@ -2,8 +2,10 @@
 
 ## Menu bar
 
-- **File** opens the Wallpaper Editor, imports wallpapers and adds library folders. Select a wallpaper to see its file, Workshop and export actions. With the editor in front, File offers draft commands or **Save Copy to Library** for a packed Scene.
-- **View** switches between Library (⌘1), Discover (⌘2 when enabled) and Favorites (⌘3). Use it to sort, refresh (⌘R), toggle the compact browser (⇧⌘B), or show the sidebar, inspector and collections.
+- **Keira → Settings…** (⌘,) opens Settings. Use ⌘F to search, Return to open the first result, and Escape to clear a query.
+- **File** creates a collection from the current selection (⇧⌘N), opens the Wallpaper Editor (⇧⌘E), imports wallpapers and adds library folders. Select a wallpaper to see its file, Workshop and export actions. With the editor in front, File offers draft commands or **Save Copy to Library** for a packed Scene.
+- **Edit** offers Find for the current browser or Settings. In the editor, use Edit to add, duplicate or delete layers in a draft or Scene.
+- **View** switches between Library (⌘1), Discover (⌘2 when enabled) and Favorites (⌘3). Use it to sort, refresh the current browser (⌘R), toggle the compact browser (⇧⌘B), or show the sidebar, inspector and collections. In Discover, go Back (⌘[) or Forward (⌘]) through browsing history.
 - **Wallpaper** applies and previews the selection, organizes favorites and collections, and controls playback. Select multiple wallpapers for batch actions.
 - **Window → Show Keira Library** returns to an existing library window. **Help** opens the guide, support page and renderer log.
 
@@ -26,7 +28,7 @@ Select a playable Scene and choose **File → Export Scene**. Choose an output f
 
 Select a wallpaper and choose **Wallpaper → Automate**. Review or remove assignments in **Settings → Automation**. Scheduled changes use the ordinary wallpaper application path. They can stop a playing collection. Hidden, filtered, unavailable and disabled Scene projects are skipped.
 
-- Sunrise and sunset use the [NOAA solar equations](https://gml.noaa.gov/grad/solcalc/solareqns.PDF) and manually entered decimal coordinates stored locally. A city center is enough. No location permission is needed. The app evaluates changes about once a minute and after wake.
+- Sunrise and sunset use the [NOAA solar equations](https://gml.noaa.gov/grad/solcalc/solareqns.PDF) with a location saved on this Mac. Choose **Use Current Location** for a one-time approximate location, search Apple Maps for a city, or enter coordinates offline. City searches do not require location permission. The app evaluates changes about once a minute and after wake.
 - Appearance rules follow macOS light and dark appearance while Keira runs. If both triggers change together, daylight has priority.
 - In **System Settings → Focus**, add Keira as a Focus Filter and choose a wallpaper. A Focus overrides Space changes. When Focus ends Keira restores the active Space or previous wallpaper unless another wallpaper was chosen manually.
 - **Assign to This Space Until Quit** uses AppKit's active Space notification and a transparent marker window for this session. It re-applies a wallpaper on desktop changes. It does not change persistent system Space records or render multiple independent desktops simultaneously. Assignments reset on app restart. Test individual monitor setups separately.

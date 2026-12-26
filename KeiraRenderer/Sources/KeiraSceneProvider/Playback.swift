@@ -139,24 +139,31 @@ final class Playback {
                 layer.contentsScale = scale
                 layer.drawableSize = bounds.size
                 layer.colorspace = color
-                let view = NSView(frame: CGRect(origin: .zero, size: frame.size))
-                view.layer = layer
-                view.wantsLayer = true
-                let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
-                window.setFrame(frame, display: false)
-                window.contentView = view
-                window.backgroundColor = .black
-                window.hasShadow = false
-                window.ignoresMouseEvents = true
-                window.hidesOnDeactivate = false
-                window.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
-                window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) - 1)
-                window.isReleasedWhenClosed = false
-                self.window = window
+                window = Self.makeDesktopWindow(frame: frame, layer: layer)
                 self.layer = layer
             }
         }
         if let surface { surfaceOutput = SurfacePresentation(device: device, surface: surface) }
+    }
+
+    static func makeDesktopWindow(frame: CGRect, layer: CAMetalLayer) -> NSWindow {
+        let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        // AppKit otherwise scales even a borderless window on first order-front.
+        window.animationBehavior = .none
+        window.setFrame(frame, display: false, animate: false)
+        let view = NSView(frame: CGRect(origin: .zero, size: frame.size))
+        view.layer = layer
+        view.wantsLayer = true
+        window.contentView = view
+        view.layoutSubtreeIfNeeded()
+        window.backgroundColor = .black
+        window.hasShadow = false
+        window.ignoresMouseEvents = true
+        window.hidesOnDeactivate = false
+        window.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
+        window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) - 1)
+        window.isReleasedWhenClosed = false
+        return window
     }
 
     private static func display(_ identifier: UUID?) -> NSScreen? {

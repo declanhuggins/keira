@@ -235,6 +235,7 @@ final class SteamWorkshopDiscoveryStore {
     private(set) var isLoadingMore = false
     private(set) var errorMessage: String?
     private(set) var refreshRevision = 0
+    @ObservationIgnored private var requestedRefresh: SteamWorkshopDiscoveryQuerySignature?
     var selectedItem: SteamWorkshopItem?
 
     @ObservationIgnored private var keyRevision: Int?
@@ -410,6 +411,10 @@ final class SteamWorkshopDiscoveryStore {
         pendingCreator?.task.cancel()
         pendingCreator = nil
         preparedCreator = nil
+    }
+
+    func showWallpaperBrowser() {
+        if isBrowsingCollections || isViewingCollection || isViewingYear { openCategory(nil) }
     }
 
     func openCollections() { openCategory(.collections) }
@@ -973,7 +978,15 @@ final class SteamWorkshopDiscoveryStore {
     }
 
     func requestRefresh() {
+        requestedRefresh = querySignature
         refreshRevision &+= 1
+    }
+
+    // Only an explicit reload bypasses cached results. A later search or
+    // periodic recommendations update should keep using the normal cache.
+    func consumeRefreshRequest() -> Bool {
+        defer { requestedRefresh = nil }
+        return requestedRefresh == querySignature
     }
 
     /// The app-wide safety preference owns the default rating constraint. When
@@ -1059,6 +1072,7 @@ final class SteamWorkshopDiscoveryStore {
         isLoadingMore = false
         errorMessage = nil
         refreshRevision = 0
+        requestedRefresh = nil
         selectedItem = nil
     }
 

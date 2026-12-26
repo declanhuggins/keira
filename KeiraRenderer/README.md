@@ -49,12 +49,42 @@ the shared per-frame sampling budget. Shake maps encode signed motion in
 red and green. Subsequent maps can control time offset and opacity.
 Ordinary image layers keep mip filtering when scaled down.
 
+At High and Ultra quality, warped image puppets and illuminated planes
+can retain a finer grid through the final mesh projection. Multi-pass
+puppets fitted to a smaller grid avoid a second mip reduction. Small
+screen-space color blends can run on their clipped overlap so a group
+of labels or controls does not force the entire scene to a lower
+resolution. The frame and texture budgets still apply.
+
+For moving image planes, Keira caches a reduction of the decoded still at
+its projected size and applies scroll and perspective as texture coordinates.
+Transparent borders can be omitted from immutable planes. The sampling
+coordinates retain the original pivot and wrap period. Mildly minified
+lit stills keep their linear mip chain, including the two-pixel alignment
+of the first reduction. Cached material masks without reflections need
+only the alpha channel. On wide orthographic planes, water flow and
+shake can use a horizontal strip, with a sampling margin for the next
+warp. The shader keeps the full plane coordinates for masks and motion.
+Particle quads retain their logical dimensions
+when the sampler can use the decoded mip directly.
+
+On Apple GPUs, eligible SDR image batches blend in linear light in tile
+memory and resolve over the existing display canvas. A precise blur with
+subpixel offsets can combine taps in the same bilinear interval before
+sampling. Lanczos2 presentation shares a five-by-five input footprint
+across nine output pixels from 2× and sixteen from 3× in both axes.
+Exact doubling retains its dedicated four-pixel kernel.
+
 Root layers react to their distance from the center of the canvas even at
 zero mouse influence. Children inherit their parent's displacement once.
 Camera shake scales with the shorter canvas dimension and follows the
 authored speed and roughness. Image lighting uses the surface position
 before the camera moves. Lit generic images use authored RGB values for
 diffuse and specular lighting, then return to the linear mesh target.
+On flat SDR `genericimage4` layers with just a color texture, Shine and
+God Rays extract highlights from the lit artwork. The local lighting
+pass uses spare mesh capacity and keeps the light in scene coordinates.
+Reflective materials and packed control maps retain mesh-stage lighting.
 An RGB image embedded in a TEX keeps its channel values even if it carries
 an ICC profile. Standalone images retain their normal color conversion.
 
@@ -101,6 +131,25 @@ aspect-correct or normalized coordinates. The optional mask uses its
 red channel and can be inverted. The older size-based lens layout
 still uses the Core Image approximation.
 
+Swing displaces a feathered band relative to the authored hinge. Shake
+and water flow read static RG88 displacement maps as independent axes.
+Refraction accepts a separate opacity mask and samples the local backdrop
+inside a copied composition. Lens flare uses the authored image height.
+In seven-pass bokeh with a depth mask, the mask controls the blur radius
+in viewport pixels, including on full-resolution image layers. Motion blur
+weights the incoming sample by its accumulation rate. Its history keeps
+native detail within a shared texture budget so narrow highlights can
+still trigger a later Shine effect.
+
+On an SDR display, an export
+with both bloom profiles uses the standard strength and threshold even
+when its fixed HDR strength is zero. Explicit `bloomhdr` settings and
+animated HDR controls retain their own behavior.
+
+Single-repeat scrolling stills can sample a decoded mip directly during
+placement. Lit planes can also apply a following four-corner projection
+in that draw. Masked scrolls and longer chains retain their separate passes.
+
 Depth parallax uses a scalar focus plane and a smoothed pointer. Its higher
 quality modes trace at most 24 or 64 depth samples per pixel. Shine uses
 masked highlights, directional sampling and two blur passes with two
@@ -109,11 +158,34 @@ Use the [matched frame comparison](../docs/WEBSITE_SCENE_PREVIEWS.md#measuring-v
 to check the output against a reference.
 
 Clouds sample two independently scrolling fields with separate repeat
-scales. Smoothness selects a mip level of the supplied or local cloud
-texture. Scenes without a cloud texture use procedural noise. Film grain
-reads packed noise channels independently of transparency. Layer bloom
-preserves the source silhouette, with approximate falloff for the
-multilevel filter.
+scales. The second sample turns a quarter turn. Coverage controls the
+color ramp and the optional alpha output. Smoothness selects a mip level
+of the supplied or local cloud texture. Scenes without a cloud texture
+use procedural noise. Film grain reads packed noise channels independently
+of transparency. VHS uses the same scrolling fields for grain, plus
+tracking, channel offsets and dropout streaks. The timing of individual
+streaks is approximate. Layer bloom preserves the source silhouette, with
+approximate falloff for the multilevel filter.
+
+Minified still images in packed scenes can use an authored half-size PNG
+to preserve translucent detail. Flat layers without effects can request
+this level when loading artwork. Optional levels share a
+32 MiB allowance inside the decoded texture budget. Loose scenes skip
+the reservation. Fractional placement preserves linear interpolation
+at the image boundary and clips padding outside the projected quad.
+
+Light shafts use separate noise, gradient and opacity textures. Corner
+shafts spread to the opposite edges of a square. Direct quads apply beam
+coverage to both color and alpha. Nitro uses two scrolling cloud samples
+to light a narrow band between its thresholds, with separate opacity
+handling for text. Standalone scenes without the stock textures still
+use procedural approximations.
+
+Custom effects can declare up to 24 dependencies matching the material
+and shader files in their local passes. The list cannot load other
+resources. A known interlocking-chain effect uses a fixed Metal distance
+field with up to 80 ray steps per pixel and a 512-pixel long edge.
+Lighting and shadows are approximate.
 
 Custom materials can link a projection-only vertex shader that packs,
 scales or scrolls the primary texture coordinates. This includes editor
@@ -151,9 +223,17 @@ the parent rectangle before filtering, tinting and fading the group. With
 opacity can still anchor visible children. A hidden parent hides the group.
 A scene with animated coverage may begin with a blank frame.
 
-A particle instance rate scales simulation time, including warmup. Slow
-continuous emitters can use the full authored warmup when it covers a
-particle lifetime and scaling it would suppress every initial birth.
+When many overlapping sprites exceed the particle fill budget, the
+presenter can retry on a smaller working surface and scale the result to
+the requested display. The same 960 × 540 area floor applies as for
+framebuffer pressure. Exact-size draws, simulation limits and draw-call
+limits remain strict.
+
+A particle instance rate scales simulation time. Simple continuous
+emitters in desktop exports run their authored warmup before that rate
+takes effect. Timed bursts, turbulent launches and animated clocks
+generally scale warmup with playback. Slow continuous emitters can use
+the full warmup when scaling would suppress an entire generation.
 A zero clock suppresses the initial burst as well as subsequent births. Emitter
 frequency defaults to 10 Hz. Count scales the frequency independently of
 the instantaneous burst. The first periodic birth follows one interval.
@@ -163,13 +243,19 @@ Scripted counts use up to 512 samples per emitter to preserve birth times
 across changes. Older samples combine in pairs, which can shift the ages
 of long-lived particles. Empty control point slots retain their indices.
 Each random particle color uses one interpolation factor across all three
-channels. Grayscale endpoints therefore yield grayscale particles.
+channels. A desktop color picker recenters the random gradient on the
+selected tint. On SDR surfaces, translucent particles saturate overbright
+colors before opacity blending. Independent random launches can still
+differ in position and brightness between recordings.
 
 Large local MP3 and FLAC tracks and selected self-contained MP4 textures
 can use pinned file ranges. The renderer checks container metadata before
 playback and confines reads to 256 KiB chunks inside the selected file or
 package entry. Each stream is limited to 512 MiB. The movie reader keeps
 up to 8 MiB of immutable metadata and accepts a single media payload.
+An in-memory video texture can also carry a self-contained fragmented MP4.
+Each numbered fragment must address contiguous samples inside its own
+following media box. External references and segmented audio stay blocked.
 In-memory Ogg audio requires a local Vorbis decoder. The loader rejects
 chained and multiplexed streams. No external player or codec is fetched.
 

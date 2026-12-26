@@ -1,4 +1,5 @@
 import AppKit
+import CoreImage
 import QuartzCore
 import SwiftUI
 
@@ -22,7 +23,9 @@ struct KeiraNativeSplitView: NSViewControllerRepresentable {
   let sidebar: AnyView
   let content: AnyView
   let inspector: AnyView?
-  var toolbarBackdrop: AnyView? = nil
+  var toolbarBackdrop: ToolbarBackdrop? = nil
+  var showsOnlyInspector = false
+  var pinsInspector = false
 
   var onDividerDragChange: (Bool) -> Void = { _ in }
   var onContentLeadingEdgeChange: (CGFloat) -> Void = { _ in }
@@ -81,6 +84,7 @@ struct KeiraNativeSplitView: NSViewControllerRepresentable {
       sidebarTopSafeAreaInset: sidebarTopSafeAreaInset,
       toolbarBackdrop: toolbarBackdrop
     )
+    controller.setInspectorOnly(showsOnlyInspector, pinned: pinsInspector)
     return controller
   }
 
@@ -95,12 +99,18 @@ struct KeiraNativeSplitView: NSViewControllerRepresentable {
       onSidebarTransitionCompleted: onSidebarTransitionCompleted,
       onInspectorTransitionCompleted: onInspectorTransitionCompleted
     )
+    // The split is pinned throughout a compact window animation. Replacing
+    // all three SwiftUI roots on each window resize defeats that pin.
+    let moving = pinsInspector && !showsOnlyInspector
+    defer { context.coordinator.isResizingToWindowMode = moving }
+    if moving && context.coordinator.isResizingToWindowMode { return }
     controller.updateContent(
       sidebar: sidebar,
       content: content,
       inspector: inspector,
       toolbarBackdrop: toolbarBackdrop
     )
+    controller.setInspectorOnly(showsOnlyInspector, pinned: pinsInspector)
     controller.updateThicknesses(
       sidebarWidth: sidebarWidth,
       minimumSidebarWidth: minimumSidebarWidth,
@@ -117,6 +127,7 @@ struct KeiraNativeSplitView: NSViewControllerRepresentable {
   }
 
   final class Coordinator {
+    var isResizingToWindowMode = false
     private var isSidebarPresented: Binding<Bool>
     private var isInspectorPresented: Binding<Bool>?
     private var onContentLeadingEdgeChange: (CGFloat) -> Void
@@ -222,11 +233,12 @@ struct KeiraNativeSplitView: NSViewControllerRepresentable {
     private var sidebarIsPresented = true
     private var inspectorIsPresented = false
     private var appliesInitialDividerPositions = true
+    private var pinsInspector = false
     private var isAnimatingSidebar = false
     private var isAnimatingInspector = false
     private var sidebarAnimation: SidebarDisplayLinkAnimation?
     private var inspectorAnimation: SidebarDisplayLinkAnimation?
-    private var toolbarBackdrop: AnyView?
+    private var toolbarBackdrop: ToolbarBackdrop?
     private var toolbarBackdropHeight: CGFloat = 0
     private var toolbarBackdropHost: PassthroughHostingView?
 
@@ -264,13 +276,16 @@ struct KeiraNativeSplitView: NSViewControllerRepresentable {
       minimumInspectorWidth: CGFloat?,
       maximumInspectorWidth: CGFloat?,
       sidebarTopSafeAreaInset: CGFloat,
-      toolbarBackdrop: AnyView?
+      toolbarBackdrop: ToolbarBackdrop?
     ) {
       let sidebarPane = TranslatingPaneController(
         edge: .leading,
         topSafeAreaInset: sidebarTopSafeAreaInset
       )
       sidebarPane.rootView = sidebar
+      // Restore collapsed panes at their normal internal width so their
+      // controls are already laid out on the very first opening frame.
+      sidebarPane.usesVisibilityTranslation = !isSidebarPresented
       contentPane.rootView = content
       self.toolbarBackdrop = toolbarBackdrop
       toolbarBackdropHeight = sidebarTopSafeAreaInset
@@ -292,6 +307,8 @@ struct KeiraNativeSplitView: NSViewControllerRepresentable {
 
       let contentItem = NSSplitViewItem(viewController: contentPane)
       contentItem.canCollapse = false
+      // Let the center absorb window size changes without resisting divider drags.
+      contentItem.holdingPriority = NSLayoutConstraint.Priority(249)
       contentItem.minimumThickness = minimumContentWidth
       addSplitViewItem(contentItem)
       self.contentItem = contentItem
@@ -302,6 +319,7 @@ struct KeiraNativeSplitView: NSViewControllerRepresentable {
           topSafeAreaInset: sidebarTopSafeAreaInset
         )
         pane.rootView = inspector
+        pane.usesVisibilityTranslation = !isInspectorPresented
         pane.preferredWidth = inspectorWidth
         pane.view.frame.size.width = inspectorWidth
         // The system `.inspector` behavior retains a private ten-point rail
@@ -333,7 +351,7 @@ struct KeiraNativeSplitView: NSViewControllerRepresentable {
       sidebar: AnyView,
       content: AnyView,
       inspector: AnyView?,
-      toolbarBackdrop: AnyView?
+      toolbarBackdrop: ToolbarBackdrop?
     ) {
       sidebarPane?.rootView = sidebar
       contentPane.rootView = content
@@ -342,6 +360,15 @@ struct KeiraNativeSplitView: NSViewControllerRepresentable {
       }
       self.toolbarBackdrop = toolbarBackdrop
       installOrUpdateToolbarBackdrop()
+    }
+
+    // Hide the hosts, not the NSSplitViewItems. AppKit then leaves the
+    // offscreen dividers in place without exposing those controls to Tab,
+    // VoiceOver or the grid keyboard monitor in compact mode.
+    func setInspectorOnly(_ compact: Bool, pinned: Bool) {
+      pinsInspector = pinned
+      sidebarPane?.setContentHidden(compact)
+      contentPane.setContentHidden(compact)
     }
 
     func updateThicknesses(
@@ -359,7 +386,11 @@ struct KeiraNativeSplitView: NSViewControllerRepresentable {
       sidebarPane?.preferredWidth = sidebarWidth
       contentItem?.minimumThickness = minimumContentWidth
       if let inspectorItem, let inspectorWidth {
-        inspectorItem.maximumThickness = maximumInspectorWidth ?? inspectorWidth
+        let maximum = maximumInspectorWidth ?? inspectorWidth
+        if inspectorItem.minimumThickness > maximum {
+          inspectorItem.minimumThickness = maximum
+        }
+        inspectorItem.maximumThickness = maximum
         inspectorPane?.preferredWidth = inspectorWidth
       }
       updatePaneMinimumThicknesses()
@@ -420,22 +451,24 @@ struct KeiraNativeSplitView: NSViewControllerRepresentable {
       else { return }
       inspectorIsPresented = isPresented
       isAnimatingInspector = true
+      if pinsInspector {
+        finishInspectorTransition()
+        return
+      }
       updatePaneMinimumThicknesses()
       inspectorPane.usesVisibilityTranslation = true
       splitView.layoutSubtreeIfNeeded()
-      let currentPosition = splitView.convert(
-        inspectorPane.view.bounds,
-        from: inspectorPane.view
-      ).minX
+      // The window can grow from the trailing edge during the same
+      // transition. Animate thickness, never a stale absolute x position.
+      let currentWidth = inspectorPane.view.frame.width
       let animation = SidebarDisplayLinkAnimation(
         view: splitView,
         duration: LibraryShellMetrics.paneVisibilityTransitionDuration,
-        startPosition: currentPosition,
-        endPosition: isPresented
-          ? max(0, splitView.bounds.width - requestedInspectorWidth)
-          : splitView.bounds.width
-      ) { [weak self] position in
-        self?.splitView.setPosition(position, ofDividerAt: 1)
+        startPosition: currentWidth,
+        endPosition: isPresented ? requestedInspectorWidth : 0
+      ) { [weak self] width in
+        guard let self else { return }
+        splitView.setPosition(max(0, splitView.bounds.width - width), ofDividerAt: 1)
       } completion: { [weak self] in
         self?.finishInspectorTransition()
       }
@@ -507,7 +540,7 @@ struct KeiraNativeSplitView: NSViewControllerRepresentable {
         ofDividerAt: 0
       )
       updatePaneMinimumThicknesses()
-      sidebarPane?.usesVisibilityTranslation = false
+      sidebarPane?.usesVisibilityTranslation = !sidebarIsPresented
       sidebarPane?.view.layoutSubtreeIfNeeded()
       reportGeometry()
       sidebarTransitionDidComplete?()
@@ -526,13 +559,15 @@ struct KeiraNativeSplitView: NSViewControllerRepresentable {
         )
       }
       updatePaneMinimumThicknesses()
-      inspectorPane?.usesVisibilityTranslation = false
+      inspectorPane?.usesVisibilityTranslation = !inspectorIsPresented
       inspectorPane?.view.layoutSubtreeIfNeeded()
       reportGeometry()
       inspectorTransitionDidComplete?()
     }
 
     private func beginDividerDrag() {
+      sidebarPane?.usesVisibilityTranslation = false
+      inspectorPane?.usesVisibilityTranslation = false
       dividerDragChanged?(true)
       // A real divider drag may intentionally snap a pane all the way closed.
       // Relax the item floors only for that interaction; ordinary window
@@ -623,15 +658,9 @@ struct KeiraNativeSplitView: NSViewControllerRepresentable {
         toolbarBackdropHost = nil
         return
       }
-      if let toolbarBackdropHost {
-        toolbarBackdropHost.rootView = toolbarBackdrop
-      } else {
-        let host = PassthroughHostingView(rootView: toolbarBackdrop)
-        host.sizingOptions = []
-        host.safeAreaRegions = []
-        host.setAccessibilityElement(false)
-        host.wantsLayer = true
-        host.layer?.masksToBounds = true
+      if toolbarBackdropHost?.style != toolbarBackdrop {
+        toolbarBackdropHost?.removeFromSuperview()
+        let host = PassthroughHostingView.make(style: toolbarBackdrop)
         view.addSubview(host, positioned: .above, relativeTo: splitView)
         toolbarBackdropHost = host
       }
@@ -649,10 +678,14 @@ struct KeiraNativeSplitView: NSViewControllerRepresentable {
         width: max(0, view.bounds.width - leadingEdge),
         height: height
       )
-      guard target != toolbarBackdropHost.frame else { return }
+      guard target != toolbarBackdropHost.frame else {
+        toolbarBackdropHost.updateSamplingRegion()
+        return
+      }
       CATransaction.begin()
       CATransaction.setDisableActions(true)
       toolbarBackdropHost.frame = target
+      toolbarBackdropHost.updateSamplingRegion()
       CATransaction.commit()
     }
 
@@ -662,6 +695,10 @@ struct KeiraNativeSplitView: NSViewControllerRepresentable {
   /// hosting view as the split item controller itself.
   final class ContentPaneController: NSViewController {
     private let host = NSHostingController(rootView: AnyView(EmptyView()))
+
+    func setContentHidden(_ hidden: Bool) {
+      if host.view.isHidden != hidden { host.view.isHidden = hidden }
+    }
 
     var rootView: AnyView {
       get { host.rootView }
@@ -738,6 +775,8 @@ struct KeiraNativeSplitView: NSViewControllerRepresentable {
     private let completion: () -> Void
     private var displayLink: CADisplayLink?
     private var startTimestamp: CFTimeInterval?
+    private var elapsed: CFTimeInterval = 0
+    private var lastTimestamp: CFTimeInterval?
 
     init(
       view: NSView,
@@ -770,13 +809,6 @@ struct KeiraNativeSplitView: NSViewControllerRepresentable {
         selector: #selector(displayLinkDidFire(_:))
       )
       self.displayLink = displayLink
-      // Search is already mounted. Include the current event's layout work
-      // in its duration and give AppKit the first display interval immediately.
-      if let timing {
-        startTimestamp = CACurrentMediaTime()
-        let step = min(1, displayLink.duration / duration)
-        applyPosition(startPosition + (endPosition - startPosition) * timing(step))
-      }
       displayLink.add(to: .main, forMode: .common)
     }
 
@@ -784,6 +816,8 @@ struct KeiraNativeSplitView: NSViewControllerRepresentable {
       displayLink?.invalidate()
       displayLink = nil
       startTimestamp = nil
+      lastTimestamp = nil
+      elapsed = 0
     }
 
     @objc private func displayLinkDidFire(_ displayLink: CADisplayLink) {
@@ -791,7 +825,12 @@ struct KeiraNativeSplitView: NSViewControllerRepresentable {
       // from the first available display interval to avoid skipping frames.
       if startTimestamp == nil { startTimestamp = displayLink.timestamp }
       guard let startTimestamp else { return }
-      let elapsed = max(0, displayLink.targetTimestamp - startTimestamp)
+      // After an expensive first layout, avoid consuming the entire
+      // animation in one tick. Bound the extra time for slow displays.
+      let now = displayLink.targetTimestamp
+      let delta = max(0, now - (lastTimestamp ?? startTimestamp))
+      lastTimestamp = now
+      elapsed = max(elapsed + min(delta, 1.0 / 30), now - startTimestamp - 0.10)
       let frame = SidebarAnimationFrame.make(
         elapsed: elapsed,
         duration: duration,
@@ -825,6 +864,10 @@ struct KeiraNativeSplitView: NSViewControllerRepresentable {
     private let topSafeAreaInset: CGFloat
     private let host = NSHostingController(rootView: AnyView(EmptyView()))
     private let clippingView: TranslatingClipView
+
+    func setContentHidden(_ hidden: Bool) {
+      if host.view.isHidden != hidden { host.view.isHidden = hidden }
+    }
 
     var rootView: AnyView {
       get { host.rootView }
@@ -959,7 +1002,7 @@ struct KeiraNativeSplitView: NSViewControllerRepresentable {
       }
     }
     var preferredWidth: CGFloat = 0 {
-      didSet { needsLayout = true }
+      didSet { if oldValue != preferredWidth { needsLayout = true } }
     }
     var usesVisibilityTranslation = false {
       didSet { needsLayout = true }
@@ -999,9 +1042,55 @@ struct KeiraNativeSplitView: NSViewControllerRepresentable {
     }
   }
 
+  enum ToolbarBackdrop { case diffuse, material }
+
   /// Draws the shared toolbar surface above every split pane while allowing
   /// the titlebar controls and pane content beneath it to receive all events.
   final class PassthroughHostingView: NSHostingView<AnyView> {
+    private(set) var style: ToolbarBackdrop = .material
+    private var samplingRegion: CGRect?
+
+    override func viewDidMoveToWindow() {
+      super.viewDidMoveToWindow()
+      updateSamplingRegion()
+    }
+
+    func updateSamplingRegion() {
+      guard style == .diffuse, let layer, layer.backgroundFilters != nil, !bounds.isEmpty else { return }
+      // Backdrop filters sample in window coordinates. Clipping the output
+      // alone still lets the blur pull in tiles just below the titlebar.
+      let region = convert(bounds, to: nil)
+      guard region != samplingRegion else { return }
+      samplingRegion = region
+      layer.setValue(CIVector(cgRect: region), forKeyPath: "backgroundFilters.toolbarRegion.inputRectangle")
+    }
+
+    static func make(style: ToolbarBackdrop) -> PassthroughHostingView {
+      let host = PassthroughHostingView(rootView: AnyView(Color.clear.toolbarBottomSeparator()))
+      host.style = style
+      host.sizingOptions = []
+      host.safeAreaRegions = []
+      host.wantsLayer = true
+      host.layer?.masksToBounds = true
+
+      // A single blur across the cropped strip blends adjacent tiles from
+      // both sibling panes without a separate horizontal filter.
+      if style == .diffuse, let layer = host.layer,
+        let crop = CIFilter(name: "CICrop"),
+        let blur = CIFilter(name: "CIGaussianBlur", parameters: [kCIInputRadiusKey: 32]),
+        let color = CIFilter(name: "CIColorControls", parameters: [kCIInputSaturationKey: 1.32])
+      {
+        // Crop instead of repeating the bottom pixel as a tile enters.
+        // Preserve transparency where the window material shows through.
+        crop.name = "toolbarRegion"
+        layer.backgroundFilters = [crop, blur, color]
+      } else {
+        host.rootView = AnyView(KeiraToolbarMaterial().toolbarBottomSeparator().ignoresSafeArea().accessibilityHidden(true))
+      }
+      return host
+    }
+
+    override func isAccessibilityElement() -> Bool { false }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
   }
 

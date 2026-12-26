@@ -1,7 +1,23 @@
+import SwiftUI
 import XCTest
 @testable import Keira
 
 final class SceneResourceMeterTests: XCTestCase {
+    @MainActor
+    func testUsageHeightIsStableBetweenFirstAndLaterSamples() {
+        func height(_ interval: SceneResourceUsage.Interval?) -> CGFloat {
+            let sample = SceneResourceUsage(id: "A", providerCount: 1, footprintBytes: 1024, interval: interval)
+            return NSHostingView(rootView: SceneUsageRows(usage: sample).frame(width: 420)).fittingSize.height
+        }
+        let initial = height(nil)
+        XCTAssertGreaterThan(initial, 0)
+        for energy in [nil, 75.3] {
+            let sample = SceneResourceUsage.Interval(seconds: 2, cpuPercent: 20,
+                interruptWakeupsPerSecond: 60, energyMillijoules: energy)
+            XCTAssertEqual(height(sample), initial, accuracy: 0.5)
+        }
+    }
+
     private let source = SceneResourceSource(projectID: "A", processID: 32, operationID: UUID())
 
     private func counter(cpu: UInt64, start: UInt64 = 10, energy: UInt64? = nil) -> SceneResourceCounters {

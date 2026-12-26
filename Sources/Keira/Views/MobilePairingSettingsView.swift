@@ -6,6 +6,7 @@ import SwiftUI
 struct MobilePairingSettingsView: View {
     @Bindable var store: WallpaperStore
     @Bindable var companionHost: CompanionHostController
+    @State private var showsManualPairing = false
     @State private var showsPairingToken = false
     @State private var showsRotateConfirmation = false
     @State private var presentedAddressQR: PairingAddressQR?
@@ -44,7 +45,7 @@ struct MobilePairingSettingsView: View {
                             VStack(alignment: .leading, spacing: 12) {
                                 Text("Scan with Keira on iPhone or iPad")
                                     .font(.headline)
-                                Text("In the mobile app, open Settings → Desktop Sync. Keep this code private.")
+                                Text("Open Settings → Desktop Sync on your device. Keep this code private.")
                                     .foregroundStyle(.secondary)
                                     .fixedSize(horizontal: false, vertical: true)
 
@@ -68,10 +69,8 @@ struct MobilePairingSettingsView: View {
                     }
 
                     Section {
-                        DisclosureGroup("Manual pairing and Tailscale") {
-                            Text("If this Mac doesn’t appear nearby, use a trusted private address and your pairing token.")
-                                .foregroundStyle(.secondary)
-
+                        SettingsDisclosureRow(title: "Manual Pairing & Tailscale", isExpanded: $showsManualPairing)
+                        if showsManualPairing {
                             ForEach(manualAddresses, id: \.absoluteString) { address in
                                 LabeledContent(address.host ?? "Address") {
                                     HStack {
@@ -111,9 +110,6 @@ struct MobilePairingSettingsView: View {
                                         .settingsButton()
                                         .disabled(customPairingAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                                 }
-                                Text("Enter your Tailscale Serve or private HTTPS address.")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
                             }
 
                             HStack {

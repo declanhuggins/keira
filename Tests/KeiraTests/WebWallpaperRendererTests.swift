@@ -418,6 +418,17 @@ final class WebWallpaperRendererTests: XCTestCase {
                 """
                 <html><head><style>code { font-family: Georgia; }</style></head>
                 <body id="keira-test">isolated<pre>00000000</pre><code>example</code><script>
+                window.localFacesAtLayout = Array.from(document.fonts, face => face.family);
+                window.numeralWidths = ['condensed', 'normal'].map(stretch => {
+                  const probe = document.createElement('span');
+                  probe.style.cssText = 'position:absolute;white-space:nowrap;font:700 80px/1 Bahnschrift';
+                  probe.style.fontStretch = stretch;
+                  probe.textContent = '0231:456789';
+                  document.body.append(probe);
+                  const width = probe.offsetWidth;
+                  probe.remove();
+                  return width;
+                });
                 window.wallpaperPropertyListener = {
                   setPaused(value) { document.body.dataset.paused = String(value); }
                 };
@@ -467,6 +478,37 @@ final class WebWallpaperRendererTests: XCTestCase {
             ) as? [String]
             XCTAssertTrue(codeFonts?.first?.contains("KeiraMonoFallback") == true)
             XCTAssertEqual(codeFonts?.last, "Georgia")
+            let faces = try await webView.evaluateJavaScript("window.localFacesAtLayout") as? [String]
+            XCTAssertTrue(faces?.contains("Bahnschrift") == true)
+            XCTAssertTrue(faces?.contains("Consolas") == true)
+            let measurements = try await webView.evaluateJavaScript("window.numeralWidths") as? [Int]
+            let widths = try XCTUnwrap(measurements)
+            XCTAssertEqual(widths.count, 2)
+            if let condensed = widths.first, let normal = widths.last {
+                XCTAssertGreaterThan(condensed, 0)
+                XCTAssertLessThan(condensed, normal)
+            }
+            if NSFont(name: "HelveticaNeue-CondensedBold", size: 80) != nil,
+               NSFont(name: "Bahnschrift", size: 80) == nil {
+                // Measure in a DOM line box. Canvas font shorthand can
+                // ignore the condensed stretch requested by the page.
+                let gap = try await webView.evaluateJavaScript("""
+                    (() => {
+                      const span = document.createElement('span');
+                      span.style.cssText = 'position:absolute;white-space:nowrap;font:700 80px/1 Bahnschrift';
+                      span.style.fontStretch = 'condensed';
+                      span.textContent = '00:00';
+                      document.body.append(span);
+                      const actual = span.getBoundingClientRect().width;
+                      span.style.fontFamily = '"Helvetica Neue"';
+                      span.style.fontSize = '75.2px';
+                      const expected = span.getBoundingClientRect().width;
+                      span.remove();
+                      return Math.abs(actual - expected);
+                    })()
+                    """) as? Double
+                XCTAssertLessThan(try XCTUnwrap(gap), 2)
+            }
             let result = try await webView.evaluateJavaScript(
                 "[globalThis.__keiraNetworkIsolation, typeof RTCPeerConnection, typeof webkitRTCPeerConnection, typeof WebTransport, typeof Worker, typeof SharedWorker, globalThis.__keiraAnimationFrameController?.framesPerSecond].join(',')"
             ) as? String
@@ -774,6 +816,25 @@ final class WebWallpaperRendererTests: XCTestCase {
             try string("JSON.stringify(__events)", in: context),
             #"["first:100","next:134"]"#
         )
+    }
+
+    func testRoundedWebFrameTimesKeepCadenceWithoutExceedingCap() throws {
+        let context = try makeAnimationFrameContext(frameRate: 30)
+        try evaluate(
+            """
+            globalThis.__events = [];
+            function step(t) { __events.push(t); requestAnimationFrame(step); }
+            requestAnimationFrame(step);
+            __runNextNativeFrame(100);
+            __runNextTimer(); __runNextNativeFrame(133);
+            __runNextTimer(); __runNextNativeFrame(166);
+            __runNextTimer(); __runNextNativeFrame(199);
+            __runNextNativeFrame(200);
+            __runNextTimer(); __runNextNativeFrame(350);
+            """,
+            in: context
+        )
+        XCTAssertEqual(try string("JSON.stringify(__events)", in: context), "[100,133,166,200,350]")
     }
 
     func testWebBackingScaleLimitsAdvertisedCanvasPixelRatioWithoutChangingViewport() throws {

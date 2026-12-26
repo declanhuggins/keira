@@ -21,7 +21,7 @@ extension SceneArchive {
         } catch SceneInputError.missing where !path.key.hasPrefix("sounds/") {
             data = try read(ResourcePath("sounds/" + path.name), limit: limit)
         }
-        if LocalMovie.hasSignature(data) { return try LocalMovie.validated(data) }
+        if LocalMovie.hasSignature(data) { return try LocalMovie.validated(data, allowFragments: false) }
         if data.starts(with: "OggS".utf8) {
             guard SceneVorbis.available else { throw SceneInputError.unsupported("system Vorbis decoder") }
             try SceneVorbis.validate(data)
@@ -58,25 +58,26 @@ extension SceneArchive {
 }
 
 /// Only self-contained ISO media. Reject external data references and movie
-/// redirects before AVFoundation sees the file. Fragmented streams, playlists,
+/// redirects before AVFoundation sees the file. Playlists,
 /// compressed headers and reference aliases are outside this offline subset.
 enum LocalMovie {
     static func hasSignature(_ data: Data) -> Bool {
         data.dropFirst(4).starts(with: "ftyp".utf8)
     }
 
-    static func validated(_ data: Data) throws -> Data {
-        try inspect(data)
+    static func validated(_ data: Data, allowFragments: Bool = true) throws -> Data {
+        try inspect(data, allowFragments: allowFragments)
         return data.startIndex == 0 ? data : data.withUnsafeBytes { Data($0) }
     }
 
     /// For a range-backed movie, only one top-level mdat payload may have
     /// been omitted. Validate its original header and the complete metadata.
-    static func inspect(_ data: Data, omitted: Range<Int>? = nil) throws {
+    static func inspect(_ data: Data, omitted: Range<Int>? = nil, allowFragments: Bool = false) throws {
         guard hasSignature(data), data.count <= SceneArchive.resourceLimit else {
             throw SceneInputError.malformed("media header")
         }
         try data.withUnsafeBytes { (buffer: UnsafeRawBufferPointer) in
+            var fragments = MovieFragments()
             var count = 0
             var verified = omitted == nil
             let invalid = SceneInputError.malformed("local media box")
@@ -112,10 +113,18 @@ enum LocalMovie {
                     }
                     guard size >= header, size <= available else { throw invalid }
                     let body = cursor + header..<cursor + size
+                    if fragments.pending && tag != "mdat" { throw invalid }
                     switch tag {
-                    case "moof", "mvex", "rmra", "cmov", "rdrf", "sidx":
+                    case "mvex", "moof":
+                        guard allowFragments, omitted == nil,
+                              tag == "mvex" ? parent == "moov" : (parent == "file" && required) else {
+                            throw SceneInputError.unsupported("movie fragment")
+                        }
+                        try fragments.read(tag, body: body, start: cursor, boxes: &count, word: word)
+                    case "rmra", "cmov", "rdrf", "sidx":
                         throw SceneInputError.unsupported("fragmented or referenced media")
                     case "mdat" where parent == "file":
+                        if fragments.declared { try fragments.consume(body) }
                         payload = payload || !body.isEmpty
                     case "dref" where parent == "dinf":
                         // FullBox + count + one local, empty URL record.
@@ -136,6 +145,7 @@ enum LocalMovie {
                 guard required, parent != "file" || payload else { throw invalid }
             }
             try boxes(in: 0..<data.count, parent: "file")
+            try fragments.finish()
             guard verified else { throw invalid }
         }
     }
