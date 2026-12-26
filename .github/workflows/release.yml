@@ -6,6 +6,10 @@ on:
         description: Version without the v prefix, for example 0.1.0
         required: true
         type: string
+      create_draft:
+        description: Create a GitHub draft after verification (leave off for a full notarization rehearsal)
+        type: boolean
+        default: false
       include_updates:
         description: Include Sparkle and its third-party components for signed automatic updates
         type: boolean
@@ -20,7 +24,7 @@ jobs:
     if: github.ref == 'refs/heads/main' && github.repository == 'declanhuggins/keira'
     uses: ./.github/workflows/check.yml
 
-  draft:
+  distribution:
     needs: checks
     runs-on: xcode-27
     timeout-minutes: 75
@@ -35,6 +39,12 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Verify the signing runner
+        env:
+          KEIRA_RUNNER: ${{ runner.environment }}
+        run: |
+          [[ "$KEIRA_RUNNER" == github-hosted && "$(uname -m)" == arm64 ]] ||
+            { echo 'Signing requires a GitHub-hosted Apple silicon runner.' >&2; exit 1; }
       - name: Check the version, published feed and draft releases
         env:
           GH_TOKEN: ${{ github.token }}
@@ -74,14 +84,25 @@ jobs:
           security list-keychains -d user -s "$kc"
           unset CERTIFICATE CERTIFICATE_PASSWORD NOTARY_KEY password
           export KEIRA_SIGNING_IDENTITY="$(security find-identity -v -p codesigning "$kc" | awk -F'"' '/"Developer ID Application:/ {print $2}')"
+          [[ -n "$KEIRA_SIGNING_IDENTITY" && "$KEIRA_SIGNING_IDENTITY" != *$'\n'* ]] ||
+            { echo 'Expected exactly one valid Developer ID Application identity.' >&2; exit 1; }
+          xcrun notarytool history --key "$NOTARY_KEY_FILE" --key-id "$NOTARY_KEY_ID" \
+            --issuer "$NOTARY_ISSUER_ID" --output-format json >/dev/null
           ./script/release.sh "$VERSION"
+      - name: Verify archives and record notarization
+        run: |
+          set -euo pipefail
+          cd "dist/release-$VERSION"
+          shasum -a 256 -c SHA256SUMS
+          submission=$(plutil -extract id raw ../notary-result.json)
+          echo "Keira $VERSION at $GITHUB_SHA passed Gatekeeper. Apple submission $submission." >> "$GITHUB_STEP_SUMMARY"
       - name: Create a draft for manual review
+        if: inputs.create_draft
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           cd "dist/release-$VERSION"
-          shasum -a 256 -c SHA256SUMS
           artifacts=("Keira-$VERSION-macOS-arm64.zip" "Keira-$VERSION-source.tar.gz" SHA256SUMS)
           if [[ "$KEIRA_WITH_SPARKLE" == 1 ]]; then artifacts+=(appcast.xml); fi
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"

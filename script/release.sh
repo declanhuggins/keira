@@ -53,12 +53,18 @@ xcrun notarytool submit dist/notarization.zip --wait --key "$NOTARY_KEY_FILE" \
   --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER_ID" --output-format json > dist/notary-result.json
 [[ "$(plutil -extract status raw dist/notary-result.json)" == Accepted ]] || { cat dist/notary-result.json >&2; exit 1; }
 xcrun stapler staple "$app"
+# The signing job uses umask 077 for secrets. Only the shipped bundle should
+# be readable and traversable by other accounts in /Applications.
+chmod -RP a+rX "$app"
 xcrun stapler validate "$app"
 spctl --assess --type execute --verbose=4 "$app"
 ditto -c -k --sequesterRsrc --keepParent "$app" "$archive"
 # Verify the bytes a user will extract after stapling.
 unpacked=$(mktemp -d "$PWD/dist/verification.XXXXXXXX")
 ditto -x -k "$archive" "$unpacked"
+inaccessible=$(find "$unpacked/Keira.app" \
+  \( -type d ! -perm -055 -o -type f ! -perm -044 -o -type f -perm -100 ! -perm -011 \) -print)
+[[ -z "$inaccessible" ]] || { echo "Inaccessible release files: $inaccessible" >&2; exit 1; }
 codesign --verify --deep --strict "$unpacked/Keira.app"
 xcrun stapler validate "$unpacked/Keira.app"
 spctl --assess --type execute --verbose=4 "$unpacked/Keira.app"
