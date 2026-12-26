@@ -309,7 +309,9 @@ private struct KeiraWorkspaceCommands: Commands {
                 if let project = selection {
                     Divider()
                     WallpaperFileActions(store: store, project: project)
-                    if store.selectedProjectCanApply { SceneExportMenu(store: store, project: project) }
+                } else if browsingLibrary, store.selectedProjectIDs.count > 1 {
+                    Divider()
+                    WallpaperSelectionFileActions(store: store, projects: store.selectedProjects)
                 } else if let library, library.discovery?.selectedItem != nil {
                     Divider()
                     Button("Open in Steam Workshop", action: library.openWorkshopItem)
@@ -365,7 +367,7 @@ private struct KeiraWorkspaceCommands: Commands {
         CommandMenu("Wallpaper") {
             if let library, browsingLibrary, store.selectedProjectIDs.count > 1 {
                 WallpaperSelectionActions(store: store, projectIDs: store.selectedProjects.map(\.id),
-                                          dialogs: library.dialogs)
+                                          dialogs: library.dialogs, includesFiles: false)
             } else if browsingLibrary {
                 Button("Apply as Wallpaper") { store.applySelectedWallpaper() }
                     .keyboardShortcut(.return)

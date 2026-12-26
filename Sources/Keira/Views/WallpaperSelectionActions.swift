@@ -90,7 +90,7 @@ struct WallpaperSelectionActions: View {
   let store: WallpaperStore
   let projectIDs: [String]
   let dialogs: WallpaperActionDialogs
-  var inMenu = true
+  var includesFiles = true
 
   var body: some View {
     let projects = projectIDs.compactMap(store.project(withID:))
@@ -101,7 +101,6 @@ struct WallpaperSelectionActions: View {
             let id = project.workshopID, WorkshopLinks(id) != nil else { return nil }
       return id
     }
-    let links = projects.compactMap { $0.workshopID ?? $0.sourceWorkshopID }.filter { WorkshopLinks($0) != nil }
     let session = SteamWorkshopSubscriptionMenuState.shared
     let candidates = session.unsubscribeTargets(workshop)
 
@@ -135,10 +134,30 @@ struct WallpaperSelectionActions: View {
       }
       .disabled(!store.playlistsAreEditable)
     }
-    Divider()
-    if inMenu {
-      WallpaperSharingActions(store: store, projects: projects)
+    if includesFiles {
+      Divider()
+      WallpaperSelectionFileActions(store: store, projects: projects)
     }
+    if !candidates.isEmpty && SteamWorkshopCredentials.shared.hasAPIKey {
+      Divider()
+      Button(dialogs.checkingSubscriptions ? "Checking Subscriptions…" : "Unsubscribe from Workshop…",
+             systemImage: "minus.circle", role: .destructive) {
+        dialogs.prepareUnsubscribe(store: store, candidates: candidates, selectionCount: projectIDs.count, session: session)
+      }
+      .disabled(dialogs.checkingSubscriptions || !SteamWorkshopCredentials.shared.hasAPIKey)
+    }
+  }
+}
+
+struct WallpaperSelectionFileActions: View {
+  let store: WallpaperStore
+  let projects: [WallpaperProject]
+
+  var body: some View {
+    let projectIDs = projects.map(\.id)
+    let links = projects.compactMap { $0.workshopID ?? $0.sourceWorkshopID }.filter { WorkshopLinks($0) != nil }
+    WallpaperSharingActions(store: store, projects: projects)
+    Divider()
     Button("Show in Finder", systemImage: "folder") {
       NSWorkspace.shared.activateFileViewerSelecting(projects.map(\.directoryURL))
     }
@@ -155,14 +174,6 @@ struct WallpaperSelectionActions: View {
         }
         Button("Workshop IDs (\(links.count))") { copyMenuText(links.joined(separator: "\n")) }
       }
-    }
-    if !candidates.isEmpty && SteamWorkshopCredentials.shared.hasAPIKey {
-      Divider()
-      Button(dialogs.checkingSubscriptions ? "Checking Subscriptions…" : "Unsubscribe from Workshop…",
-             systemImage: "minus.circle", role: .destructive) {
-        dialogs.prepareUnsubscribe(store: store, candidates: candidates, selectionCount: projectIDs.count, session: session)
-      }
-      .disabled(dialogs.checkingSubscriptions || !SteamWorkshopCredentials.shared.hasAPIKey)
     }
   }
 }
@@ -187,7 +198,7 @@ struct WallpaperSelectionInspector: View {
       }
       SelectionPreviewStrip(projects: projects, contentRevision: store.libraryContentGeneration)
       VStack(alignment: .leading, spacing: 3) {
-        WallpaperSelectionActions(store: store, projectIDs: projects.map(\.id), dialogs: dialogs, inMenu: false)
+        WallpaperSelectionActions(store: store, projectIDs: projects.map(\.id), dialogs: dialogs)
       }
       .buttonStyle(SelectionActionButtonStyle())
       .menuStyle(SelectionActionMenuStyle())

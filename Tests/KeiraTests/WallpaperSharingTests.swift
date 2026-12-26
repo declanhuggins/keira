@@ -7,6 +7,19 @@ import XCTest
 final class WallpaperSharingTests: XCTestCase {
     private let fm = FileManager.default
 
+    func testExportOptionsOnlyOfferSceneToolsForOneScene() {
+        let root = FileManager.default.temporaryDirectory
+        let scene = WallpaperProject(id: "scene", directoryURL: root, title: "Scene", kind: .scene)
+        let video = WallpaperProject(id: "video", directoryURL: root, title: "Video", kind: .video)
+        let secondScene = WallpaperProject(id: "other", directoryURL: root, title: "Other", kind: .scene)
+        XCTAssertNil(WallpaperExportOptions([]))
+        XCTAssertEqual(WallpaperExportOptions([scene]), .scene(scene))
+        XCTAssertEqual(WallpaperExportOptions([video]), .file)
+        XCTAssertEqual(WallpaperExportOptions([scene, video]), .files)
+        XCTAssertEqual(WallpaperExportOptions([video, scene]), .files)
+        XCTAssertEqual(WallpaperExportOptions([scene, secondScene]), .files)
+    }
+
     private func png() throws -> Data {
         let rep = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 64, pixelsHigh: 64,
             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,

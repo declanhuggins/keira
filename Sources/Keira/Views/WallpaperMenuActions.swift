@@ -56,11 +56,13 @@ struct WallpaperFileActions: View {
 
   var body: some View {
     if project.supportsEditorCopy {
-      Button("Edit a Copy…", systemImage: "square.and.pencil") {
+      Button("Edit in Wallpaper Editor…", systemImage: "square.and.pencil") {
         WallpaperEditorWindowController.shared.show(store: store, editing: project)
       }
+      .help("Edit a separate copy. The original wallpaper stays unchanged.")
     }
     WallpaperSharingActions(store: store, projects: [project])
+    Divider()
     Button("Show in Finder", systemImage: "folder") { store.reveal(project) }
     if let id = project.workshopID, let links = WorkshopLinks(id) {
       Menu("Steam Workshop", systemImage: "storefront") {
@@ -83,13 +85,6 @@ struct WallpaperFileActions: View {
       Divider()
       Button("Wallpaper Identifier") { store.copyIdentifier(for: project) }
       Button("File Path") { store.copyPath(for: project) }
-    }
-    if project.kind == .scene {
-      Divider()
-      Button(store.isUnpacking ? "Unpacking…" : "Unpack Scene Package…", systemImage: "shippingbox") {
-        store.unpackScene(project)
-      }
-      .disabled(store.isUnpacking)
     }
   }
 }
@@ -152,17 +147,69 @@ struct WallpaperAutomationMenu: View {
   }
 }
 
-struct SceneExportMenu: View {
+/// A batch exports one portable file per item. Scene rendering and unpacking
+/// always target a single wallpaper, never the first item in a selection.
+enum WallpaperExportOptions: Equatable {
+  case file
+  case files
+  case scene(WallpaperProject)
+
+  init?(_ projects: [WallpaperProject]) {
+    guard let first = projects.first else { return nil }
+    if projects.count > 1 { self = .files }
+    else if first.kind == .scene { self = .scene(first) }
+    else { self = .file }
+  }
+}
+
+struct WallpaperSharingActions: View {
+  let store: WallpaperStore
+  let projects: [WallpaperProject]
+
+  var body: some View {
+    if let options = WallpaperExportOptions(projects) {
+      Button("Share…", systemImage: "square.and.arrow.up") {
+        WallpaperSharing.begin(projects, store: store, save: false)
+      }
+      if case .scene(let project) = options {
+        Menu("Export", systemImage: "square.and.arrow.down") {
+          Button("Wallpaper File…", systemImage: "doc.zipper", action: exportFiles)
+          Divider()
+          SceneExportActions(store: store, project: project)
+        }
+      } else {
+        Button(options == .file ? "Export Wallpaper File…" : "Export Wallpaper Files…",
+               systemImage: "square.and.arrow.down", action: exportFiles)
+      }
+    }
+  }
+
+  private func exportFiles() {
+    WallpaperSharing.begin(projects, store: store, save: true)
+  }
+}
+
+private struct SceneExportActions: View {
   let store: WallpaperStore
   let project: WallpaperProject
 
   var body: some View {
-    if project.kind == .scene {
-      Menu("Export Scene", systemImage: "square.and.arrow.up") {
-        Button("Live Photo…") { SceneMovieExport.choose(.livePhoto, project: project, store: store) }
-        Button("Android Video…") { SceneMovieExport.choose(.android, project: project, store: store) }
+    let playable = store.selectedProjectID == project.id ? store.selectedProjectCanApply : project.canApply
+    Group {
+      Button("Live Photo…", systemImage: "livephoto") {
+        SceneMovieExport.choose(.livePhoto, project: project, store: store)
       }
-      .disabled(!store.settings.enablesExperimentalSceneRuntime)
+      Button("Android Video…", systemImage: "film") {
+        SceneMovieExport.choose(.android, project: project, store: store)
+      }
+    }
+    .disabled(!playable || !store.settings.enablesExperimentalSceneRuntime)
+    if let package = project.scenePackageURL, FileManager.default.fileExists(atPath: package.path) {
+      Divider()
+      Button(store.isUnpacking ? "Unpacking…" : "Unpack Scene Package…", systemImage: "shippingbox") {
+        store.unpackScene(project)
+      }
+      .disabled(store.isUnpacking)
     }
   }
 }

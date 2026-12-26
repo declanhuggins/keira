@@ -737,6 +737,7 @@ struct LibraryGridView: View {
   private func projectContextMenu(for project: WallpaperProject) -> some View {
     let projectIDs = store.selectedProjectIDs(including: project)
     let selectedCount = projectIDs.count
+    let canApply = project.canApply
     let lifecycleIsActive =
       store.applyLifecycle.projectID == project.id
       && store.applyLifecycle.isActive
@@ -755,13 +756,12 @@ struct LibraryGridView: View {
     ) {
       store.applyManually(project: project, remember: true)
     }
-    .disabled(!project.canApply)
-    if selectedCount == 1 && project.canApply {
+    .disabled(!canApply)
+    if selectedCount == 1 && canApply {
       Button("Preview in New Window", systemImage: "macwindow.on.rectangle") {
         WallpaperPreview.show(project, store: store)
       }
       WallpaperAutomationMenu(store: store, project: project)
-      SceneExportMenu(store: store, project: project)
     }
 
     Divider()

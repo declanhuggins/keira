@@ -2,20 +2,6 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-struct WallpaperSharingActions: View {
-    let store: WallpaperStore
-    let projects: [WallpaperProject]
-
-    var body: some View {
-        Button("Share…", systemImage: "square.and.arrow.up") {
-            WallpaperSharing.begin(projects, store: store, save: false)
-        }
-        Button("Save a Copy…", systemImage: "square.and.arrow.down") {
-            WallpaperSharing.begin(projects, store: store, save: true)
-        }
-    }
-}
-
 @MainActor
 extension WallpaperStore {
     func importWallpaperArchives(_ urls: [URL]) {
@@ -203,10 +189,11 @@ final class WallpaperSharing: NSObject, @preconcurrency NSSharingServicePickerDe
             open.canChooseDirectories = true
             open.canChooseFiles = false
             open.canCreateDirectories = true
-            open.prompt = "Save Copies"
             open.message = "Choose a folder for \(items.count) wallpapers."
             panel = open
         }
+        panel.prompt = "Export"
+        panel.title = items.count == 1 ? "Export Wallpaper File" : "Export Wallpaper Files"
         let format = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 300, height: 28))
         format.setAccessibilityLabel("File format")
         format.addItems(withTitles: ["Keira Wallpaper (.keirawallpaper)", "ZIP Archive (.zip)"])
