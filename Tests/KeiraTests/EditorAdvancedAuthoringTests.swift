@@ -141,7 +141,7 @@ final class EditorAdvancedAuthoringTests: XCTestCase {
 
 extension EditorAdvancedAuthoringTests {
     func testPuppetDeformsAnImageAndTextFollowsTheCurveInWebKit() async throws {
-        try requireEditorCanvas()
+        try await requireEditorCanvas()
         let photo = try EditorSceneCopy(title: "White", width: 320, height: 180, background: 0xFFFFFF)
         let data = try Data(contentsOf: XCTUnwrap(photo.source.previewURL))
         let id = UUID()

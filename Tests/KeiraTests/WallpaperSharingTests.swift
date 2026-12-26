@@ -203,7 +203,7 @@ final class WallpaperSharingTests: XCTestCase {
             let bundledCopy = try await transfer(demo, root: second, render: false)
 
             // Exercise both archive round trips even on hosts without canvas readback.
-            try requireEditorCanvas()
+            try await requireEditorCanvas()
             for (installed, base) in [(copy, root), (bundledCopy, second)] {
                 let paths = KeiraFileSystemPaths(homeDirectory: base.appendingPathComponent("recipient"))
                 try await verifyFrame(installed.project, paths: paths)

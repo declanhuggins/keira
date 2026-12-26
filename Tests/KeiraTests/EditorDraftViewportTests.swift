@@ -18,7 +18,7 @@ final class EditorDraftViewportTests: XCTestCase {
     }
 
     func testWebPreviewInteractiveParallaxSoloAndPosterIsolation() async throws {
-        try requireEditorCanvas()
+        try await requireEditorCanvas()
         let session = EditorSession()
         session.newDocument()
         var background = EditorLayer.make(.shape)

@@ -103,7 +103,7 @@ final class EditorWebMediaTests: XCTestCase {
     }
 
     func testSpectrumRespondsToRightChannelAndHonorsDisabledOrPausedHost() async throws {
-        try requireEditorCanvas()
+        try await requireEditorCanvas()
         var layer = EditorLayer.make(.spectrum)
         layer.color = 0xFF0000
         layer.visualization = EditorSpectrum(channel: .right, bars: 5, gap: 0, smoothing: 0)
@@ -133,7 +133,7 @@ final class EditorWebMediaTests: XCTestCase {
     }
 
     func testAlbumArtRequiresEnabledStatusAndRejectsRemoteOversizedAndStaleImages() async throws {
-        try requireEditorCanvas()
+        try await requireEditorCanvas()
         var cover = EditorLayer.make(.nowPlaying)
         cover.trackInformation = .albumArt
         let project = EditorProject(scene: EditorScene(background: 0x0000FF, layers: [cover]))
@@ -181,7 +181,7 @@ final class EditorWebMediaTests: XCTestCase {
     }
 
     func testEditorAlbumArtIsSyntheticAndUsesNoHostListener() async throws {
-        try requireEditorCanvas()
+        try await requireEditorCanvas()
         let view = try await player()
         defer { view.stopLoading() }
         var layer = EditorLayer.make(.nowPlaying)
