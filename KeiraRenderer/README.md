@@ -50,9 +50,13 @@ red and green. Subsequent maps can control time offset and opacity.
 Ordinary image layers keep mip filtering when scaled down.
 
 At High and Ultra quality, warped image puppets and illuminated planes
-can retain a finer grid through the final mesh projection. Multi-pass
-puppets fitted to a smaller grid avoid a second mip reduction. Small
-screen-space color blends can run on their clipped overlap so a group
+can retain a finer grid through the final mesh projection. For orthographic
+puppets starting with a displacement and small image planes with a shake
+effect, the renderer can warp the original grid and sample it once at
+placement. Both axes must retain at least half the original resolution.
+Extra upload and pass pixels count against the shared sampling allowance.
+Multi-pass puppets fitted to a smaller grid avoid a second mip reduction.
+Small screen-space color blends can run on their clipped overlap so a group
 of labels or controls does not force the entire scene to a lower
 resolution. The frame and texture budgets still apply.
 

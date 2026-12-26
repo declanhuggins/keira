@@ -39,14 +39,15 @@ final class SceneImageMaterialTests: XCTestCase {
 
     private func scene(_ shader: String, maps: [Any], flags: Object, parameters: Object,
                        lights: [Object] = [], reflections: Bool = true, effects: [Object] = [],
-                       ambient: String = "0 0 0", layerAlpha: Double = 1) throws -> SceneComposition {
+                       ambient: String = "0 0 0", layerAlpha: Double = 1, origin: String? = nil) throws -> SceneComposition {
         let material = directory.appendingPathComponent("surface.json")
         let pass: Object = ["shader": shader, "textures": maps, "combos": flags,
                             "blending": "translucent", "constantshadervalues": parameters]
         try JSONSerialization.data(withJSONObject: ["passes": [pass]]).write(to: material)
         let general: Object = ["orthogonalprojection": ["width": 24, "height": 24],
                                "ambientcolor": ambient, "clearcolor": "0 1 0"]
-        let layer: Object = ["image": "surface.json", "size": "24 24", "effects": effects, "alpha": layerAlpha]
+        var layer: Object = ["image": "surface.json", "size": "24 24", "effects": effects, "alpha": layerAlpha]
+        layer["origin"] = origin
         let scene: Object = ["objects": [layer] + lights, "general": general]
         let url = directory.appendingPathComponent("scene.json")
         try JSONSerialization.data(withJSONObject: scene).write(to: url)
@@ -915,6 +916,23 @@ final class SceneImageMaterialTests: XCTestCase {
         let projected = try movement("reflection", turn, ["white.png"],
                                      combos: ["PERSPECTIVE": 1, "BLENDMODE": 0])
         XCTAssertEqual(try pixel(projected, x: 6, y: 5), [255, 0, 0, 255])
+    }
+
+    func testLitShakePlacesTheWarpedSourceWithoutAPrefilter() throws {
+        // Half-pixel placement centers the red texel on output pixel 12.
+        // Reducing to 24 pixels before placement loses the line.
+        let blue = CIImage(color: .blue).cropped(to: CGRect(x: 0, y: 0, width: 45, height: 45))
+        let red = CIImage(color: .red).cropped(to: CGRect(x: 22, y: 0, width: 1, height: 45))
+        try context.writePNGRepresentation(of: red.composited(over: blue),
+                                           to: directory.appendingPathComponent("line.png"), format: .RGBA8,
+                                           colorSpace: XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)))
+        let pass: Object = ["constantshadervalues": ["strength": 0], "textures": [NSNull(), "side.png"]]
+        let shake: Object = ["file": "effects/shake/effect.json", "passes": [pass]]
+        let graph = try scene("genericimage4", maps: ["line.png"], flags: ["LIGHTING": 1],
+                              parameters: [:], effects: [shake], ambient: "1 1 1", origin: "12.5 12 0")
+        XCTAssertGreaterThan(try pixel(graph)[0], 200)
+        XCTAssertLessThan(try pixel(graph, x: 11)[0], 5)
+        XCTAssertLessThan(try pixel(graph, x: 13)[0], 5)
     }
 
     func testSurfaceWarpFiltersTheDisplacedTexelFootprintAcrossVisibilityChanges() throws {

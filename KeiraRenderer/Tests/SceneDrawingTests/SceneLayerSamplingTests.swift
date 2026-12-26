@@ -27,6 +27,39 @@ final class SceneLayerSamplingTests: XCTestCase {
         XCTAssertNil(filter(low))
     }
 
+    func testMeshWarpRetainsSourceWithinTheSharedFrameBudget() throws {
+        let sampling = SceneLayerSampling()
+        let source = CGRect(x: 0, y: 0, width: 1601, height: 1101)
+        let before = sampling.available
+        let grid = try XCTUnwrap(sampling.reserveMeshWarp(source, fitX: 0.52, fitY: 0.52, scale: 0.78,
+                                                          stages: 2, quality: .standard))
+        XCTAssertEqual(grid, CGRect(x: 0, y: 0, width: 1249, height: 859))
+        XCTAssertEqual(before - sampling.available, (1601 * 1101 - 1249 * 859) * 3)
+        let left = sampling.available
+        XCTAssertEqual(sampling.reserveMeshWarp(source, fitX: 0.7, fitY: 0.7, scale: 1,
+                                                stages: 2, quality: .standard), source)
+        XCTAssertEqual(sampling.available, left)
+    }
+
+    func testMeshWarpFallsBackWithoutSpendingScratch() throws {
+        let sampling = SceneLayerSampling()
+        let source = CGRect(x: 0, y: 0, width: 2048, height: 2048)
+        let medium = try XCTUnwrap(SceneSampling(tier: .medium, maximumDimension: 4096, samples: 4))
+        let before = sampling.available
+        func grid(_ x: CGFloat, _ y: CGFloat, stages: Int = 1, quality: SceneSampling = .standard) -> CGRect? {
+            sampling.reserveMeshWarp(source, fitX: x, fitY: y, scale: 0.5, stages: stages, quality: quality)
+        }
+        XCTAssertNil(grid(0.5, 0.49))
+        XCTAssertNil(grid(0.49, 0.5))
+        XCTAssertNil(grid(0.9, 0.9))
+        XCTAssertNil(grid(0.5, 0.5, quality: medium))
+        XCTAssertNil(grid(0.5, 0.5, stages: 3))
+        XCTAssertEqual(sampling.available, before)
+        XCTAssertNotNil(grid(0.5, 0.5))
+        XCTAssertNil(grid(0.5, 0.5))
+        XCTAssertEqual(sampling.available, before - (2048 * 2048 - 1024 * 1024) * 2)
+    }
+
     func testDepthParallaxProjectsEachScreenDirectionIntoLayerUV() {
         let point = CGPoint(x: 0.625, y: 0.625)
         func project(_ transform: CGAffineTransform) -> CGPoint {

@@ -133,6 +133,25 @@ final class SceneLayerSampling {
         return CGRect(x: 0, y: 0, width: w, height: h)
     }
 
+    /// Keep the original graph charge for the fitted grid. Extra pixels for
+    /// the upload and every warp pass come from the optional frame allowance.
+    func reserveMeshWarp(_ source: CGRect, fitX: CGFloat, fitY: CGFloat, scale: CGFloat,
+                         stages: Int, quality: SceneSampling) -> CGRect? {
+        let limit = CGFloat(quality.maximumDimension)
+        guard quality.tier == .high || quality.tier == .ultra,
+              min(fitX, fitY) >= 0.5, max(fitX, fitY) < 0.9, (0.5...1).contains(scale),
+              source.origin == .zero, source == source.integral,
+              (2...limit).contains(source.width), (2...limit).contains(source.height),
+              source.width * source.height <= 16_777_216, (1...32).contains(stages) else { return nil }
+        // The normal fitter already leaves this grid at native resolution.
+        if scale >= 0.9 { return source }
+        let width = ceil(source.width * scale), height = ceil(source.height * scale)
+        let extra = (source.width * source.height - width * height) * CGFloat(stages + 1)
+        guard extra <= CGFloat(available - 1_048_576) else { return nil }
+        available -= Int(extra)
+        return CGRect(x: 0, y: 0, width: width, height: height)
+    }
+
     /// Filtering the source before accumulating its history erases narrow
     /// highlights that should still pass a subsequent Shine threshold.
     /// Charge each additional surface pixel against the shared allowance.

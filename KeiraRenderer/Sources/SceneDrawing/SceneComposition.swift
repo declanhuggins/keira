@@ -1107,8 +1107,9 @@ private struct Graph {
                         target = display
                     }
                 } else if !material.readsCanvas && !layer.isText && layer.particles == nil {
-                    let fitting = max(hypot(matrix.a, matrix.b) * layer.size.width / input.extent.width,
-                                      hypot(matrix.c, matrix.d) * layer.size.height / input.extent.height)
+                    let fitX = hypot(matrix.a, matrix.b) * layer.size.width / input.extent.width
+                    let fitY = hypot(matrix.c, matrix.d) * layer.size.height / input.extent.height
+                    let fitting = max(fitX, fitY)
                     // Keep a deformation margin for meshes at native size.
                     // For upscaled 2D puppets, honor the chosen render scale
                     // instead of expanding every intermediate by another 2.25x.
@@ -1132,6 +1133,18 @@ private struct Graph {
                        let pixels = material.texture.decodedStill {
                         scale = min(scale, max(pixels.extent.width / input.extent.width,
                                                pixels.extent.height / input.extent.height))
+                    }
+                    // Keep displaced texels on their original grid up to the mesh draw.
+                    // A fitted warp followed by trilinear projection filters the art twice.
+                    let shakePlane = layer.mesh?.imagePlaneSize != nil && layer.effects.count == 1 &&
+                        layer.effects[0].startsWithShake && input.extent.width * input.extent.height <= 1_048_576
+                    if independent, original != nil, !layer.perspective, layer.imagePuppet || shakePlane,
+                       layer.effects.first?.samplesSource(at: fitting) == true,
+                       let bounds = sampling.reserveMeshWarp(input.extent, fitX: fitX, fitY: fitY, scale: scale,
+                                                             stages: passCount, quality: quality.sampling) {
+                        fittedBounds = bounds
+                        scale = 1
+                        fittedColorLayer = index
                     }
                     // A small composite with a referenced image can use the
                     // original base grid and a single bilinear placement.
