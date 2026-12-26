@@ -28,7 +28,7 @@ def plan():
     print(" · ".join(CONDITIONS))
     print(f"{jobs} samples × 10 s settle + 30 s measurement = {jobs * 40 // 60} min minimum, plus setup.")
     print("Windows desktop | original Wallpaper Engine vs Keira | synchronized visual checkpoints")
-    print("See docs/BENCHMARK_WEEKEND.md for visual validation, unplugged and thermal runs.")
+    print("See docs/PLAYBACK_MEASUREMENTS.md for visual validation, unplugged and thermal runs.")
 
 
 def digest(source):

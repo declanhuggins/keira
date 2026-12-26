@@ -6,10 +6,10 @@ from unittest.mock import patch
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import weekend_benchmark as suite
+import playback_benchmark as suite
 
 
-class WeekendTest(unittest.TestCase):
+class PlaybackBenchmarkTests(unittest.TestCase):
     def test_prepare_resume_and_mismatch(self):
         with tempfile.TemporaryDirectory() as root:
             source = Path(root) / "package"

@@ -224,7 +224,7 @@ unverified.
 ## Build and operational requirements
 
 - macOS 26 or later for the private extension path;
-- Xcode 17 or later to build the `.appex`;
+- full Xcode with the macOS 26 SDK or later to build the `.appex`;
 - a consistently signed containing app and extension for distribution;
 - the bundled `KeiraSceneRenderer.app` for live Scene handoff; and
 - runtime verification on every macOS release Keira claims to support.
