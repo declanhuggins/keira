@@ -1343,7 +1343,7 @@ final class WallpaperStore {
     func importWallpaperProjects() {
         let panel = NSOpenPanel()
         panel.title = "Import Wallpapers"
-        panel.message = "Select a Keira wallpaper, project ZIP, wallpaper folder, project.json, or a WebM, MKV, MP4, MOV or M4V file."
+        panel.message = "Select a Keira wallpaper, project ZIP, wallpaper folder, project.json, or a WebM, MKV, WMV, MP4, MOV or M4V file."
         panel.prompt = "Import"
         panel.canChooseFiles = true
         panel.canChooseDirectories = true

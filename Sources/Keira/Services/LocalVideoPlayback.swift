@@ -3,15 +3,80 @@ import CryptoKit
 import Foundation
 
 enum LocalVideoError: LocalizedError {
-    case invalid, helper, conversion, size
+    case invalid, helper, untrustedHelper, conversion, size
 
     var errorDescription: String? {
         switch self {
         case .invalid: "Choose a supported local movie up to 8 GB."
-        case .helper: "This movie needs FFmpeg. Install Homebrew’s ffmpeg formula or import an MP4."
+        case .helper: "This movie needs FFmpeg. Choose FFmpeg in Settings → Library Locations or import an H.264 MP4."
+        case .untrustedHelper: "The selected FFmpeg is missing, invalid or has changed. Choose a trusted standalone ffmpeg executable again in Settings → Library Locations."
         case .conversion: "This movie could not be converted. Try an H.264 MP4 instead."
         case .size: "Conversion needs 2.25 GB of free space and supports up to 30 minutes and 2 GB of output."
         }
+    }
+}
+
+/// Only the Library Locations picker records consent. Never take an executable
+/// path from a wallpaper, the working directory or the shell environment.
+struct FFmpegSelection: Codable, Sendable {
+    private static let key = "localVideo.trustedFFmpeg.v1"
+    let path: String
+    private let digest: Data
+
+    static func saved(in defaults: UserDefaults = .standard) -> Self? {
+        guard let data = defaults.data(forKey: key) else { return nil }
+        return try? JSONDecoder().decode(Self.self, from: data)
+    }
+
+    func save(in defaults: UserDefaults = .standard) throws {
+        defaults.set(try JSONEncoder().encode(self), forKey: Self.key)
+    }
+
+    static func clear(in defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: key)
+    }
+
+    init(validating url: URL) throws {
+        path = url.path
+        digest = try Self.hash(url)
+    }
+
+    private static func hash(_ url: URL) throws -> Data {
+        guard url.isFileURL, url.host == nil || url.host == "" || url.host == "localhost",
+              url.lastPathComponent == "ffmpeg", url.path == url.resolvingSymlinksInPath().path,
+              FileManager.default.isExecutableFile(atPath: url.path) else { throw LocalVideoError.untrustedHelper }
+        let file = try LocalVideoPlayback.openMovie(url)
+        defer { try? file.close() }
+        // 64-bit Mach-O or universal binary. Reject scripts and disguised media.
+        let headers: [Data] = [Data([0xcf, 0xfa, 0xed, 0xfe]), Data([0xca, 0xfe, 0xba, 0xbe]),
+                               Data([0xca, 0xfe, 0xba, 0xbf])]
+        guard let magic = try file.read(upToCount: 4), headers.contains(magic) else {
+            throw LocalVideoError.untrustedHelper
+        }
+        var hash = SHA256()
+        hash.update(data: magic)
+        var bytes = 4
+        while let part = try file.read(upToCount: 1024 * 1024), !part.isEmpty {
+            bytes += part.count
+            guard bytes <= 512 * 1024 * 1024 else { throw LocalVideoError.untrustedHelper }
+            hash.update(data: part)
+        }
+        return Data(hash.finalize())
+    }
+
+    /// Verify the private copy that will actually run. Replacing the original
+    /// after verification cannot change the executable passed to sandbox-exec.
+    func stage(in directory: URL) throws -> URL {
+        let source = URL(fileURLWithPath: path)
+        let tool = directory.appendingPathComponent("ffmpeg")
+        do {
+            let values = try source.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+            guard values.isRegularFile == true, let size = values.fileSize, size <= 512 * 1024 * 1024,
+                  source.path == source.resolvingSymlinksInPath().path else { throw LocalVideoError.untrustedHelper }
+            try FileManager.default.copyItem(at: source, to: tool)
+            guard try Self.hash(tool) == digest else { throw LocalVideoError.untrustedHelper }
+            return tool
+        } catch { throw LocalVideoError.untrustedHelper }
     }
 }
 
@@ -89,7 +154,7 @@ actor LocalVideoPlayback {
         return try await convert(source, input: input, container: container)
     }
 
-    private static var helper: URL? {
+    private static var homebrewHelper: URL? {
         for root in ["/opt/homebrew", "/usr/local"] {
             let url = URL(fileURLWithPath: root + "/bin/ffmpeg").resolvingSymlinksInPath()
             guard url.path.hasPrefix(root + "/Cellar/ffmpeg/"), url.lastPathComponent == "ffmpeg",
@@ -123,13 +188,23 @@ actor LocalVideoPlayback {
             try Task.checkCancellation()
             try fm.removeItem(at: destination)
         }
-        guard let tool = Self.helper else { throw LocalVideoError.helper }
         try trimCache()
         let free = try cache.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity
         guard Int64(free ?? 0) > Self.maxOutput + 256 * 1024 * 1024 else { throw LocalVideoError.size }
         let work = cache.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try Self.prepareDirectory(work)
         defer { try? fm.removeItem(at: work) }
+        let tools = cache.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let tool: URL
+        let selection = FFmpegSelection.saved()
+        defer { if selection != nil { try? fm.removeItem(at: tools) } }
+        if let selection {
+            try Self.prepareDirectory(tools)
+            tool = try selection.stage(in: tools)
+        } else {
+            guard let installed = Self.homebrewHelper else { throw LocalVideoError.helper }
+            tool = installed
+        }
         let output = work.appendingPathComponent("video.mp4")
         try await Self.run(tool: tool, input: input, work: work, container: container)
         try Task.checkCancellation()
@@ -190,7 +265,7 @@ actor LocalVideoPlayback {
     static let profile = """
     (version 1)
     (deny default)
-    (allow process-exec (literal (param "TOOL")))
+    (allow process-exec file-read* file-map-executable (literal (param "TOOL")))
     (allow sysctl-read)
     (allow file-read* (literal "/"))
     (allow file-read* file-map-executable (subpath "/System") (subpath "/usr/lib") (subpath "/usr/share")

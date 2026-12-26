@@ -58,7 +58,43 @@ final class VideoWallpaperRendererTests: XCTestCase {
         }
     }
 
+    func testFFmpegSelectionRejectsScriptsLinksAndReplacementAfterConsent() throws {
+        try withTemporaryDirectory { root in
+            let directory = root.resolvingSymlinksInPath()
+            let suite = UUID().uuidString
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let source = directory.appendingPathComponent("ffmpeg")
+            let binary = URL(fileURLWithPath: "/usr/bin/true")
+            let manager = FileManager.default
+            try manager.createSymbolicLink(at: source, withDestinationURL: binary)
+            XCTAssertThrowsError(try FFmpegSelection(validating: source))
+            try manager.removeItem(at: source)
+            try writeUTF8("#!/bin/sh\nexit 0", to: source)
+            try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: source.path)
+            XCTAssertThrowsError(try FFmpegSelection(validating: source))
+            try manager.removeItem(at: source)
+            try manager.copyItem(at: binary, to: source)
+            let selection = try FFmpegSelection(validating: source)
+            XCTAssertNil(FFmpegSelection.saved(in: defaults))
+            try selection.save(in: defaults)
+            let saved = try XCTUnwrap(FFmpegSelection.saved(in: defaults))
+            let stage = directory.appendingPathComponent("stage")
+            try LocalVideoPlayback.prepareDirectory(stage)
+            let verified = try saved.stage(in: stage)
+            try manager.removeItem(at: source)
+            try manager.copyItem(at: URL(fileURLWithPath: "/usr/bin/false"), to: source)
+            XCTAssertEqual(try Data(contentsOf: verified), try Data(contentsOf: binary))
+            let second = directory.appendingPathComponent("second")
+            try LocalVideoPlayback.prepareDirectory(second)
+            XCTAssertThrowsError(try saved.stage(in: second))
+            FFmpegSelection.clear(in: defaults)
+            XCTAssertNil(FFmpegSelection.saved(in: defaults))
+        }
+    }
+
     func testWMVRequiresAnASFHeaderAndOnlySelectsTheLocalPipeDemuxer() throws {
+        XCTAssertTrue(LocalVideoImport.extensions.contains("wmv"))
         try withTemporaryDirectory { root in
             let url = root.resolvingSymlinksInPath().appendingPathComponent("movie.WMV")
             let container = try XCTUnwrap(LocalVideoPlayback.Container(extension: url.pathExtension))

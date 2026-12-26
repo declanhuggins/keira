@@ -5,7 +5,7 @@ import ImageIO
 import UniformTypeIdentifiers
 
 struct LocalVideoImport: Sendable {
-    static let extensions = ["webm", "mkv", "mp4", "mov", "m4v"]
+    static let extensions = ["webm", "mkv", "wmv", "mp4", "mov", "m4v"]
     static var contentTypes: [UTType] { extensions.compactMap { UTType(filenameExtension: $0) } }
 
     let paths: KeiraFileSystemPaths
@@ -95,7 +95,7 @@ extension WallpaperStore {
         }
         let prompt = NSAlert()
         prompt.messageText = "Import video wallpapers?"
-        prompt.informativeText = "Keira saves a local copy and leaves the originals in place. WebM or MKV may require conversion with an installed copy of FFmpeg. Choose the content rating for these videos."
+        prompt.informativeText = "Keira saves a local copy and leaves the originals in place. WebM, MKV or WMV may require conversion with an installed copy of FFmpeg. Choose the content rating for these videos."
         let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 220, height: 26))
         picker.addItems(withTitles: WallpaperContentRating.standardCases.map(\.title))
         picker.setAccessibilityLabel("Video content rating")
