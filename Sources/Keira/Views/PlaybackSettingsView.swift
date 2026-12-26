@@ -1,0 +1,136 @@
+import SwiftUI
+
+struct PlaybackSettingsView: View {
+    @Bindable var store: WallpaperStore
+    @State private var adjustingCoverage = false
+
+    var body: some View {
+        @Bindable var settings = store.settings
+
+        SettingsPage(title: "Playback") {
+            Form {
+                Section("Wallpaper") {
+                    Picker("Default scaling", selection: $settings.scaling) {
+                        ForEach(WallpaperScaling.allCases) { scaling in
+                            Text(scaling.title).tag(scaling)
+                        }
+                    }
+                    Toggle("Mute audio by default", isOn: store.defaultMuteBinding)
+                    Toggle("Allow mouse interaction", isOn: $settings.allowsInteraction)
+                }
+
+                Section("Other Apps") {
+                    AutomaticPlaybackPicker(
+                        title: "When windows cover the desktop",
+                        selection: $settings.visibleApplicationBehavior
+                    )
+                    if settings.visibleApplicationBehavior != .keepRunning {
+                        VStack(alignment: .leading, spacing: 6) {
+                            LabeledContent("Window coverage", value: "\(settings.windowCoverageThresholdPercent)%")
+                                .monospacedDigit()
+                            Slider(value: Binding(
+                                get: { Double(settings.windowCoverageThresholdPercent) },
+                                set: { settings.windowCoverageThresholdPercent = Int($0.rounded()) }
+                            ), in: 1...100, onEditingChanged: { adjustingCoverage = $0 }) {
+                                Text("Window coverage threshold")
+                            }
+                            .labelsHidden()
+                            .help("Apply the action when windows cover this much of any display.")
+                            if adjustingCoverage {
+                                ForEach(store.displayWindowCoverages) { display in
+                                    LabeledContent(display.displayName, value: "\(display.coveredPercent)%")
+                                        .font(.caption)
+                                }
+                            }
+                        }
+                        .onDisappear { adjustingCoverage = false }
+                    }
+                    AutomaticPlaybackPicker(
+                        title: "When an app is full screen",
+                        selection: $settings.fullscreenApplicationBehavior
+                    )
+                    AutomaticPlaybackPicker(
+                        title: "When an app plays audio",
+                        selection: $settings.audioPlayingBehavior
+                    )
+                }
+
+                Section("Power and Sleep") {
+                    AutomaticPlaybackPicker(
+                        title: "On battery power",
+                        selection: $settings.batteryPowerBehavior
+                    )
+                    AutomaticPlaybackPicker(
+                        title: "On low battery",
+                        selection: $settings.lowBatteryRule.behavior
+                    )
+                    if settings.lowBatteryRule.behavior != .keepRunning {
+                        SettingsSegments(title: "Low battery level", selection: $settings.lowBatteryRule.threshold) {
+                            ForEach(LowBatteryPlaybackRule.Threshold.allCases, id: \.self) { threshold in
+                                Text("\(threshold.rawValue)%").tag(threshold)
+                            }
+                        }
+                    }
+                    AutomaticPlaybackPicker(
+                        title: "In Low Power Mode",
+                        selection: $settings.lowPowerModeBehavior
+                    )
+                    AutomaticPlaybackPicker(
+                        title: "When the display sleeps",
+                        selection: $settings.displaySleepBehavior
+                    )
+                }
+
+                Section("Web Wallpapers") {
+                    Toggle("Allow audio-responsive visuals", isOn: $settings.allowsWebAudioResponse)
+                }
+            }
+            .keiraSettingsFormStyle()
+        }
+        .onChange(of: settings.visibleApplicationBehavior) { playbackPolicyChanged() }
+        .onChange(of: settings.windowCoverageThresholdPercent) { playbackPolicyChanged() }
+        .onChange(of: settings.fullscreenApplicationBehavior) { playbackPolicyChanged() }
+        .onChange(of: settings.audioPlayingBehavior) { playbackPolicyChanged() }
+        .onChange(of: settings.batteryPowerBehavior) { playbackPolicyChanged() }
+        .onChange(of: settings.lowBatteryRule) { playbackPolicyChanged() }
+        .onChange(of: settings.lowPowerModeBehavior) { playbackPolicyChanged() }
+        .onChange(of: settings.displaySleepBehavior) { playbackPolicyChanged() }
+        .onChange(of: settings.allowsInteraction) { store.interactionSettingDidChange() }
+        .onChange(of: settings.allowsWebAudioResponse) { store.rendererSettingsDidChange() }
+        .task(id: adjustingCoverage) {
+            guard adjustingCoverage, settings.visibleApplicationBehavior != .keepRunning else { return }
+            while !Task.isCancelled {
+                store.refreshPlaybackCoverageForSettings()
+                try? await Task.sleep(for: .milliseconds(750))
+            }
+        }
+    }
+
+    private func playbackPolicyChanged() {
+        store.playbackPolicySettingsDidChange()
+    }
+}
+
+private struct AutomaticPlaybackPicker: View {
+    let title: String
+    @Binding var selection: AutomaticPlaybackBehavior
+
+    var body: some View {
+        Picker(title, selection: $selection) {
+            ForEach(AutomaticPlaybackBehavior.allCases, id: \.self) { behavior in
+                Text(behavior.title).tag(behavior)
+            }
+        }
+    }
+}
+
+extension AutomaticPlaybackBehavior {
+    var title: String {
+        switch self {
+        case .keepRunning: "Keep running"
+        case .mute: "Mute"
+        case .pause: "Pause"
+        case .stopAndRelease: "Stop and free memory"
+        }
+    }
+}

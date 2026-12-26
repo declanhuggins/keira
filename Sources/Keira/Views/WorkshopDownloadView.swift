@@ -1,0 +1,235 @@
+import SwiftUI
+
+struct WorkshopDownloadActions: View {
+    let item: SteamWorkshopItem
+    let library: WallpaperStore
+    private var credentials: SteamWorkshopCredentials { .shared }
+
+    var body: some View {
+        if WorkshopDownload.supports(item) {
+            HStack(spacing: 8) {
+                Button {
+                    library.workshopAcquisition.download(item, library: library)
+                } label: {
+                    Label("Download", systemImage: "arrow.down.circle")
+                        .lineLimit(1).minimumScaleFactor(0.8).frame(maxWidth: .infinity)
+                }
+                .keiraProminentGlassButtonStyle()
+                .controlSize(.large)
+                .disabled(credentials.downloadBusy)
+                .help("Download a local copy without subscribing")
+                WorkshopSubscriptionButton(library: library, publishedFileID: item.id, item: item, secondary: true)
+            }
+            if library.workshopAcquisition.waitingForSteam == item.id {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text("Waiting for Steam to download…")
+                }.font(.callout).foregroundStyle(.secondary)
+            } else if credentials.access == .guest {
+                Text("Browse freely. Sign in with Steam when you’re ready to download or subscribe.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+        } else {
+            WorkshopSubscriptionButton(library: library, publishedFileID: item.id, item: item)
+        }
+        WorkshopSubscriptionError(publishedFileID: item.id)
+        if !SteamWorkshopItemOpener.hasSteam {
+            Button("Import an Existing Wallpaper…") { library.importWallpaperProjects() }.buttonStyle(.link)
+        }
+    }
+}
+
+struct WorkshopSceneAssetsButton: View {
+    let store: WallpaperStore
+    @State private var showingSetup = false
+
+    var body: some View {
+        Button("Install from Steam…") { showingSetup = true }
+            .settingsButton()
+            .disabled(SteamWorkshopCredentials.shared.downloadBusy)
+            .accessibilityLabel("Install shared Wallpaper Engine assets from Steam")
+            .sheet(isPresented: $showingSetup) {
+                WorkshopDownloadSheet(library: store, installAssets: true)
+            }
+    }
+}
+
+struct WorkshopDownloadSheet: View {
+    var transfer: WorkshopAcquisition.Request?
+    var library: WallpaperStore?
+    var installAssets = false
+    @State private var name = ""
+    @State private var includeAssets = true
+    @State private var installingAssets = false
+    private var credentials: SteamWorkshopCredentials { .shared }
+    @Environment(\.dismiss) private var dismiss
+    @State private var phase: WorkshopDownload.Phase?
+    @State private var failure: String?
+    @State private var job: Task<Void, Never>?
+    @State private var stopping = false
+    private let helper = WorkshopDownloadHelper(paths: .current)
+
+    private var needsSetup: Bool { credentials.downloadSession == nil }
+    private var resuming: Bool { credentials.access == .guest && !needsSetup }
+    private var offerAssets: Bool {
+        transfer?.item.wallpaperType == "Scene" && library?.sceneRuntimeAvailability.assetsDirectoryURL == nil
+    }
+
+    private var heading: String {
+        if installAssets { return "Install Shared Scene Assets" }
+        if transfer == nil { return "Set Up Local Downloads" }
+        return needsSetup ? "Sign In to Download" : "Download Wallpaper"
+    }
+
+    private var actionTitle: String {
+        if resuming { return "Use Steam and Download" }
+        if !needsSetup { return failure != nil ? "Retry" : installAssets ? "Install Assets" : "Download" }
+        return helper.installed ? "Continue to Steam" : "Install and Continue"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text(heading).font(.title3.bold())
+            if let transfer { Text(verbatim: transfer.item.title).lineLimit(2).foregroundStyle(.secondary) }
+            switch phase {
+            case nil:
+                if installAssets {
+                    Text("Download Wallpaper Engine’s shared materials and shaders from Steam. Keira keeps them in Application Support and leaves your Scene playback settings unchanged.")
+                } else if offerAssets {
+                    Toggle("Also install shared Scene assets from Steam", isOn: $includeAssets)
+                    Text("Scene playback requires these files. You can also choose your own assets folder in Settings.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+                if transfer?.subscribed == true && needsSetup {
+                    Text("Subscribed. To download here without waiting for the Steam app, connect Local Downloads.")
+                }
+                if resuming, let session = credentials.downloadSession {
+                    Text("Leave Guest mode and download using the saved Steam account \(session.name)?")
+                } else if needsSetup {
+                    Text("Use the account that owns Wallpaper Engine. Enter its Steam account name, then approve DepotDownloader once with Steam Guard.")
+                    TextField("Steam account name (not profile name)", text: $name)
+                        .textFieldStyle(.roundedBorder)
+                    Text("The download helper remembers your sign-in on this Mac. Disconnect it in Steam Workshop settings. Setup switches Guest to Steam.")
+                        .font(.callout).foregroundStyle(.secondary)
+                    if !helper.installed {
+                        Text("Keira will install DepotDownloader 3.4.0 from SteamRE on GitHub for this account on your Mac. This third-party tool connects directly to Steam.")
+                            .foregroundStyle(.secondary)
+                        Link("About DepotDownloader", destination: URL(string: "https://github.com/SteamRE/DepotDownloader")!)
+                    }
+                }
+                if let transfer, needsSetup || resuming {
+                    Text(transfer.instant ? "After sign-in, Keira will download and apply this wallpaper." : "After sign-in, Keira will download this wallpaper to your Library.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+                if let failure { Text(failure).foregroundStyle(.red) }
+            case .installing: progress("Installing DepotDownloader…")
+            case .connecting: progress("Connecting to Steam…")
+            case .scan(let matrix):
+                Text("Scan with Steam Guard. Only approve a sign-in for DepotDownloader that you started here.")
+                Canvas { context, size in
+                    let unit = size.width / CGFloat(matrix.count)
+                    var path = Path()
+                    for (y, row) in matrix.enumerated() {
+                        for (x, dark) in row.enumerated() where dark {
+                            path.addRect(CGRect(x: CGFloat(x) * unit, y: CGFloat(y) * unit,
+                                                width: unit, height: unit))
+                        }
+                    }
+                    context.fill(path, with: .color(.black), style: FillStyle(antialiased: false))
+                }
+                .frame(width: 222, height: 222)
+                .background(.white)
+                .frame(maxWidth: .infinity)
+                .accessibilityLabel("Steam Guard sign-in QR code")
+            case .downloading(let percent):
+                let status = installingAssets ? "Downloading shared assets…" : "Downloading wallpaper…"
+                if let percent {
+                    ProgressView("\(status) \(percent)%", value: Double(percent), total: 100)
+                } else { progress(status) }
+            case .verifying: progress(needsSetup ? "Checking Steam access…" : installingAssets ? "Checking shared assets…" : "Checking wallpaper files…")
+            }
+            HStack {
+                Spacer()
+                Button(stopping ? "Cancelling…" : "Cancel") {
+                    if let job {
+                        stopping = true
+                        job.cancel()
+                    } else { dismiss() }
+                }
+                .disabled(stopping)
+                .keyboardShortcut(.cancelAction)
+                if job == nil {
+                    Button(actionTitle, action: start)
+                        .disabled(credentials.downloadBusy || (needsSetup && !WorkshopDownloadSession.validName(accountName)))
+                        .keyboardShortcut(.defaultAction)
+                }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(24)
+        .frame(width: 420)
+        .interactiveDismissDisabled(job != nil)
+        .onAppear { if transfer != nil && !offerAssets && credentials.activeDownload != nil { start() } }
+        .onDisappear { job?.cancel() }
+    }
+
+    private func progress(_ text: String) -> some View {
+        HStack { ProgressView().controlSize(.small); Text(text) }
+    }
+
+    private var accountName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private func start() {
+        guard job == nil, credentials.beginDownload() else { return }
+        failure = nil
+        phase = .connecting
+        job = Task {
+            defer { credentials.finishDownload(); job = nil; phase = nil; stopping = false; installingAssets = false }
+            do {
+                let download = WorkshopDownload(paths: .current)
+                if resuming { credentials.select(.steam) }
+                if needsSetup {
+                    let session = try await download.connect(name: accountName) { next in
+                        await MainActor.run { phase = next }
+                    }
+                    do {
+                        try Task.checkCancellation()
+                        try credentials.remember(session)
+                    } catch {
+                        try? session.remove(in: .current)
+                        throw error
+                    }
+                }
+                guard let library else { dismiss(); return }
+                guard let session = credentials.activeDownload else { throw WorkshopDownloadError.signIn }
+                if installAssets || (offerAssets && includeAssets) {
+                    installingAssets = true
+                    let url = try await download.installSceneAssets(session: session) { next in
+                        await MainActor.run { phase = next }
+                    }
+                    library.settings.sceneAssetsDirectoryPath = url.path
+                    library.refreshSceneRuntimeAvailability()
+                    installingAssets = false
+                    try Task.checkCancellation()
+                }
+                guard let transfer else { dismiss(); return }
+                let item = transfer.item
+                let revision = credentials.keyRevision
+                phase = .connecting
+                let current = try await SteamWorkshopAPIClient().publicLookup(id: item.id)
+                guard current.id == item.id, current.isVisible(showsMatureContent: library.settings.showsMatureContent)
+                else { throw SteamWorkshopAPIError.itemUnavailable }
+                try Task.checkCancellation()
+                try await download.download(current, session: session,
+                                            showsMatureContent: library.settings.showsMatureContent) { next in
+                    await MainActor.run { phase = next }
+                }
+                await library.workshopAcquisition.refreshAfterInstall(transfer, library: library, revision: revision)
+                dismiss()
+            } catch {
+                if Task.isCancelled { dismiss() }
+                else { failure = error.localizedDescription }
+            }
+        }
+    }
+}

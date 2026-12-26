@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+<defs><linearGradient id="west" gradientUnits="userSpaceOnUse" x1="202" y1="311" x2="299" y2="809"><stop offset="0.000" stop-color="#D4E4FF"/><stop offset="0.500" stop-color="#8B9DD3"/><stop offset="1.000" stop-color="#485787"/></linearGradient></defs>
+<path fill="url(#west)" d="M177 354L219 306 303 307 339 344 326 566 343 747 309 803 165 803 145 725Z"/>
+<path fill="#EDF5FF" opacity="0.52" d="M177 354L219 306 197 549 165 803 145 725Z"/>
+<path fill="#434E88" d="M303 307L339 344 326 566 343 747 309 803 263 763Z"/>
+<defs><linearGradient id="east" gradientUnits="userSpaceOnUse" x1="742" y1="290" x2="818" y2="791"><stop offset="0.000" stop-color="#ABBDEA"/><stop offset="0.500" stop-color="#606CA6"/><stop offset="1.000" stop-color="#30375E"/></linearGradient></defs>
+<path fill="url(#east)" d="M725 287L790 275 830 327 881 712 868 803 757 803 723 762 688 354Z"/>
+<path fill="#8FA1CE" d="M790 275L830 327 881 712 868 803 823 734 807 454Z"/>
+<defs><linearGradient id="reflection" gradientUnits="userSpaceOnUse" x1="702" y1="317" x2="737" y2="790"><stop offset="0.000" stop-color="#6FEFFF"/><stop offset="0.500" stop-color="#7365EB"/><stop offset="1.000" stop-color="#F187B8"/></linearGradient></defs>
+<path fill="url(#reflection)" d="M725 287L739 457 788 770 757 803 723 762 688 354Z"/>
+</svg>

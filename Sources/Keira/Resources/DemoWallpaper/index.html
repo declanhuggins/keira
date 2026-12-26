@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Keira Aurora</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    html, body, canvas { width: 100%; height: 100%; margin: 0; overflow: hidden; }
+    body { background: #050611; }
+    canvas { display: block; }
+  </style>
+</head>
+<body>
+  <canvas id="aurora" aria-label="Animated blue and violet aurora"></canvas>
+  <script>
+    const canvas = document.getElementById('aurora');
+    const context = canvas.getContext('2d', { alpha: false });
+    const settings = {
+      speed: 0.35,
+      intensity: 0.72,
+      accent: [0.20, 0.58, 1.00],
+      fps: 30,
+      paused: false
+    };
+
+    let lastFrame = 0;
+
+    function resize() {
+      const scale = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = Math.max(1, Math.floor(innerWidth * scale));
+      canvas.height = Math.max(1, Math.floor(innerHeight * scale));
+    }
+
+    function rgb(color, alpha) {
+      const channels = color.map(value => Math.round(Math.max(0, Math.min(1, value)) * 255));
+      return `rgba(${channels[0]}, ${channels[1]}, ${channels[2]}, ${alpha})`;
+    }
+
+    function draw(timestamp) {
+      requestAnimationFrame(draw);
+      if (settings.paused) return;
+
+      const interval = 1000 / Math.max(1, settings.fps);
+      if (timestamp - lastFrame < interval) return;
+      lastFrame = timestamp - ((timestamp - lastFrame) % interval);
+
+      const width = canvas.width;
+      const height = canvas.height;
+      const seconds = timestamp / 1000;
+      const motion = settings.speed * 0.45;
+
+      const background = context.createLinearGradient(0, 0, width, height);
+      background.addColorStop(0, '#03040d');
+      background.addColorStop(0.5, '#0a1025');
+      background.addColorStop(1, '#090512');
+      context.fillStyle = background;
+      context.fillRect(0, 0, width, height);
+
+      context.globalCompositeOperation = 'screen';
+      const colors = [settings.accent, [0.48, 0.22, 0.95], [0.14, 0.92, 0.74]];
+      for (let index = 0; index < colors.length; index += 1) {
+        const phase = seconds * motion + index * 2.1;
+        const x = width * (0.5 + Math.sin(phase * 0.77) * 0.34);
+        const y = height * (0.5 + Math.cos(phase * 0.61) * 0.28);
+        const radius = Math.max(width, height) * (0.48 + index * 0.05);
+        const glow = context.createRadialGradient(x, y, 0, x, y, radius);
+        glow.addColorStop(0, rgb(colors[index], settings.intensity * 0.56));
+        glow.addColorStop(0.38, rgb(colors[index], settings.intensity * 0.18));
+        glow.addColorStop(1, rgb(colors[index], 0));
+        context.fillStyle = glow;
+        context.fillRect(0, 0, width, height);
+      }
+      context.globalCompositeOperation = 'source-over';
+    }
+
+    function parseColor(value) {
+      if (Array.isArray(value)) return value.slice(0, 3).map(Number);
+      if (typeof value === 'string') return value.trim().split(/\s+/).slice(0, 3).map(Number);
+      return settings.accent;
+    }
+
+    window.wallpaperPropertyListener = {
+      applyUserProperties(properties) {
+        if (properties.speed) settings.speed = Number(properties.speed.value);
+        if (properties.intensity) settings.intensity = Number(properties.intensity.value);
+        if (properties.accent) settings.accent = parseColor(properties.accent.value);
+      },
+      applyGeneralProperties(properties) {
+        if (properties.fps) settings.fps = Number(properties.fps);
+      },
+      setPaused(paused) {
+        settings.paused = Boolean(paused);
+      }
+    };
+
+    addEventListener('resize', resize);
+    resize();
+    requestAnimationFrame(draw);
+  </script>
+</body>
+</html>

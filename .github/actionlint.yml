@@ -1,0 +1,4 @@
+# GitHub's Apple silicon image for Xcode 27 is newer than actionlint's built-in label list.
+# https://github.com/actions/runner-images/issues/15397
+self-hosted-runner:
+  labels: [xcode-27]
