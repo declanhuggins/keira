@@ -1,15 +1,26 @@
 # Steam downloads on Mac
 
+You can browse Steam Workshop as a guest in **Discover**. To download a
+wallpaper, choose **Download** and sign in with a Steam account that owns
+Wallpaper Engine. With [Local Downloads](MAC_GUIDE.md#download-a-local-copy-without-the-steam-desktop-app),
+you can save a copy in your Library without subscribing or installing the Steam desktop app.
+
 ## Shared Scene assets
 
-Open **Settings → Scene Wallpapers → Install from Steam…**. The same action
-appears in **Settings → Steam Workshop → Shared Scene Assets** when assets
-are missing. A Scene download also offers to install them. Leave the checkbox
-off if you plan to select an existing assets folder later.
+Scenes need materials and shaders that Wallpaper Engine shares across projects.
+If Keira can’t find them, it offers to install them with the scene. You can also
+choose **Install from Steam…** in **Settings → Scene Wallpapers** or select
+an existing Wallpaper Engine `assets` folder there.
 
-Use a Steam account that owns Wallpaper Engine. Keira reuses Local Downloads
-or offers its existing Steam Guard setup. It requests only the Windows
-depot's `assets/` tree for app 431960 using the pinned
+Once the assets are ready, turn on **Enable Scene wallpapers** in
+**Settings → Scene Wallpapers**. Select the scene in your Library and press **⌘Return** to apply it.
+[Scene compatibility](COMPATIBILITY.md) varies by project.
+
+### What Keira downloads
+
+Keira reuses your Local Downloads sign-in or asks you to set it up with
+Steam Guard. For shared assets, it requests only the Windows depot’s
+`assets/` tree for app 431960 using the pinned
 [DepotDownloader file filter](https://github.com/SteamRE/DepotDownloader/blob/DepotDownloader_3.4.0/DepotDownloader/Program.cs#L90-L123).
 Keira validates the tree, checks for nonempty materials and shaders, and
 selects `~/Library/Application Support/Keira/WallpaperEngine/assets`.

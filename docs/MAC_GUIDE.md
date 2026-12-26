@@ -2,26 +2,34 @@
 
 [Installation](../README.md#get-keira) · [Compatibility](COMPATIBILITY.md) · [Get help](../README.md#support)
 
-## Your first wallpaper
+## Your first Workshop scene
 
-Open Keira on an Apple silicon Mac running macOS 26 or later. In the Library,
-select an Apple Aerial, press **⇧⌘P** to preview it, then close the preview and
-press **⌘ Return** to apply it. You can also start with a [local video](LOCAL_VIDEO.md).
+Keira requires an Apple silicon Mac running macOS 26 or later.
 
-To try a Workshop wallpaper, turn on **Show Discover in the sidebar** under
-**Settings → Steam Workshop**. You can browse as a guest. Downloading requires
-a Steam account that owns Wallpaper Engine. For a Scene project, check
-**Settings → Scene Wallpapers** for shared assets and enable Scene playback.
+1. In **Settings → Steam Workshop**, turn on **Show Discover in the sidebar**.
+   Open **Discover** to browse as a guest, search for a scene or paste a Workshop link.
+2. Choose **Download**. Use a Steam account that owns Wallpaper Engine and
+   follow the [local download setup](#download-a-local-copy-without-the-steam-desktop-app).
+   If Keira offers to install the [shared scene assets](STEAM_DOWNLOADS.md#shared-scene-assets),
+   leave that option on unless you already have an assets folder.
+3. In **Settings → Scene Wallpapers**, choose your existing assets folder if needed,
+   then turn on **Enable Scene wallpapers**. Scene playback is experimental.
+   SceneScript and audio response stay off unless you enable them separately.
+4. Select the scene in **Library**. To preview it, press **⇧⌘P** and close the
+   preview when you’re done. Press **⌘Return** to apply the scene to your desktop.
 
-## Mac features
+If a scene looks different or won’t play, [check compatibility](COMPATIBILITY.md).
+If you [already have the scene](#use-an-existing-workshop-download), start at step 3.
 
-- **File → Open Wallpaper Editor** opens an independent [visual editor](WALLPAPER_EDITOR.md). Save editable drafts or export a local Web wallpaper. Right-click a downloaded 2D Scene and choose **Edit a Copy…** to preview changes live, add layers, edit effects and keyframes, and save a local version independent of Steam.
-- **Wallpaper → Preview in New Window** and **Start Interactive Saver** play a selection without replacing the desktop. Control-click a Scene to export a Live Photo pair or Android MP4. See [Mac controls, automation and exports](MAC_WORKFLOWS.md).
-- **Settings → Automation** lets you choose a wallpaper for light mode, dark mode, sunrise, sunset or the current Space. Choose a city or use your current location once for sunrise and sunset. Space assignments last until Keira quits. The Mac bundle includes Shortcuts and a Focus Filter.
-- **Settings → Playback** sets default scaling and audio. Choose **Default** in a wallpaper’s inspector to follow these preferences, or set its scaling and audio independently.
-- **Settings → Performance** lets you cap Scene and Web wallpapers at 15, 30 (default), 60, or 120 FPS. Actual playback depends on display refresh rate, rendering load, and power and thermal limits. This page also shows individual Scene process readings and thermal controls. See the [matched benchmark jobs](BENCHMARK_WEEKEND.md).
-- [Steam downloads](STEAM_DOWNLOADS.md) covers one-click access to shared asset setup, supported single-base Workshop presets and optional update checks. [Importing local movies](LOCAL_VIDEO.md) explains the WebM and MKV fallback.
-- [Release preparation](MAC_RELEASES.md) covers signing, notarization, draft releases and optional signed updates. See [licensing](../LICENSING.md) for the scope of the MIT distribution.
+You can also select a built-in macOS wallpaper such as an Apple Aerial or
+[import your own video](LOCAL_VIDEO.md). Neither requires Steam.
+
+## Wallpapers on each display
+
+In **Settings → Displays**, choose **Different for each display**. Assign a
+wallpaper or collection to each screen. For example, keep a favorite scene on
+your MacBook and rotate a collection on your monitor. Save the layout as a
+display profile to reuse it.
 
 ## Selecting wallpapers and organizing collections
 
@@ -37,6 +45,14 @@ row shows the destination. Keira skips wallpapers already in the collection.
 Right-click a collection in the sidebar to play, edit, change its icon, or
 delete it. Drag between rows to change the sidebar order. Your wallpapers
 stay in the library when you delete a collection.
+
+In the collection editor, open **Playback & Schedule** and set the default
+rotation interval. Add a daily time window to change the interval or show one
+wallpaper for that part of the day. Each display follows the schedule of the
+collection you assign to it.
+
+For changes at sunrise, sunset, a switch to Dark Mode or a change of Space,
+see [Automation and Shortcuts](MAC_WORKFLOWS.md#automation-and-shortcuts).
 
 ## Menu bar
 
@@ -69,19 +85,35 @@ opens a collection editor with the current selection.
 **View → Forward** to revisit pages. Settings → Keyboard Shortcuts lists
 more commands and lets you configure global shortcuts.
 
+## Preview and customize a wallpaper
+
+Use **Wallpaper → Preview in New Window** or **Start Interactive Saver** to
+try a wallpaper without changing the desktop. Control-click a scene to export
+a Live Photo pair or Android MP4. See [Mac controls and exports](MAC_WORKFLOWS.md).
+
+Choose **File → Open Wallpaper Editor** to [create a wallpaper](WALLPAPER_EDITOR.md).
+You can save drafts or export a local Web wallpaper. To customize a downloaded
+2D scene, right-click it and choose **Edit a Copy…**. Edit layers, effects and
+keyframes without changing the Workshop original.
+
+**Settings → Playback** sets the default scaling and audio. In the inspector,
+choose **Default** to use those settings or override them for one wallpaper.
+**Settings → Performance** shows scene process usage and thermal controls.
+It also lets you cap Scene and Web playback at 15, 30 (default), 60 or 120 FPS.
+Actual playback depends on display refresh rate, rendering load, power and
+temperature. See the [matched benchmark jobs](BENCHMARK_WEEKEND.md).
+
 ## Current compatibility
 
 | Wallpaper type | Status |
 | --- | --- |
+| Scene (`*.pkg`) | Experimental. Requires shared assets and opt-in playback. Some effects and scripts may differ or be missing. |
 | Image | Native AppKit rendering |
 | Video (`mp4`, `mov`, `m4v`, `mkv`, `webm`) | AVFoundation playback with optional local FFmpeg conversion for unsupported Matroska files |
 | Web (`html`) | Sandboxed local WKWebView host with a partial Wallpaper Engine property bridge; remote subresources and Web Workers are blocked |
-| Scene (`*.pkg`) | Built-in first-party Metal renderer helper; experimental compatibility varies by project |
 | Application | Intentionally blocked (Windows executables and untrusted code) |
 
 ## Discover and the library
-
-Keira reads known PKGV0001–0024 containers and loads the package selected by `project.json` without extraction. Scene playback is experimental and off by default. The [renderer guide](SCENE_RENDERER_COMPONENT.md) lists features available in the Swift implementation and remaining compatibility gaps.
 
 Search Settings by category or keyword, such as “battery”, “renderer log” or “API key”.
 Select a key combination in Keyboard Shortcuts to edit it. Steam Workshop
@@ -93,7 +125,7 @@ Discover requires an explicit Everyone rating for each Workshop collection and
 each wallpaper, including those inside collections and on creator profiles.
 
 Enable **Show Discover in the sidebar** in Settings → Steam Workshop.
-Discover and Sets appear below Hidden. Choose how to use Steam on this Mac.
+Choose how to use Steam on this Mac.
 
 - **Guest** searches and filters public Workshop results. Select a wallpaper and
   choose **Sign In to Steam** to manage subscriptions, or **Download** to set
@@ -292,8 +324,9 @@ and strength with each wallpaper.
 
 ## Scene renderer
 
-[KeiraRenderer](../KeiraRenderer/) is an independent MIT implementation in Swift,
-Core Image and Metal. The app embeds a separate `KeiraSceneRenderer.app`
+Keira reads PKGV0001–0025 containers and loads the package selected by
+`project.json` without extraction. [KeiraRenderer](../KeiraRenderer/) is an
+independent MIT implementation in Swift, Core Image and Metal. The app embeds a separate `KeiraSceneRenderer.app`
 under `Keira.app/Contents/Helpers`. The host checks the token, process ID
 and protocol version before accepting a first frame. Supported scenes can
 respond to live property changes without restarting the helper.
@@ -356,10 +389,11 @@ and API keys. Transfers go directly through Steam. Use **Disconnect** to
 delete the helper's session on this Mac. **Sign Out** clears the separate
 Community browser session. Guest pauses both.
 
-The validated copy appears under Library. Update checks leave existing projects untouched. The experimental importer accepts projects up to
-8 GiB and 20,000 entries. Some scenes require additional shared assets from
-a Wallpaper Engine installation. If you prefer to use the desktop Steam client
-and subscribe for automatic updates, use the steps below.
+The copy appears in your Library. Update checks leave existing projects
+untouched. The experimental importer accepts projects up to 8 GiB and
+20,000 entries. Scene playback requires Wallpaper Engine’s
+[shared assets](STEAM_DOWNLOADS.md#shared-scene-assets). For automatic
+updates through Steam subscriptions, use the steps below.
 
 ## Downloading your Steam subscriptions on this Mac
 
@@ -384,15 +418,11 @@ This sequence was verified on macOS on July 14, 2026: Steam installed app 431960
 
 When Discover is enabled with a user-provided Steam Web API key, an item can also be subscribed or unsubscribed directly from its Keira inspector. These account actions use an undocumented Steam user endpoint and may stop working if Steam changes it; **Open Workshop Page** remains available as a fallback. Steam still performs and authorizes every download.
 
-## Finding already-downloaded wallpapers
+## Use an existing Workshop download
 
-Keira checks every Steam library declared by the macOS Steam client for:
-
-```text
-steamapps/workshop/content/431960/<workshop-item-id>/project.json
-```
-
-You can also add a copied Workshop content folder or import an individual project directory. A Windows Workshop folder can be copied without changing its contents.
+Keira automatically looks for completed Wallpaper Engine downloads in your
+Steam libraries on this Mac. For a project you already have outside Steam,
+choose **File → Import Wallpapers…**.
 
 ## Web wallpaper services
 
