@@ -216,6 +216,18 @@ final class WebWallpaperAccessTests: XCTestCase {
         } catch let e as URLError { XCTAssertEqual(e.code, .resourceUnavailable) }
     }
 
+    @MainActor
+    private func waitForPage(_ web: WKWebView, _ condition: String) async throws {
+        // WebKit starts a separate process and decodes the granted image asynchronously.
+        let deadline = ContinuousClock.now + .seconds(30)
+        while ContinuousClock.now < deadline {
+            if let ready = try? await web.evaluateJavaScript(condition) as? Bool, ready { return }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTFail("WebKit did not reach \(condition)")
+        throw URLError(.timedOut)
+    }
+
     func testStaticImageAndCurrentWeatherStayInsideApprovedScope() async throws {
         let suite = "WebGrantTests-\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -239,11 +251,7 @@ final class WebWallpaperAccessTests: XCTestCase {
                 webAccess: access, serviceClient: WebServiceClient(download: { try await fixture.load($0) }))
             defer { renderer.stopAndRelease() }
             let web = renderer.webViewForTesting
-            let end = ContinuousClock.now + .seconds(5)
-            while ContinuousClock.now < end {
-                if let ready = try? await web.evaluateJavaScript("document.getElementById('photo')?.naturalWidth===1") as? Bool, ready { break }
-                await Task.yield()
-            }
+            try await waitForPage(web, "document.getElementById('photo')?.naturalWidth > 0 && !!window.forecast")
             let value = try await web.callAsyncJavaScript("return await window.forecast", arguments: [:], in: nil, contentWorld: .page)
             XCTAssertEqual(value as? Int, 3)
             let requests = await fixture.requests
@@ -291,19 +299,11 @@ final class WebWallpaperAccessTests: XCTestCase {
                 })
             defer { renderer.stopAndRelease() }
             let web = renderer.webViewForTesting
-            @MainActor func check(_ condition: String) async throws {
-                let end = ContinuousClock.now + .seconds(5)
-                while ContinuousClock.now < end {
-                    if let value = try? await web.evaluateJavaScript(condition) as? Bool, value { return }
-                    await Task.yield()
-                }
-                XCTFail("WebKit did not reach \(condition)")
-            }
-            try await check("window.state==='offline'")
+            try await waitForPage(web, "window.state==='offline'")
             let blocked = await fixture.requests
             XCTAssertEqual(blocked, [])
             access[manifest.key] = WebServiceGrant(lyrics: true, artwork: true)
-            try await check("window.state==='Test' && window.cover?.startsWith('data:image/png;base64,iVBOR')")
+            try await waitForPage(web, "window.state==='Test' && window.cover?.startsWith('data:image/png;base64,iVBOR')")
             let requests = await fixture.requests
             XCTAssertEqual(Set(requests), [.lyrics(title: "Test", artist: "A+B"), .spotifyCover(WebFixture.image)])
             XCTAssertEqual(requests.count, 2)
@@ -314,11 +314,11 @@ final class WebWallpaperAccessTests: XCTestCase {
             XCTAssertEqual(paused as? Bool, true)
             renderer.play()
             access[manifest.key] = WebServiceGrant()
-            try await check("window.state==='offline' && window.cover==='data:image/png;base64,'")
+            try await waitForPage(web, "window.state==='offline' && window.cover==='data:image/png;base64,'")
             // Replacing the page and then enabling the old grant cannot confer access.
             try writeUTF8("<body><script>window.updated=true</script></body>", to: entry)
             access[manifest.key] = WebServiceGrant(lyrics: true, artwork: true)
-            try await check("window.updated===true && !window.webkit.messageHandlers.keiraWebService")
+            try await waitForPage(web, "window.updated===true && !window.webkit.messageHandlers.keiraWebService")
         }
     }
 }
