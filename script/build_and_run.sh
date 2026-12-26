@@ -51,7 +51,7 @@ SIGNING_IDENTITY="${SIGNING_IDENTITY:--}"
 export KEIRA_SIGNING_IDENTITY="$SIGNING_IDENTITY"
 
 # Running the app uses the same safe installer as a live refresh so the one
-# discoverable copy and its ExtensionKit provider always live in /Applications.
+# discoverable copy lives in /Applications and the provider in Application Support.
 # Build-only remains a non-mutating validation artifact under dist/.
 if [[ "$MODE" == "run" && "$STAGED_BUILD" == false ]]; then
   update_arguments=(--configuration "$CONFIGURATION")
@@ -226,7 +226,7 @@ cp -R "$ROOT_DIR/ScreenSaver/dist/Keira.saver" "$APP_RESOURCES/Keira.saver"
 # system-image + Keira.saver fallback instead of failing the whole app build.
 OS_MAJOR="$(/usr/bin/sw_vers -productVersion | /usr/bin/awk -F. '{print $1}')"
 if (( OS_MAJOR >= 26 )); then
-  if [[ -d /Applications/Xcode.app/Contents/Developer || -d /Applications/Xcode-beta.app/Contents/Developer ]]; then
+  if /usr/bin/xcrun --find xcodebuild >/dev/null 2>&1; then
     EXTENSION_CONFIGURATION="Debug"
     if [[ "$CONFIGURATION" == "release" ]]; then EXTENSION_CONFIGURATION="Release"; fi
     "$ROOT_DIR/NativeWallpaperExtension/script/build.sh" "$EXTENSION_CONFIGURATION"
@@ -244,7 +244,7 @@ if (( OS_MAJOR >= 26 )); then
       "$PROVIDER_EXTENSION"
     plutil -replace CFBundleName -string "Keira Wallpaper Extension" "$PROVIDER_EXTENSION/Contents/Info.plist"
   else
-    echo "warning: full Xcode is unavailable; native macOS 26 Lock Screen integration was not embedded" >&2
+    echo "warning: full Xcode is unavailable; native macOS 26 Lock Screen integration was not built" >&2
   fi
 fi
 
@@ -304,8 +304,11 @@ if [[ -n "$APP_ENTITLEMENTS" ]]; then
   APP_CODESIGN_ARGUMENTS+=(--entitlements "$APP_ENTITLEMENTS")
 fi
 if [[ -n "${KEIRA_RELEASE_VERSION:-}" ]]; then
-  plutil -replace CFBundleShortVersionString -string "$KEIRA_RELEASE_VERSION" "$INFO_PLIST"
-  plutil -replace CFBundleVersion -string "${KEIRA_RELEASE_BUILD:?}" "$INFO_PLIST"
+  [[ -d "$PROVIDER_EXTENSION" ]] || { echo "Distribution builds require the macOS 26 wallpaper provider." >&2; exit 1; }
+  for plist in "$INFO_PLIST" "$PROVIDER_HOST_PLIST" "$PROVIDER_EXTENSION/Contents/Info.plist"; do
+    plutil -replace CFBundleShortVersionString -string "$KEIRA_RELEASE_VERSION" "$plist"
+    plutil -replace CFBundleVersion -string "${KEIRA_RELEASE_BUILD:?}" "$plist"
+  done
 fi
 if [[ -n "${KEIRA_SPARKLE_PUBLIC_KEY:-}" ]]; then
   framework="$APP_CONTENTS/Frameworks/Sparkle.framework"

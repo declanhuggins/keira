@@ -31,6 +31,7 @@ fail() {
   fail "the frequently updated Keira app must not contain the stable provider"
 
 if [[ ! -d "$PROVIDER_HOST" ]]; then
+  [[ -z "${KEIRA_RELEASE_VERSION:-}" ]] || fail "missing release wallpaper provider"
   echo "NativeWallpaperPackagingTests: passed (native macOS 26 provider not packaged)"
   exit 0
 fi
@@ -112,6 +113,23 @@ signing_authority="$(
 if [[ "$signing_authority" == "Apple Development:"* ]]; then
   [[ "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.get-task-allow' "$ENTITLEMENTS_FILE")" == "true" ]] ||
     fail "development-signed extension is missing get-task-allow; WallpaperAgent will not query it"
+fi
+
+if [[ -n "${KEIRA_RELEASE_VERSION:-}" ]]; then
+  [[ "$(plutil -extract KeiraAbsoluteSceneFraming raw "$EXTENSION_PLIST")" == true ]] ||
+    fail "the release provider must support absolute scene framing"
+  for bundle in "$PROVIDER_HOST" "$EXTENSION_BUNDLE"; do
+    [[ "$(plutil -extract CFBundleVersion raw "$bundle/Contents/Info.plist")" == "$KEIRA_RELEASE_BUILD" ]] ||
+      fail "provider build does not match the app"
+    [[ "$(plutil -extract CFBundleShortVersionString raw "$bundle/Contents/Info.plist")" == "$KEIRA_RELEASE_VERSION" ]] ||
+      fail "provider version does not match the app"
+    signature_details "$bundle" | grep -Fx "Authority=${KEIRA_SIGNING_IDENTITY:?}" >/dev/null ||
+      fail "provider requires the app's Developer ID signature"
+    /usr/bin/codesign -d --entitlements :- "$bundle" > "$ENTITLEMENTS_FILE" 2>/dev/null
+    if /usr/libexec/PlistBuddy -c 'Print :com.apple.security.get-task-allow' "$ENTITLEMENTS_FILE" >/dev/null 2>&1; then
+      fail "release provider cannot contain debug entitlements"
+    fi
+  done
 fi
 
 echo "NativeWallpaperPackagingTests: passed"

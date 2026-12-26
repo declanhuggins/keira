@@ -242,6 +242,10 @@ actor NativeWallpaperExtensionPublisher {
     // Resolve this once for the lifetime of the host and its Scene helpers.
     nonisolated static let requiresFramedScenePixels: Bool = {
         guard isBundledAndSupported else { return false }
+        // A fresh distribution has no installed extension until publication.
+        // The packaged provider supports absolute framing from its first frame.
+        if NativeWallpaperProviderInstaller.bundled != nil,
+           !embeddedExtensionHasExpectedIdentity(in: containingAppURL) { return false }
         let info = Bundle(url: bundledExtensionURL)?.infoDictionary
         let absolute = info?["KeiraAbsoluteSceneFraming"] ?? info?["KEIRAAbsoluteSceneFraming"]
         return absolute as? Bool != true
@@ -680,6 +684,9 @@ actor NativeWallpaperExtensionPublisher {
     /// remove/add transition and can disconnect an active desktop context.
     func ensureBundledExtensionRegistration() async throws {
         guard #available(macOS 26, *) else { throw PublisherError.unavailable }
+        // Wait for the first publication before installing a new provider.
+        // Otherwise Wallpaper Settings can cache an empty catalog at startup.
+        guard Self.embeddedExtensionHasExpectedIdentity(in: Self.containingAppURL) else { return }
         try await registerBundledExtension()
     }
 
@@ -1430,6 +1437,9 @@ actor NativeWallpaperExtensionPublisher {
     nonisolated static var isBundledAndSupported: Bool {
         guard #available(macOS 26, *) else { return false }
         guard Bundle.main.bundleIdentifier == mainAppBundleIdentifier else { return false }
+        if let installer = NativeWallpaperProviderInstaller.bundled {
+            return FileManager.default.isReadableFile(atPath: installer.archive.path)
+        }
         return embeddedExtensionHasExpectedIdentity(in: containingAppURL)
     }
 
@@ -1776,6 +1786,18 @@ actor NativeWallpaperExtensionPublisher {
             "active-selection.json",
             isDirectory: false
         )
+    }
+
+    /// A provider can still be launching before it writes a liveness receipt.
+    /// On an incomplete process snapshot, leave the stable bundle untouched.
+    private nonisolated static func providerIsInUse() -> Bool {
+        if providerProcessIsRunning { return true }
+        let count = proc_listallpids(nil, 0)
+        guard count > 0 else { return true }
+        var pids = [Int32](repeating: 0, count: Int(count) + 64)
+        let actual = pids.withUnsafeMutableBytes { proc_listallpids($0.baseAddress, Int32($0.count)) }
+        guard actual > 0, actual < pids.count else { return true }
+        return pids.prefix(Int(actual)).contains(where: processIsCurrentExtension)
     }
 
     private nonisolated static func processIsCurrentExtension(_ pid: Int32) -> Bool {
@@ -3131,12 +3153,16 @@ actor NativeWallpaperExtensionPublisher {
     private func registerBundledExtension(force: Bool = false) async throws {
         guard !hasRegisteredBundledExtension else { return }
         let appURL = Self.containingAppURL
+        var installed = false
+        if let installer = NativeWallpaperProviderInstaller.bundled {
+            installed = try await installer.installIfNeeded(at: appURL, isRunning: Self.providerIsInUse)
+        }
         let extensionURL = Self.extensionURL(in: appURL)
         guard Self.embeddedExtensionHasExpectedIdentity(in: appURL) else {
             throw PublisherError.unavailable
         }
         let registeredPaths = try await bundledExtensionRegistrationPaths()
-        if !force, Self.registrationPaths(
+        if !force, !installed, Self.registrationPaths(
             registeredPaths,
             containOnlyExtensionAt: extensionURL
         ) {

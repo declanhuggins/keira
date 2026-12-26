@@ -32,6 +32,33 @@ python3 script/source_archive.py
 app="$PWD/dist/Keira.app"
 [[ ! -e "$app" ]] || { echo 'Use a fresh distribution directory.' >&2; exit 1; }
 mv dist/Keira-staged.app "$app"
+
+notarize() {
+  local bundle=$1 request=$2 result=$3
+  ditto -c -k --sequesterRsrc --keepParent "$bundle" "$request"
+  xcrun notarytool submit "$request" --wait --key "$NOTARY_KEY_FILE" \
+    --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER_ID" --output-format json > "$result"
+  [[ "$(plutil -extract status raw "$result")" == Accepted ]] || { cat "$result" >&2; exit 1; }
+  xcrun stapler staple "$bundle"
+  # The signing job uses umask 077 for secrets. Only shipped bundles should
+  # be readable and traversable by other accounts in /Applications.
+  chmod -RP a+rX "$bundle"
+  xcrun stapler validate "$bundle"
+  spctl --assess --type execute --verbose=4 "$bundle"
+}
+
+# Keep the ExtensionKit container out of Launch Services until installation.
+# Staple it separately so the inert archive also works on an offline Mac.
+provider_dir=$(mktemp -d "$PWD/dist/provider.XXXXXXXX")
+provider="$provider_dir/KeiraWallpaperProvider.app"
+mv dist/KeiraWallpaperProvider-staged.app "$provider"
+./script/Tests/NativeWallpaperPackagingTests.sh "$app" "$provider"
+notarize "$provider" dist/provider-notarization.zip dist/provider-notary-result.json
+payload="$app/Contents/Resources/KeiraWallpaperProvider.zip"
+ditto -c -k --sequesterRsrc --keepParent "$provider" "$payload"
+plutil -insert KeiraWallpaperProviderSHA256 -string "$(shasum -a 256 "$payload" | awk '{print $1}')" \
+  "$app/Contents/Info.plist"
+codesign --force --sign "$KEIRA_SIGNING_IDENTITY" --options runtime --timestamp "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
 [[ "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" == "$version" ]]
 [[ "$(plutil -extract CFBundleVersion raw "$app/Contents/Info.plist")" == "$build" ]]
@@ -48,16 +75,7 @@ else
   if otool -L "$app/Contents/MacOS/Keira" | grep -q Sparkle; then exit 1; fi
 fi
 archive="$out/Keira-$version-macOS-arm64.zip"
-ditto -c -k --sequesterRsrc --keepParent "$app" dist/notarization.zip
-xcrun notarytool submit dist/notarization.zip --wait --key "$NOTARY_KEY_FILE" \
-  --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER_ID" --output-format json > dist/notary-result.json
-[[ "$(plutil -extract status raw dist/notary-result.json)" == Accepted ]] || { cat dist/notary-result.json >&2; exit 1; }
-xcrun stapler staple "$app"
-# The signing job uses umask 077 for secrets. Only the shipped bundle should
-# be readable and traversable by other accounts in /Applications.
-chmod -RP a+rX "$app"
-xcrun stapler validate "$app"
-spctl --assess --type execute --verbose=4 "$app"
+notarize "$app" dist/notarization.zip dist/notary-result.json
 ditto -c -k --sequesterRsrc --keepParent "$app" "$archive"
 # Verify the bytes a user will extract after stapling.
 unpacked=$(mktemp -d "$PWD/dist/verification.XXXXXXXX")
@@ -68,6 +86,15 @@ inaccessible=$(find "$unpacked/Keira.app" \
 codesign --verify --deep --strict "$unpacked/Keira.app"
 xcrun stapler validate "$unpacked/Keira.app"
 spctl --assess --type execute --verbose=4 "$unpacked/Keira.app"
+payload="$unpacked/Keira.app/Contents/Resources/KeiraWallpaperProvider.zip"
+[[ "$(shasum -a 256 "$payload" | awk '{print $1}')" == \
+   "$(plutil -extract KeiraWallpaperProviderSHA256 raw "$unpacked/Keira.app/Contents/Info.plist")" ]]
+ditto -x -k "$payload" "$unpacked/provider"
+extracted="$unpacked/provider/KeiraWallpaperProvider.app"
+[[ -d "$extracted" ]]
+./script/Tests/NativeWallpaperPackagingTests.sh "$unpacked/Keira.app" "$extracted"
+xcrun stapler validate "$extracted"
+spctl --assess --type execute --verbose=4 "$extracted"
 if [[ "$with_updates" == 1 ]]; then
   sparkle="$(./script/prepare_sparkle.sh)"
   printf '%s\n' "$key" | "$sparkle/bin/generate_appcast" --ed-key-file - --maximum-deltas 0 \
