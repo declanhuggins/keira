@@ -64,6 +64,16 @@ final class ApplicationPresentationPolicyTests: XCTestCase {
         )
     }
 
+    func testWindowMenuCanOpenLibraryFromSettingsWhenDockHidingIsEnabled() {
+        XCTAssertTrue(
+            ApplicationPresentationPolicy.shouldPresentNewWorkspace(
+                hidesDockIcon: true,
+                isPreparingToPresentWorkspace: false,
+                hasOpenWorkspace: true
+            )
+        )
+    }
+
     func testRegularModeStillPresentsItsInitialWorkspace() {
         XCTAssertTrue(
             ApplicationPresentationPolicy.shouldPresentNewWorkspace(

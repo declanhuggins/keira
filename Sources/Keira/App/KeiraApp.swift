@@ -63,7 +63,7 @@ final class KeiraAppDelegate: NSObject, NSApplicationDelegate {
         let files = urls.filter { $0.isFileURL && $0.pathExtension.lowercased() == WallpaperSharing.fileExtension }
         guard !files.isEmpty, let store = wallpaperStore else { return }
         DispatchQueue.main.async {
-            ApplicationPresentationController.shared.activateExistingWorkspace(.library)
+            ApplicationPresentationController.shared.showLibrary()
             store.importWallpaperArchives(files)
         }
     }
@@ -197,7 +197,7 @@ struct KeiraApp: App {
     /// A narrow compatibility bridge keeps the titlebar transparent so the
     /// modern sidebar material remains continuous through that band.
     private var libraryWindow: some Scene {
-        WindowGroup("Keira Library", id: "library") {
+        Window("Keira Library", id: "library") {
             ContentView(store: store, menuNavigation: menuNavigation)
                 .dropDestination(for: URL.self) { urls, _ in
                     guard !urls.isEmpty, urls.allSatisfy(WallpaperSharing.isArchive) else { return false }
@@ -290,15 +290,17 @@ private struct KeiraWorkspaceCommands: Commands {
             ))
         }
         #endif
-        CommandGroup(after: .newItem) {
+        CommandGroup(replacing: .newItem) {
             if let editor {
                 EditorFileCommands(session: editor)
             } else {
+                if let library, browsingLibrary {
+                    Button("New Collection…", action: library.newCollection)
+                        .keyboardShortcut("n", modifiers: [.command, .shift])
+                        .disabled(!store.playlistsAreEditable)
+                }
                 Button("Open Wallpaper Editor") { WallpaperEditorWindowController.shared.show(store: store) }
                     .keyboardShortcut("e", modifiers: [.command, .shift])
-                Button("New Collection…") { library?.newCollection() }
-                    .keyboardShortcut("n", modifiers: [.command, .shift])
-                    .disabled(!browsingLibrary || !store.playlistsAreEditable)
                 Divider()
                 Button("Import Wallpapers…") { store.importWallpaperProjects() }
                     .keyboardShortcut("i", modifiers: [.command, .shift])
@@ -307,10 +309,10 @@ private struct KeiraWorkspaceCommands: Commands {
                 if let project = selection {
                     Divider()
                     WallpaperFileActions(store: store, project: project)
-                    if project.canApply { SceneExportMenu(store: store, project: project) }
-                } else if let library, let discovery = library.discovery {
-                    Button("Open Workshop Page", action: library.openWorkshopItem)
-                        .disabled(discovery.selectedItem == nil)
+                    if store.selectedProjectCanApply { SceneExportMenu(store: store, project: project) }
+                } else if let library, library.discovery?.selectedItem != nil {
+                    Divider()
+                    Button("Open in Steam Workshop", action: library.openWorkshopItem)
                 }
             }
         }
@@ -319,12 +321,12 @@ private struct KeiraWorkspaceCommands: Commands {
                 Button("Find in Settings", action: settings.find).keyboardShortcut("f")
             } else if let editor {
                 EditorLayerActions(session: editor)
-            } else {
-                Button(library?.discovery == nil ? "Find in Library" : "Find in Discover") {
+            } else if let library, !library.compact.wrappedValue {
+                Button(library.discovery == nil ? "Search Library" : "Search Workshop") {
                     toolbarSearchIsPresented = true
                 }
                 .keyboardShortcut("f")
-                .disabled(library == nil || toolbarSearchIsPresented == nil || library?.compact.wrappedValue == true)
+                .disabled(toolbarSearchIsPresented == nil)
             }
             if browsingLibrary, library?.compact.wrappedValue == false {
                 Divider()
@@ -364,57 +366,50 @@ private struct KeiraWorkspaceCommands: Commands {
             if let library, browsingLibrary, store.selectedProjectIDs.count > 1 {
                 WallpaperSelectionActions(store: store, projectIDs: store.selectedProjects.map(\.id),
                                           dialogs: library.dialogs)
-            } else {
+            } else if browsingLibrary {
                 Button("Apply as Wallpaper") { store.applySelectedWallpaper() }
                     .keyboardShortcut(.return)
-                    .disabled(selection?.canApply != true)
+                    .disabled(!store.selectedProjectCanApply)
                 Button("Preview in New Window") {
                     if let selection { WallpaperPreview.show(selection, store: store) }
                 }
                 .keyboardShortcut("p", modifiers: [.command, .shift])
-                .disabled(selection?.canApply != true)
+                .disabled(!store.selectedProjectCanApply)
                 Button("Start Interactive Saver") {
                     if let selection { WallpaperPreview.show(selection, store: store, immersive: true) }
                 }
-                .disabled(selection?.canApply != true)
+                .disabled(!store.selectedProjectCanApply)
                 if let selection, let library {
                     Divider()
                     WallpaperOrganizationActions(store: store, project: selection, dialogs: library.dialogs)
-                    if selection.canApply { WallpaperAutomationMenu(store: store, project: selection) }
+                    if store.selectedProjectCanApply { WallpaperAutomationMenu(store: store, project: selection) }
                 }
             }
-            Divider()
-            Button("Previous Wallpaper") { library?.moveWallpaper(-1) }
-                .keyboardShortcut(.leftArrow, modifiers: [.command, .option])
-                .disabled(!canMoveWallpaper(-1))
-            Button("Next Wallpaper") { library?.moveWallpaper(1) }
-                .keyboardShortcut(.rightArrow, modifiers: [.command, .option])
-                .disabled(!canMoveWallpaper(1))
-            Toggle("Apply on Single Click", isOn: Bindable(store.settings).appliesWallpaperOnSelection)
-            Divider()
+            if let library {
+                if browsingLibrary { Divider() }
+                Button("Previous Wallpaper") { library.moveWallpaper(-1) }
+                    .keyboardShortcut(.leftArrow, modifiers: [.command, .option])
+                    .disabled(!canMoveWallpaper(-1))
+                Button("Next Wallpaper") { library.moveWallpaper(1) }
+                    .keyboardShortcut(.rightArrow, modifiers: [.command, .option])
+                    .disabled(!canMoveWallpaper(1))
+                Toggle("Apply on Single Click", isOn: Bindable(store.settings).appliesWallpaperOnSelection)
+                Divider()
+            }
             PlaybackMenuActions(store: store)
             PlaybackOverrideActions(store: store)
-            Menu("Collections") {
-                if store.activeRotationName != nil {
-                    Button("Next in Collection") { store.advanceActivePlaylist() }
+            if !store.playlists.isEmpty || store.activeRotationName != nil {
+                Menu("Collections") {
+                    if store.activeRotationName != nil {
+                        Button("Next in Collection") { store.advanceActivePlaylist() }
+                    }
+                    PlaylistMenuActions(store: store)
                 }
-                PlaylistMenuActions(store: store)
             }
-            .disabled(store.playlists.isEmpty && store.activeRotationName == nil)
             Divider()
             Button("Automation Settings…") { showSettings(.automation) }
             Button("Playback Settings…") { showSettings(.playback) }
             Button("Application Rules…") { showSettings(.applicationRules) }
-        }
-        CommandGroup(before: .windowList) {
-            Button("Show Keira Library") {
-                let presenter = ApplicationPresentationController.shared
-                if !presenter.activateExistingWorkspace(.library) {
-                    presenter.prepareToPresentWorkspace()
-                    openWindow(id: "library")
-                }
-            }
-            Divider()
         }
         CommandGroup(replacing: .help) {
             Button("Keira User Guide") { NSWorkspace.shared.open(KeiraBrand.helpURL) }
@@ -444,7 +439,7 @@ private struct LibraryViewCommands: View {
             library.navigate(.library)
             store.libraryFilter = .favorites
         }.keyboardShortcut("3")
-        Button("Hidden") {
+        Button("Hidden Wallpapers") {
             library.navigate(.library)
             store.libraryFilter = .hidden
         }
@@ -459,7 +454,8 @@ private struct LibraryViewCommands: View {
                 .disabled(compact || !discovery.canGoForward)
             Divider()
         }
-        Button(compact ? "Show Full Browser" : "Show Compact Browser") {
+        let expandedTitle = library.discovery == nil ? "Show Full Library" : "Show Discover Grid"
+        Button(compact ? expandedTitle : "Show Compact Browser") {
             library.compact.wrappedValue.toggle()
         }
         .keyboardShortcut("b", modifiers: [.command, .shift])

@@ -28,9 +28,12 @@ enum ApplicationPresentationPolicy {
 
     static func shouldPresentNewWorkspace(
         hidesDockIcon: Bool,
-        isPreparingToPresentWorkspace: Bool
+        isPreparingToPresentWorkspace: Bool,
+        hasOpenWorkspace: Bool = false
     ) -> Bool {
-        !hidesDockIcon || isPreparingToPresentWorkspace
+        // Native Window menu items open their scene directly while another
+        // workspace is active, bypassing the menu bar extra's preparation.
+        !hidesDockIcon || isPreparingToPresentWorkspace || hasOpenWorkspace
     }
 
     static func shouldPresentInitialWorkspace(
@@ -73,6 +76,7 @@ final class ApplicationPresentationController {
         weak var window: NSWindow?
     }
 
+    fileprivate var openWindow: OpenWindowAction?
     private var hidesDockIcon = true
     private var presentedWindows: [ObjectIdentifier: PresentedWindow] = [:]
     private var dormantWindows: [Workspace: DormantWindow] = [:]
@@ -105,7 +109,7 @@ final class ApplicationPresentationController {
 
     func applicationDidFinishLaunching() {
         hasFinishedLaunching = true
-        // The initial SwiftUI WindowGroup may attach its NSWindow one run-loop
+        // SwiftUI may attach the initial Library window one run-loop
         // turn after the app delegate callback.
         DispatchQueue.main.async { [weak self] in
             self?.reconcileActivationPolicy()
@@ -115,15 +119,20 @@ final class ApplicationPresentationController {
         }
     }
 
-    /// Finder and `open` deliver a reopen event when the menu-bar app is
-    /// already running. Prefer the dormant startup window; if the user closed
-    /// every workspace, let AppKit/SwiftUI create a fresh WindowGroup scene.
-    func applicationShouldHandleReopen() -> Bool {
-        if activateExistingWorkspace(.library) {
-            return false
-        }
+    /// Both Finder document opens and Dock reopens should target the Library,
+    /// even when Settings is already visible. On an early launch SwiftUI may
+    /// still be attaching the scene and supplying its environment.
+    @discardableResult
+    func showLibrary() -> Bool {
+        if activateExistingWorkspace(.library) { return true }
         prepareToPresentWorkspace()
+        guard let openWindow else { return false }
+        openWindow(id: Workspace.library.rawValue)
         return true
+    }
+
+    func applicationShouldHandleReopen() -> Bool {
+        !showLibrary()
     }
 
     func prepareToPresentWorkspace() {
@@ -144,13 +153,13 @@ final class ApplicationPresentationController {
     /// Context menus and save panels can temporarily own key focus.
     /// The sharing picker must attach to the originating Library window.
     var libraryWindow: NSWindow? {
-        let windows = presentedWindows.values.filter { $0.workspace == .library }.compactMap(\.window)
-        if let window = windows.first(where: \.isKeyWindow) ?? windows.first(where: \.isMainWindow)
-            ?? windows.first(where: \.isVisible) { return window }
+        if let window = presentedWindows.values.first(where: { $0.workspace == .library })?.window {
+            return window
+        }
         // A document-open launch can expose SwiftUI’s initial Library before
         // the workspace reporter has promoted it from the dormant set.
-        return NSApp.windows.first { $0.identifier?.rawValue.hasPrefix("library-") == true }
-            ?? windows.first ?? dormantWindows[.library]?.window
+        return NSApp.windows.first { $0.identifier?.rawValue == Workspace.library.rawValue }
+            ?? dormantWindows[.library]?.window
     }
 
     @discardableResult
@@ -162,47 +171,33 @@ final class ApplicationPresentationController {
             presentationGeneration = UUID()
             isPreparingToPresentWorkspace = false
             applyActivationMode(.regular)
-            if window.isMiniaturized {
-                window.deminiaturize(nil)
-            }
             foreground(window)
             return true
         }
 
         guard let window = dormantWindows[workspace]?.window else { return false }
-        dormantWindows.removeValue(forKey: workspace)
-        prepareToPresentWorkspace()
-        if window.isMiniaturized {
-            window.deminiaturize(nil)
-        }
+        isPreparingToPresentWorkspace = true
         register(window: window, workspace: workspace)
         return true
     }
 
-    func register(window: NSWindow, workspace: Workspace) {
-        guard ApplicationPresentationPolicy.shouldPresentNewWorkspace(
+    private var shouldPresentWorkspace: Bool {
+        ApplicationPresentationPolicy.shouldPresentNewWorkspace(
             hidesDockIcon: hidesDockIcon,
-            isPreparingToPresentWorkspace: isPreparingToPresentWorkspace
-        ) else {
-            // SwiftUI creates the first WindowGroup automatically on macOS 14
-            // and may also restore one from saved state. Close that implicit
-            // window before it can turn a quiet menu-bar launch into a regular
-            // app launch. Explicit menu-bar actions call
-            // prepareToPresentWorkspace() before opening their scene.
+            isPreparingToPresentWorkspace: isPreparingToPresentWorkspace,
+            hasOpenWorkspace: !presentedWindows.isEmpty
+        )
+    }
+
+    func register(window: NSWindow, workspace: Workspace) {
+        guard shouldPresentWorkspace else {
+            // Keep the implicit startup window offscreen on a quiet launch.
             dormantWindows[workspace] = DormantWindow(window: window)
             window.orderOut(nil)
             DispatchQueue.main.async { [weak self, weak window] in
-                guard let self, let window else { return }
-                if ApplicationPresentationPolicy.shouldPresentNewWorkspace(
-                    hidesDockIcon: self.hidesDockIcon,
-                    isPreparingToPresentWorkspace: self.isPreparingToPresentWorkspace
-                ) {
-                    self.register(window: window, workspace: workspace)
-                } else {
-                    self.dormantWindows[workspace] = DormantWindow(window: window)
-                    window.orderOut(nil)
-                    self.reconcileActivationPolicy()
-                }
+                guard let self, let window, self.dormantWindows[workspace]?.window === window else { return }
+                window.orderOut(nil)
+                self.reconcileActivationPolicy()
             }
             return
         }
@@ -234,14 +229,17 @@ final class ApplicationPresentationController {
     }
 
     private func foreground(_ window: NSWindow) {
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        if !window.isKeyWindow { window.makeKeyAndOrderFront(nil) }
+        if !NSApp.isActive { NSApp.activate(ignoringOtherApps: true) }
 
+        let generation = presentationGeneration
         let identifier = ObjectIdentifier(window)
         DispatchQueue.main.async { [weak self, weak window] in
             guard
                 let self,
                 let window,
+                self.presentationGeneration == generation,
                 self.presentedWindows[identifier]?.window === window,
                 ApplicationPresentationPolicy.shouldReaffirmWorkspaceFocus(
                     isApplicationActive: NSApp.isActive,
@@ -257,10 +255,18 @@ final class ApplicationPresentationController {
         }
     }
 
+    fileprivate func windowBecameKey(_ window: NSWindow, workspace: Workspace) {
+        // SwiftUI can reopen a closed Window without reattaching its NSView.
+        // Adopt it again when the native Window menu brought it forward.
+        guard dormantWindows[workspace]?.window === window, shouldPresentWorkspace else { return }
+        register(window: window, workspace: workspace)
+    }
+
     private func windowWillClose(_ window: NSWindow) {
         let identifier = ObjectIdentifier(window)
         if let presented = presentedWindows.removeValue(forKey: identifier) {
             NotificationCenter.default.removeObserver(presented.closeObserver)
+            dormantWindows[presented.workspace] = DormantWindow(window: window)
         }
         DispatchQueue.main.async { [weak self] in
             self?.reconcileActivationPolicy()
@@ -308,10 +314,12 @@ final class ApplicationPresentationController {
 /// A zero-size AppKit bridge that reports the NSWindow SwiftUI attached to a
 /// workspace. It intentionally owns no window state.
 struct WorkspaceWindowReporter: NSViewRepresentable {
+    @Environment(\.openWindow) private var openWindow
     let workspace: ApplicationPresentationController.Workspace
 
     func makeNSView(context: Context) -> ReportingView {
-        ReportingView(workspace: workspace)
+        ApplicationPresentationController.shared.openWindow = openWindow
+        return ReportingView(workspace: workspace)
     }
 
     func updateNSView(_ nsView: ReportingView, context: Context) {
@@ -338,9 +346,18 @@ struct WorkspaceWindowReporter: NSViewRepresentable {
             reportAttachedWindow()
         }
 
+        @objc private func becameKey(_ notification: Notification) {
+            guard let window, reportedWindow === window else { return }
+            ApplicationPresentationController.shared.windowBecameKey(window, workspace: workspace)
+        }
+
         func reportAttachedWindow() {
-            guard let window, reportedWindow !== window else { return }
+            guard reportedWindow !== window else { return }
+            NotificationCenter.default.removeObserver(self, name: NSWindow.didBecomeKeyNotification, object: reportedWindow)
             reportedWindow = window
+            guard let window else { return }
+            NotificationCenter.default.addObserver(self, selector: #selector(becameKey(_:)),
+                                                   name: NSWindow.didBecomeKeyNotification, object: window)
             ApplicationPresentationController.shared.register(
                 window: window,
                 workspace: workspace
