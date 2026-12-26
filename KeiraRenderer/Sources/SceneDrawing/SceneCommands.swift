@@ -22,6 +22,8 @@ final class SceneCommands {
     }
     private var scratch: [Slot: [MTLTexture]] = [:]
     private var cursors: [Slot: Int] = [:]
+    private var previousSlots = Set<Slot>()
+    private(set) var frameNumber: UInt64 = 0
     private var ordered = false
     var hasOrderedConsumer: Bool { ordered }
     var reservePuppetStorage = false
@@ -58,6 +60,19 @@ final class SceneCommands {
             scratchBytes += texture.allocatedSize
         }
         return texture
+    }
+
+    // A private intermediate can return to the pool as soon as its final
+    // reader is encoded on our queue. Never recycle a layer output, canvas,
+    // upload or snapshot. Keep all still-live entries before the cursor.
+    func recycleIntermediate(_ texture: MTLTexture) {
+        guard ordered else { return }
+        let key = Slot(width: texture.width, height: texture.height, format: texture.pixelFormat,
+                       usage: texture.usage.rawValue)
+        guard let count = cursors[key], count > 0,
+              let slot = scratch[key]?.prefix(count).firstIndex(where: { $0 === texture }) else { return }
+        scratch[key]?.swapAt(slot, count - 1)
+        cursors[key] = count - 1
     }
 
     // Only an exact, current canvas can be continued in place. A CI
@@ -106,10 +121,19 @@ final class SceneCommands {
         guard !active else { throw SceneDrawingError.invalid("nested render") }
         presentation = nil
         active = true
+        frameNumber &+= 1
         ordered = consumingQueue === queue
         defer {
             canvas = nil
             active = false
+            if ordered {
+                // Leave room for the next zoom level. Only drop our references.
+                // Submitted command buffers retain their own attachments.
+                for key in scratch.keys where cursors[key] == nil && !previousSlots.contains(key) {
+                    for texture in scratch.removeValue(forKey: key) ?? [] { scratchBytes -= texture.allocatedSize }
+                }
+                previousSlots = Set(cursors.keys)
+            }
             ordered = false
             cursors.removeAll(keepingCapacity: true)
         }
@@ -132,6 +156,10 @@ final class SceneCommands {
     // After a failed frame has synchronized, leave room in the pool for
     // attachments at the smaller resolution chosen for the retry.
     func discardOversizedScratch() {
+        // A completed upload at the rejected size can fill the source
+        // cache even when the last encoder happened to commit. Release
+        // fitted sources as well as transient targets before the retry.
+        generation &+= 1
         scratch.removeAll()
         scratchBytes = 0
     }

@@ -29,8 +29,10 @@ struct CompositionBlur {
         let flags = passes[3]["combos"] as? Object ?? [:]
         let taps = passes[1]["combos"] as? Object ?? [:]
         let kernel = try bindings.scalar(taps, "KERNEL", 13)
-        radius = kernel == 3 || (localContrast && kernel == 2) ? 1 :
-            kernel == 7 || (localContrast && kernel == 1) ? 3 : 6
+        // Editor selectors 0, 1 and 2 denote 13, 7 and 3 taps. Some
+        // resolved materials store the tap count itself.
+        radius = kernel == 3 || kernel == 2 ? 1 :
+            kernel == 7 || kernel == 1 ? 3 : 6
         contrast = localContrast ? try bindings.track(output["strength"] == nil ? first : output, "strength", .white) : nil
         greyscale = try localContrast && bindings.scalar(flags, "GREYSCALE") != 0
         horizontal = try bindings.track(x, "scale", .white, count: 2)
@@ -84,7 +86,18 @@ struct CompositionBlur {
             u[10].y = Float(contrast.at(time).x.clamped(to: 0...8))
             u[10].z = greyscale ? 2 : 1
         }
-        let sigma = max(0.7, Double(radius + (contrast == nil ? 0 : 1)) / 3)
+        let sigma: Double
+        if contrast != nil {
+            sigma = max(0.7, Double(radius + 1) / 3)
+        } else {
+            // Match the stock kernels by the ratio of the center weight
+            // to its first neighbor. The three-tap case is a 1:2:1 filter.
+            sigma = switch radius {
+            case 1: 1 / sqrt(2 * log(2))
+            case 3: 2.021
+            default: 7.0 / 3
+            }
+        }
         var sum: Double = 1
         for i in 1...radius {
             let weight = exp(-Double(i*i)/(2*sigma*sigma))

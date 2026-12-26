@@ -54,6 +54,18 @@ final class MeshColorTransfer {
         encoder.endEncoding()
     }
 
+    static let conversion = """
+    inline float4 displayColor(float4 value) {
+        if (value.a > 0.0f) {
+            float3 rgb = abs(value.rgb) / value.a;
+            float3 converted = select(1.055f * pow(rgb, float3(1.0f / 2.4f)) - 0.055f,
+                                      12.92f * rgb, rgb <= 0.0031308f);
+            value.rgb = copysign(converted * value.a, value.rgb);
+        }
+        return value;
+    }
+    """
+
     private static let source = """
     #include <metal_stdlib>
     using namespace metal;
@@ -72,15 +84,11 @@ final class MeshColorTransfer {
         target.write(half4(value), p);
     }
 
+    \(conversion)
     kernel void meshToDisplay(texture2d<half, access::read_write> target [[texture(0)]],
                               uint2 p [[thread_position_in_grid]]) {
         float4 value = float4(target.read(p));
-        if (value.a > 0.0f) {
-            float3 rgb = abs(value.rgb) / value.a;
-            float3 converted = select(1.055f * pow(rgb, float3(1.0f / 2.4f)) - 0.055f,
-                                      12.92f * rgb, rgb <= 0.0031308f);
-            value.rgb = copysign(converted * value.a, value.rgb);
-        }
+        value = displayColor(value);
         target.write(half4(value), p);
     }
     """

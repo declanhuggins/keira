@@ -97,6 +97,34 @@ final class SteamWorkshopDiscoveryStoreTests: XCTestCase {
         XCTAssertEqual(store.querySignature, query)
     }
 
+    func testExplicitRefreshBypassesCacheOnlyOnceForTheRequestedQuery() {
+        let store = SteamWorkshopDiscoveryStore()
+        XCTAssertFalse(store.consumeRefreshRequest())
+        store.requestRefresh()
+        XCTAssertTrue(store.consumeRefreshRequest())
+        XCTAssertFalse(store.consumeRefreshRequest())
+        store.requestRefresh()
+        store.searchText = "mountains"
+        XCTAssertFalse(store.consumeRefreshRequest())
+        store.requestRefresh()
+        store.clear()
+        XCTAssertFalse(store.consumeRefreshRequest())
+    }
+
+    func testDiscoverWallpapersReturnsFromCollectionsAndPreservesPageHistory() {
+        let store = SteamWorkshopDiscoveryStore()
+        store.openCollections()
+        XCTAssertTrue(store.isBrowsingCollections)
+        store.showWallpaperBrowser()
+        XCTAssertEqual(store.querySignature.scope, .wallpapers)
+        store.goBack()
+        XCTAssertTrue(store.isBrowsingCollections)
+        store.goForward()
+        store.searchText = "city"
+        store.showWallpaperBrowser()
+        XCTAssertEqual(store.searchText, "city")
+    }
+
     func testFreshDiscoverDefaultsToEveryoneAndMatureToggleOwnsRatingFilters() {
         let store = SteamWorkshopDiscoveryStore()
 

@@ -276,6 +276,26 @@ final class FragmentTests: XCTestCase {
         check(sample(rolled), [0.25, 0.25, 0.25, 1])
     }
 
+    func testFixedLinksGenerateChangingOpaquePixelsAtBoundedResolution() throws {
+        guard MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("Metal pixel check") }
+        let renderer = try ImageMotionPass()
+        let motion = try ImageMotion(.links, settings: [:], bindings: Bindings([:]), base: nil)
+        let area = CGRect(x: 0, y: 0, width: 768, height: 384)
+        func pixels(_ time: Double) throws -> [Float] {
+            let frame = try renderer.apply(motion, time: time, input: CIImage(color: .clear).cropped(to: area),
+                                           sources: [:])
+            XCTAssertEqual(frame.extent, area)
+            return (0..<16).map {
+                let pixel = sample(frame, at: 310 + 10 * $0, y: 180)
+                XCTAssertEqual(pixel[3], 1, accuracy: 0.001)
+                return pixel[0]
+            }
+        }
+        let start = try pixels(0)
+        XCTAssertTrue(start.contains { $0 > 0.2 })
+        XCTAssertNotEqual(start, try pixels(1))
+    }
+
     func testCustomEffectCombosOverrideMaterialAndUpdateAtomically() throws {
         guard MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("Metal pixel check") }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -303,7 +323,12 @@ final class FragmentTests: XCTestCase {
         }
         """.write(to: root.appendingPathComponent("shaders/variant.frag"), atomically: true, encoding: .utf8)
         try write("material.json", ["passes": [["shader": "variant", "combos": ["TINT": 1]]]])
-        try write("effects/variant/effect.json", ["passes": [["material": "material.json"]]])
+        let dependencies = ["material.json", "shaders/variant.frag"]
+        func definition(_ files: [String]) throws {
+            try write("effects/variant/effect.json", ["passes": [["material": "material.json"]],
+                                                      "dependencies": files])
+        }
+        try definition(dependencies)
         let pass: Object = ["combos": ["TINT": ["value": 2, "user": "choice"]]]
         let effect: Object = ["file": "effects/variant/effect.json", "passes": [pass]]
         try write("scene.json", ["objects": [["image": "white.png", "effects": [effect]]]])
@@ -314,5 +339,9 @@ final class FragmentTests: XCTestCase {
         check(sample(try scene.frame(at: 0, size: size, pointer: nil)), [1, 0, 0, 1])
         XCTAssertThrowsError(try scene.update(properties: ["choice": "1; unauthorized()"]))
         check(sample(try scene.frame(at: 0, size: size, pointer: nil)), [1, 0, 0, 1])
+        for extra in ["../material.json", "shaders/variant.vert", "white.png", "https://example.com/file"] {
+            try definition(dependencies + [extra])
+            XCTAssertThrowsError(try SceneComposition(archive: SceneArchive(manifestURL: root.appendingPathComponent("scene.json"))))
+        }
     }
 }

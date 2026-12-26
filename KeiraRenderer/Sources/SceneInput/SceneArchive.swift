@@ -214,10 +214,18 @@ public final class SceneArchive: Sendable {
         package?.textureDivisor(for: decodedBytes) ?? 1
     }
 
+    /// Without the package's texture inventory, native base resolution
+    /// is still appropriate, but there is no estimate for optional levels.
+    package func canReserveMipBytes(_ bytes: Int, within budget: Int) -> Bool {
+        guard bytes > 0, bytes < budget, let package else { return false }
+        return package.textureDivisor(for: budget - bytes) == 1
+    }
+
     /// Resolve a single asset once. Movies remain bounded, local bytes and are
     /// never handed to the media framework as a caller-supplied URL.
     public func visual(at relativePath: String, decodedByteLimit: Int = 128 * 1024 * 1024,
-                       preferredDivisor: Int = 1, maximumDimension: Int = 16_384) throws -> SceneVisual {
+                       preferredDivisor: Int = 1, maximumDimension: Int = 16_384,
+                       additionalMipLimit: Int = 0) throws -> SceneVisual {
         guard (1...16_384).contains(maximumDimension) else { throw SceneInputError.unsupported("texture dimension") }
         guard decodedByteLimit > 0 else { throw SceneInputError.limitExceeded("decoded texture memory") }
         guard [1, 2, 4].contains(preferredDivisor) else { throw SceneInputError.unsupported("texture scale") }
@@ -253,7 +261,8 @@ public final class SceneArchive: Sendable {
             }
             let bytes = try file.bytes(in: bounds, limit: Self.resourceLimit)
             return try SceneTexture.decode(bytes, budget: min(decodedByteLimit, 384 * 1024 * 1024),
-                                           preferredDivisor: preferredDivisor, maximumDimension: maximumDimension)
+                                           preferredDivisor: preferredDivisor, maximumDimension: maximumDimension,
+                                           additionalMipLimit: additionalMipLimit)
         }
         throw SceneInputError.missing(path.name)
     }

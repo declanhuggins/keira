@@ -47,7 +47,7 @@ final class ParticleDensityTests: XCTestCase {
         let view = CGRect(x: 0, y: 0, width: 4, height: 2)
         let canvas = CIImage(color: .black).cropped(to: view)
         let sprite = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 2, height: 2))
-        let batch = pass.batch(view, over: canvas, normalMap: nil, refraction: 0, budget: ParticleFrameBudget())
+        let batch = pass.batch(view, over: canvas, normalMap: nil, refraction: nil, budget: ParticleFrameBudget())
         for _ in 0..<4096 {
             try batch.append(sprite, .identity, Vector(1, 0, 0, 1), 1, .normal)
         }
@@ -56,7 +56,7 @@ final class ParticleDensityTests: XCTestCase {
         try batch.append(sprite, .init(translationX: 2, y: 0), Vector(0, 0, 1, 1), 1, .normal)
         try batch.append(sprite, .init(translationX: 50, y: 0), .white, 1, .normal)
         XCTAssertEqual(batch.instances.count, 1)
-        let image = try pass.draw(batch, over: canvas, normalMap: nil, refraction: 0)
+        let image = try pass.draw(batch, over: canvas, normalMap: nil, refraction: nil)
         var pixels = [UInt8](repeating: 0, count: 32)
         CIContext().render(image, toBitmap: &pixels, rowBytes: 16, bounds: view, format: .RGBA8,
                            colorSpace: CGColorSpace(name: CGColorSpace.sRGB))

@@ -9,6 +9,23 @@ import os
 /// One video-only decoder driven by the scene clock. No audio output, display
 /// link or independent player clock is started for a material texture.
 final class SceneVideo {
+    // Wallpaper Engine samples decoded SDR video like the other sRGB artwork.
+    // A second broadcast transfer lifts the midtones before grading and bloom.
+    // Leave explicit profiles, wide-gamut and HDR conversions to Core Image.
+    static func useDesktopTransfer(_ metadata: [String: Any]) -> Bool {
+        guard metadata[kCMFormatDescriptionExtension_ICCProfile as String] == nil,
+              metadata[kCMFormatDescriptionExtension_GammaLevel as String] == nil else { return false }
+        func matches(_ key: CFString, _ allowed: CFString...) -> Bool {
+            guard let value = metadata[key as String] else { return true }
+            return allowed.contains { $0 as String == value as? String }
+        }
+        return matches(kCMFormatDescriptionExtension_ColorPrimaries, kCVImageBufferColorPrimaries_ITU_R_709_2,
+                       kCVImageBufferColorPrimaries_SMPTE_C, kCVImageBufferColorPrimaries_EBU_3213) &&
+            matches(kCMFormatDescriptionExtension_YCbCrMatrix, kCVImageBufferYCbCrMatrix_ITU_R_709_2,
+                    kCVImageBufferYCbCrMatrix_ITU_R_601_4) &&
+            matches(kCMFormatDescriptionExtension_TransferFunction, kCVImageBufferTransferFunction_ITU_R_709_2)
+    }
+
     let first: CIImage
     private let source: MovieBytes
     private let movie: MovieDescriptor
@@ -168,6 +185,7 @@ private struct MovieDescriptor: @unchecked Sendable {
     let height: Int
     let duration: Double
     let transform: CGAffineTransform
+    let colorSpace: CGColorSpace?
 
     init(asset: AVURLAsset) async throws {
         let tracks = try await asset.loadTracks(withMediaType: .video)
@@ -195,6 +213,8 @@ private struct MovieDescriptor: @unchecked Sendable {
         self.asset = asset
         self.track = track
         self.duration = duration
+        let metadata = CMFormatDescriptionGetExtensions(description) as? [String: Any]
+        colorSpace = metadata.map(SceneVideo.useDesktopTransfer) == true ? CGColorSpace(name: CGColorSpace.sRGB) : nil
         width = w
         height = h
         // Track matrices describe top-left pixels. CIImage has a bottom-left origin.
@@ -252,7 +272,8 @@ private final class MovieStream {
               CVPixelBufferGetWidth(pixels) == movie.width, CVPixelBufferGetHeight(pixels) == movie.height else {
             throw SceneDrawingError.invalid("movie sample")
         }
-        let image = CIImage(cvPixelBuffer: pixels).transformed(by: movie.transform)
+        let options: [CIImageOption: Any] = movie.colorSpace.map { [.colorSpace: $0] } ?? [:]
+        let image = CIImage(cvPixelBuffer: pixels, options: options).transformed(by: movie.transform)
         let origin = image.extent.origin
         return (time, image.transformed(by: CGAffineTransform(translationX: -origin.x, y: -origin.y)))
     }

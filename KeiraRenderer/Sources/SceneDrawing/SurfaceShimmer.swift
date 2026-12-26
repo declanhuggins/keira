@@ -1,36 +1,37 @@
 // SPDX-License-Identifier: MIT
 import Foundation
 
-/// A light sweeps across the projection of the image onto the direction of
-/// travel. A painted delay changes the phase locally, not the opacity.
+/// Sweep a gradient in the image's rotated, top-left texture coordinates.
+/// The delay sets the repeat distance in tiles, independent of playback speed.
 enum SurfaceShimmer {
     static func prepare(_ u: inout [SIMD4<Float>], time: Double) {
         let rate = Double(u[1].x).clamped(to: -128...128)
-        let pause = Double(u[5].x).clamped(to: 0...1000)
-        let cycle = 1 + abs(rate) * pause
-        u[1].x = Float((time * rate + Double(u[7].x)).truncatingRemainder(dividingBy: cycle))
+        let scale = Double(u[6].x).clamped(to: 0.001...1000)
+        let cycle = scale * Double(u[5].x).clamped(to: 0.001...1000)
+        let period = u[10].x == 0 ? cycle : 2 * Double.pi
+        u[1].x = Float(rate)
+        u[1].y = Float((time * rate).truncatingRemainder(dividingBy: period))
         u[5].x = Float(cycle)
+        u[6].x = Float(scale)
     }
 
     static let source = """
-    float3 shimmer(float2 uv, float2 extent, constant float4 *u,
-                   texture2d<float> delay, texture2d<float> gradient) {
+    float3 shimmer(float2 uv, constant float4 *u, texture2d<float> delay, texture2d<float> gradient) {
         constexpr sampler edge(address::clamp_to_edge, filter::linear);
         int flags = int(u[0].w);
-        float clock = u[1].x;
-        if (flags & 2) clock += delay.sample(edge, uv).r * u[8].x;
-        float cycle = u[5].x;
-        float phase = fract(clock / cycle) * cycle;
-        bool mirrored = u[10].x != 0;
-        if (phase > 1) return 0;
-        float2 axis = extent * float2(cos(u[4].x), -sin(u[4].x));
-        float p = dot(uv - 0.5f, axis) / (abs(axis.x) + abs(axis.y));
-        float center = mirrored ? -0.5f * u[9].x * cos(2 * M_PI_F * phase) : phase - 0.5f;
-        float x = (p - center) * max(0.001f, u[6].x);
-        float3 glow = (flags & 4)
-            ? gradient.sample(edge, float2(0.5f + x, 0.5f)).rgb
-            : float3(exp(-320.0f * x * x));
-        return glow * u[3].rgb;
+        float local = (flags & 2) ? delay.sample(edge, uv).r * u[8].x : 0;
+        float shift = u[10].x == 0 ? u[1].y + local * u[1].x : u[9].x * sin(u[1].y + local);
+        float2 direction(sin(u[4].x), cos(u[4].x));
+        float2 point = float2(uv.x, 1 - uv.y) * u[6].x;
+        float along = dot(point, direction * float2(1, -1)) + shift + u[7].x;
+        float across = dot(point, direction.yx);
+        // During the pause the gradient holds its first column.
+        float phase = fract(along / u[5].x) * u[5].x;
+        float x = phase < 1 ? phase : 0;
+        if (flags & 4) return gradient.sample(edge, float2(x, 1 - fract(across))).rgb;
+        // Loose projects may lack the built-in gradient.
+        float distance = x - 0.66f;
+        return float3(exp(-320.0f * distance * distance));
     }
     """
 }

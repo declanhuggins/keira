@@ -1,5 +1,4 @@
 import AppKit
-import QuartzCore
 import SwiftUI
 
 /// Keeps the sidebar material continuous through the native unified toolbar.
@@ -48,6 +47,13 @@ struct LibraryWindowChromeReporter: NSViewRepresentable {
     }
 
     @objc private func windowChromeMayHaveChanged() {
+      // Scrolling sends didUpdate every frame. Reassigning a style mask, even
+      // unchanged, causes AppKit to revalidate the Settings zoom button.
+      if let window, let nativeBaseline,
+         window.titlebarAppearsTransparent, window.styleMask.contains(.fullSizeContentView),
+         window.toolbarStyle == .unified, window.titleVisibility == nativeBaseline.titleVisibility {
+        return
+      }
       scheduleUpdate()
     }
 
@@ -62,18 +68,28 @@ struct LibraryWindowChromeReporter: NSViewRepresentable {
 
     private func applyIfNeeded() {
       guard let window else { return }
+      if !window.collectionBehavior.contains(.fullScreenPrimary) {
+        var behavior = window.collectionBehavior
+        behavior.subtract([.fullScreenAuxiliary, .fullScreenNone])
+        behavior.insert(.fullScreenPrimary)
+        window.collectionBehavior = behavior
+      }
       if nativeBaseline == nil {
         nativeBaseline = NativeChromeBaseline(
           titleVisibility: window.titleVisibility
         )
       }
-      window.titlebarAppearsTransparent = true
-      window.styleMask.insert(.fullSizeContentView)
+      if !window.titlebarAppearsTransparent { window.titlebarAppearsTransparent = true }
+      if !window.styleMask.contains(.fullSizeContentView) {
+        window.styleMask.insert(.fullSizeContentView)
+      }
 
       if window.toolbarStyle != .unified {
         window.toolbarStyle = .unified
       }
-      window.titleVisibility = nativeBaseline?.titleVisibility ?? .visible
+      if let nativeBaseline, window.titleVisibility != nativeBaseline.titleVisibility {
+        window.titleVisibility = nativeBaseline.titleVisibility
+      }
     }
   }
 }
@@ -82,6 +98,30 @@ struct LibraryWindowChromeReporter: NSViewRepresentable {
 /// shrinking the library window to the compact inspector and restoring its
 /// previous frame when the full library returns.
 struct LibraryWindowModeReporter: NSViewRepresentable {
+  @MainActor @Observable
+  final class FullScreenState {
+    weak var window: NSWindow?
+    var isFullScreen = false
+    private var pendingCompact = false
+
+    func exitBeforeCompacting() -> Bool {
+      guard let window, window.styleMask.contains(.fullScreen) else { return false }
+      if !pendingCompact {
+        pendingCompact = true
+        window.toggleFullScreen(nil)
+      }
+      return true
+    }
+
+    func didExit() -> Bool {
+      isFullScreen = false
+      defer { pendingCompact = false }
+      return pendingCompact
+    }
+  }
+
+  var fullScreenState: FullScreenState?
+  var onCompactAfterExit: () -> Void = {}
   let isCompact: Bool
   let isSidebarPresented: Bool
   let isInspectorPresented: Bool
@@ -107,11 +147,14 @@ struct LibraryWindowModeReporter: NSViewRepresentable {
       onCompactContentWidthChange: onCompactContentWidthChange,
       onModeTransitionCompleted: onModeTransitionCompleted
     )
+    view.fullScreenState = fullScreenState
+    view.onCompactAfterExit = onCompactAfterExit
     view.onLiveResizeChange = onLiveResizeChange
     return view
   }
 
   func updateNSView(_ nsView: ReportingView, context: Context) {
+    nsView.onCompactAfterExit = onCompactAfterExit
     nsView.onLiveResizeChange = onLiveResizeChange
     nsView.onCompactContentWidthChange = onCompactContentWidthChange
     nsView.onModeTransitionCompleted = onModeTransitionCompleted
@@ -129,6 +172,8 @@ struct LibraryWindowModeReporter: NSViewRepresentable {
 
   final class ReportingView: NSView {
     var onLiveResizeChange: (Bool) -> Void = { _ in }
+    weak var fullScreenState: FullScreenState?
+    var onCompactAfterExit: () -> Void = {}
     private static let expandedDefaultContentSize = NSSize(width: 1_240, height: 760)
     private static let unconstrainedMaximumContentSize = NSSize(
       width: CGFloat.greatestFiniteMagnitude,
@@ -153,6 +198,7 @@ struct LibraryWindowModeReporter: NSViewRepresentable {
     private var expandedMinimumHeightConstraint: NSLayoutConstraint?
     private var enforcesCompactMaximum = false
     private var isEnforcingWindowConstraints = false
+    private var frameAnimation: KeiraNativeSplitView.SidebarDisplayLinkAnimation?
     private var isAnimatingModeTransition = false
     private var isAnimatingPaneGrowth = false
     private var pendingPaneGrowthEdge: LibraryShellMetrics.PanelEdge?
@@ -199,8 +245,13 @@ struct LibraryWindowModeReporter: NSViewRepresentable {
     override func viewDidMoveToWindow() {
       super.viewDidMoveToWindow()
       if window == nil {
+        frameAnimation?.invalidate()
+        frameAnimation = nil
+        isAnimatingModeTransition = false
+        isAnimatingPaneGrowth = false
         removeExpandedMinimumConstraints()
       }
+      fullScreenState?.window = window
       installWindowObservers()
       scheduleModeUpdate()
     }
@@ -210,6 +261,19 @@ struct LibraryWindowModeReporter: NSViewRepresentable {
       guard let window else { return }
 
       let center = NotificationCenter.default
+      for name in [NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification] {
+        windowObservers.append(center.addObserver(forName: name, object: window, queue: .main) {
+          [weak self] _ in
+          MainActor.assumeIsolated {
+            guard let self, let state = self.fullScreenState else { return }
+            if name == NSWindow.didEnterFullScreenNotification {
+              state.isFullScreen = true
+            } else if state.didExit() {
+              DispatchQueue.main.async { [weak self] in self?.onCompactAfterExit() }
+            }
+          }
+        })
+      }
       for name in [
         NSWindow.willStartLiveResizeNotification,
         NSWindow.didResizeNotification,
@@ -750,21 +814,43 @@ struct LibraryWindowModeReporter: NSViewRepresentable {
         growthEdge: growthEdge
       )
 
-      guard animated else {
+      frameAnimation?.invalidate()
+      frameAnimation = nil
+      guard animated, window.isVisible, !window.isMiniaturized,
+        !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
         window.setFrame(targetFrame, display: true)
         completion?()
         return
       }
 
-      NSAnimationContext.runAnimationGroup { context in
-        context.duration = duration
-        context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-        window.animator().setFrame(targetFrame, display: true)
-      } completionHandler: {
-        Task { @MainActor in
-          completion?()
-        }
+      // Start on the first display tick after the titlebar and minimum
+      // constraints have settled. Interpolating the edges independently
+      // keeps the stationary edge pixel-aligned, even at fractional progress.
+      let initial = window.frame
+      guard initial != targetFrame else {
+        completion?()
+        return
       }
+      let animation = KeiraNativeSplitView.SidebarDisplayLinkAnimation(
+        view: self, duration: duration, startPosition: 0, endPosition: 1
+      ) { [weak window] progress in
+        let frame = Self.interpolatedFrame(from: initial, to: targetFrame, progress: progress)
+        window?.setFrame(frame, display: true)
+      } completion: { [weak self, weak window] in
+        self?.frameAnimation = nil
+        window?.setFrame(targetFrame, display: true)
+        completion?()
+      }
+      frameAnimation = animation
+      animation.start()
+    }
+
+    static func interpolatedFrame(from start: CGRect, to end: CGRect, progress: CGFloat) -> CGRect {
+      func edge(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + ((b - a) * progress).rounded() }
+      let x = edge(start.minX, end.minX)
+      let y = edge(start.minY, end.minY)
+      return CGRect(x: x, y: y, width: edge(start.maxX, end.maxX) - x,
+                    height: edge(start.maxY, end.maxY) - y)
     }
 
     private func frame(

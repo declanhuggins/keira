@@ -42,11 +42,36 @@ final class SceneDrawingTests: XCTestCase {
         return try SceneComposition(archive: SceneArchive(manifestURL: path))
     }
 
+    func testPlainImageCanRetainItsArtworkAfterAnUnusedRigWasRemoved() throws {
+        try write("bird.json", ["puppet": "bird.mdl", "material": "red.png", "autosize": true])
+        var layer: Object = ["image": "bird.json", "size": "100 80"]
+        let scene = try composition([layer])
+        XCTAssertEqual(try pixel(scene.frame(at: 0, size: size, pointer: nil), 50, 40).first, 255)
+        layer["animationlayers"] = [["animation": 1]]
+        XCTAssertThrowsError(try composition([layer]))
+        layer["animationlayers"] = nil
+        try Data([0]).write(to: directory.appendingPathComponent("bird.mdl"))
+        XCTAssertThrowsError(try composition([layer]))
+        try write("bird.json", ["puppet": "../missing.mdl", "material": "red.png"])
+        XCTAssertThrowsError(try composition([layer]))
+    }
+
     private func pixel(_ image: CIImage, _ x: Int, _ y: Int) -> [UInt8] {
         var sample = [UInt8](repeating: 0, count: 4)
         context.render(image, toBitmap: &sample, rowBytes: 4, bounds: CGRect(x: x, y: y, width: 1, height: 1),
                        format: .RGBA8, colorSpace: nil)
         return sample
+    }
+
+    func testFractionalUnitPlacementInterpolatesLineWithoutExpandingQuad() throws {
+        let bounds = CGRect(x: 0, y: 0, width: 8, height: 8)
+        let line = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 2, width: 8, height: 1))
+        let source = line.composited(over: CIImage(color: .black).cropped(to: bounds))
+            .insertingIntermediate(cache: false)
+        let shifted = source.placed(by: .init(translationX: 0.25, y: 0.75), croppedTo: bounds.insetBy(dx: -1, dy: -1))
+        XCTAssertEqual(shifted.extent, bounds.offsetBy(dx: 0, dy: 1))
+        XCTAssertEqual(Int(pixel(shifted, 4, 2)[0]), 64, accuracy: 2)
+        XCTAssertEqual(Int(pixel(shifted, 4, 3)[0]), 191, accuracy: 2)
     }
 
     func testModelMaterialLayerOrderTintAndAtomicUpdates() throws {
@@ -369,24 +394,40 @@ final class SceneDrawingTests: XCTestCase {
     }
 
     func testShimmerHonorsDelayMapMaskGradientAndStyle() throws {
-        func sample(_ time: Double, mask: String = "white.png", offset: Any = NSNull(),
-                    gradient: Any = NSNull(), style: Int = 0) throws -> [UInt8] {
-            let controls: Object = ["amount": 1, "speed": 1, "delay": 1, "granularity": 0.4,
-                                    "direction": 0, "timescale": 0.25]
+        let colorSpace = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let background = CIImage(color: .blue).cropped(to: CGRect(origin: .zero, size: size))
+        try context.writePNGRepresentation(of: background, to: directory.appendingPathComponent("full-size.png"),
+                                           format: .RGBA8, colorSpace: colorSpace)
+        let stripe = CIImage(color: .white).cropped(to: CGRect(x: 62, y: 0, width: 8, height: 4))
+        let field = stripe.composited(over: CIImage(color: .black)
+            .cropped(to: CGRect(x: 0, y: 0, width: 100, height: 4)))
+        try context.writePNGRepresentation(of: field, to: directory.appendingPathComponent("stripe.png"),
+                                           format: .RGBA8, colorSpace: colorSpace)
+        func sample(_ time: Double, x: Int = 50, y: Int = 40, mask: String = "white.png",
+                    offset: Any = NSNull(), gradient: Any = "stripe.png", style: Int = 0) throws -> [UInt8] {
+            let controls: Object = ["amount": 1, "speed": 0.5, "delay": 2, "granularity": 1,
+                                    "direction": Double.pi / 2, "timescale": 0.25, "width": 0.5]
             let pass: Object = ["constantshadervalues": controls, "combos": ["MODE": style, "BLENDMODE": 9],
                                 "textures": [NSNull(), mask, offset, gradient]]
             var layer = base
+            layer["image"] = "full-size.png"
             layer["effects"] = [["file": "effects/shimmer/effect.json", "passes": [pass]] as Object]
             let scene = try composition([layer])
-            return pixel(try scene.frame(at: time, size: size, pointer: nil), 50, 40)
+            return pixel(try scene.frame(at: time, size: size, pointer: nil), x, y)
         }
-        XCTAssertGreaterThan(try sample(0.5)[0], 230)
-        XCTAssertEqual(try sample(0.5, mask: "blue.png")[0], 0)
-        XCTAssertLessThan(try sample(0.25)[0], 32)
-        XCTAssertGreaterThan(try sample(0.25, offset: "white.png")[0], 230)
-        XCTAssertGreaterThan(try sample(0.25, style: 1)[0], 230)
+        // At a quarter turn, a stripe travels left by half a layer width per second.
+        XCTAssertGreaterThan(try sample(0.31)[0], 230)
+        XCTAssertGreaterThan(try sample(0.31, y: 15)[0], 230)
+        XCTAssertEqual(try sample(0.81)[0], 0)
+        XCTAssertGreaterThan(try sample(0.81, x: 25)[0], 230)
+        XCTAssertEqual(try sample(0.31, mask: "blue.png")[0], 0)
+        XCTAssertEqual(try sample(0.06)[0], 0)
+        XCTAssertGreaterThan(try sample(0.06, offset: "white.png")[0], 230)
+        XCTAssertGreaterThan(try sample(0.63, style: 1)[0], 230)
         XCTAssertEqual(try sample(0.25, gradient: "red.png"), [255, 0, 255, 255])
-        XCTAssertEqual(try sample(1.5, gradient: "white.png"), [0, 0, 255, 255])
+        XCTAssertEqual(try sample(2.31), [0, 0, 255, 255])
+        XCTAssertGreaterThan(try sample(4.31)[0], 230)
+        XCTAssertGreaterThan(try sample(0.31, gradient: NSNull())[0], 230)
     }
 
     func testEditorShakeMovesArtworkWithoutInstalledUtilityTextures() throws {
@@ -408,6 +449,30 @@ final class SceneDrawingTests: XCTestCase {
             return line
         }
         XCTAssertNotEqual(try scan(0), try scan(.pi / 2))
+    }
+
+    func testAudioShakeReplacesClockAndAppliesDirectionalOffsetOnce() throws {
+        try requireMetal()
+        let resources = SceneResources(try SceneArchive(manifestURL: write("scene.json", ["objects": [base]])))
+        let stripe = CIImage(color: .red).cropped(to: CGRect(x: 25, y: 0, width: 50, height: 80))
+        let art = stripe.composited(over: CIImage(color: .blue)).cropped(to: CGRect(origin: .zero, size: size))
+        func red(_ x: Int, time: Double, left: Float, right: Float, direction: Int = 0) throws -> UInt8 {
+            let controls: Object = ["strength": 0.3, "speed": 1, "audiobounds": "0 1",
+                                    "frequencymin": 1, "frequencymax": 1, "audioamount": 1]
+            let pass: Object = ["textures": [NSNull(), "util/white"] as [Any],
+                                "constantshadervalues": controls, "combos": ["AUDIOPROCESSING": 1, "DIRECTION": direction]]
+            var levels = [Float](repeating: 0, count: 128)
+            levels[4] = left
+            levels[68] = right
+            let effect = try SurfaceEffect(kind: .shake, passes: [pass], bindings: Bindings([:]), resources: resources)
+            let output = try effect.apply(to: art, time: time, spectrum: levels, pointer: .zero, previousLayers: [:])
+            return pixel(output, x, 40)[0]
+        }
+        XCTAssertEqual(try red(21, time: .pi / 2, left: 0, right: 1), 0)
+        XCTAssertEqual(try red(21, time: 0, left: 0.5, right: 0), 255)
+        XCTAssertEqual(try red(18, time: 0, left: 0.5, right: 0), 0)
+        XCTAssertEqual(try red(21, time: 0, left: 1, right: 0, direction: 1), 0)
+        XCTAssertEqual(try red(78, time: 0, left: 1, right: 0, direction: 2), 255)
     }
 
     func testAnimatedShakeTracksAndExtendedHandlesAreSeekable() throws {
@@ -479,6 +544,30 @@ final class SceneDrawingTests: XCTestCase {
         XCTAssertThrowsError(try Track(.zero, timeline: timeline, width: 1, relative: false))
     }
 
+    func testExportedParallaxResponseToPointerStep() throws {
+        // The marker starts at x=320. A quarter-screen move should settle
+        // at x=160. Sample at 100 ms, before the slower responses settle.
+        let output = CGSize(width: 640, height: 80)
+        let marker: Object = ["image": "red.png", "size": "4 4", "origin": "320 40 0",
+                              "parallaxDepth": "1 1"]
+        let targets: [(Double?, Int)] = [(nil, 216), (0.0, 160), (0.01, 214), (0.1, 216), (0.4, 223), (1.2, 245), (2.0, 274),
+                                         (2.4, 291), (3.0, 320)]
+        for (delay, x) in targets {
+            var general: Object = ["orthogonalprojection": ["width": 640, "height": 80],
+                                   "cameraparallax": true, "cameraparallaxamount": 1,
+                                   "cameraparallaxmouseinfluence": 1]
+            if let delay { general["cameraparallaxdelay"] = delay }
+            let doc: Object = ["camera": ["eye": "0 0 1", "up": "0 1 0"],
+                               "general": general, "objects": [marker]]
+            let file = try write("scene.json", doc)
+            let scene = try SceneComposition(archive: SceneArchive(manifestURL: file))
+            _ = try scene.frame(at: 0, size: output, pointer: nil)
+            let pointer = CGPoint(x: 0.75, y: 0.5)
+            let frame = try scene.frame(at: 0.1, size: output, pointer: pointer)
+            XCTAssertEqual(pixel(frame, x, 40), [255, 0, 0, 255], "delay \(String(describing: delay))")
+        }
+    }
+
     func testExportedParallaxPreservesReverseGainAndSettlesIndependentlyOfFrameRate() throws {
         let marker: Object = ["image": "red.png", "size": "4 4", "origin": "50 40 0"]
         let options: Object = ["orthogonalprojection": ["width": 100, "height": 80],
@@ -491,7 +580,8 @@ final class SceneDrawingTests: XCTestCase {
             let pointer = CGPoint(x: 0, y: 0.5)
             var frame = try scene.frame(at: 0, size: size, pointer: nil)
             for tick in 1...steps {
-                let time = (2 * log(2.0) / 7.5) * Double(tick) / Double(steps)
+                // A delay of 2 has a measured half-life of 202 ms.
+                let time = 0.202 * Double(tick) / Double(steps)
                 frame = try scene.frame(at: time, size: size, pointer: pointer)
             }
             XCTAssertEqual(pixel(frame, 35, 40), [255, 0, 0, 255])
@@ -629,6 +719,22 @@ extension SceneDrawingTests {
         XCTAssertThrowsError(try MoteProgram.material(pass, resources: resources, bindings: bindings))
     }
 
+    func testTranslucentParticleOverbrightSaturatesBeforeOpacity() throws {
+        try write("sprite.json", ["passes": [["shader": "genericparticle", "textures": ["white.png"],
+              "blending": "translucent", "constantshadervalues": ["ui_editor_properties_overbright": 5]]]])
+        try write("particle.json", [
+            "material": "sprite.json", "maxcount": 1, "emitter": [["name": "boxrandom", "rate": 4]],
+            "initializer": [["name": "sizerandom", "min": 16] as Object,
+                            ["name": "alpharandom", "min": 0.25] as Object]
+        ])
+        let scene = try composition([base, ["particle": "particle.json", "origin": "30 50 0"]])
+        let image = try scene.frame(at: 0.25, size: size, pointer: nil)
+        let value = pixel(image, 30, 50)
+        XCTAssertEqual(Int(value[0]), 64, accuracy: 2)
+        XCTAssertEqual(Int(value[1]), 64, accuracy: 2)
+        XCTAssertEqual(value[2], 255)
+    }
+
     func testMappedParticleTintUpdatesAndRejectsDuplicateAliases() throws {
         try write("sprite.json", ["passes": [["shader": "genericparticle", "textures": ["white.png"],
                                                 "usershadervalues": ["accent": "Tint"]]]])
@@ -732,6 +838,27 @@ extension SceneDrawingTests {
         let frame = try scene.frame(at: 0, size: size, pointer: nil)
         XCTAssertEqual(Int(pixel(frame, 60, 40)[0]), 128, accuracy: 2)
         XCTAssertEqual(pixel(frame, 70, 40), [0, 0, 255, 255])
+    }
+
+    func testOverlappingSpritesCanFitPresentationWithoutRelaxingExactFrameBudget() throws {
+        try requireMetal()
+        try write("fog.json", [
+            "material": "red.png", "maxcount": 70,
+            "emitter": [["name": "boxrandom", "instantaneous": 70, "rate": 0]],
+            "initializer": [["name": "lifetimerandom", "min": 4], ["name": "sizerandom", "min": 300]]
+        ])
+        let particle: Object = ["particle": "fog.json", "origin": "50 40 0"]
+        let path = try write("scene.json", ["general": ["orthogonalprojection": ["width": 100, "height": 80]],
+                                             "objects": [base, particle]])
+        let scene = try SceneComposition(archive: SceneArchive(manifestURL: path), instancedParticles: true)
+        let hd = CGSize(width: 1920, height: 1080)
+        XCTAssertThrowsError(try scene.frame(at: 0, size: hd, pointer: nil)) { error in
+            guard case SceneDrawingError.budget("particle fill") = error else { return XCTFail("\(error)") }
+        }
+        let image = try scene.frame(at: 0, size: hd, pointer: nil, fitWorkingSet: true)
+        XCTAssertEqual(image.extent.size, CGSize(width: 1536, height: 864))
+        XCTAssertEqual(pixel(image, 768, 432), [255, 0, 0, 255])
+        XCTAssertThrowsError(try scene.frame(at: 1, size: hd, pointer: nil))
     }
 
     func testDenseParticlesUseInstancedDrawAndRemainSeekable() throws {
@@ -865,6 +992,32 @@ extension SceneDrawingTests {
         XCTAssertEqual(try sample(["ui_editor_properties_pulse_bounds": "0 0", "bounds": "1 1"]), 255)
         XCTAssertEqual(try sample(["bounds": "0 0"], flags: ["PULSEALPHA": 0, "PULSECOLOR": 1]), 255)
         XCTAssertEqual(try sample(["bounds": "0 0"], flags: ["PULSEALPHA": 0]), 255)
+    }
+
+    func testRippleSamplesTheOriginalGridAtTheDisplacedPosition() throws {
+        try requireMetal()
+        let black: [UInt8] = [0, 0, 0, 255], white: [UInt8] = [255, 255, 255, 255]
+        let bytes = Data(Array(repeating: black + white + white + black, count: 50 * 160).joined())
+        let rgb = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let stripes = CIImage(bitmapData: bytes, bytesPerRow: 800, size: CGSize(width: 200, height: 160),
+                              format: .RGBA8, colorSpace: rgb)
+        try context.writePNGRepresentation(of: stripes, to: directory.appendingPathComponent("pairs.png"),
+                                           format: .RGBA8, colorSpace: rgb)
+        let slope = CIImage(color: CIColor(red: 1, green: 0.5, blue: 0.5))
+            .cropped(to: CGRect(x: 0, y: 0, width: 16, height: 16))
+        try context.writePNGRepresentation(of: slope, to: directory.appendingPathComponent("slope.png"),
+                                           format: .RGBA8, colorSpace: rgb)
+        // At 2:1 each undistorted pair averages to gray. Sampling half a
+        // source texel to the right resolves alternating white and black.
+        let pass: Object = ["textures": [NSNull(), "white.png", "slope.png"],
+                            "constantshadervalues": ["ripplestrength": 0.05]]
+        let effect: Object = ["file": "effects/waterripple/effect.json", "passes": [pass]]
+        let layer: Object = ["image": "pairs.png", "size": "200 160", "scale": "0.5 0.5 1",
+                             "origin": "50 40 0", "effects": [effect]]
+        let graph = try composition([layer])
+        let output = try graph.frame(at: 0, size: size, pointer: nil)
+        XCTAssertEqual(Int(pixel(output, 50, 40)[0]), 255, accuracy: 2)
+        XCTAssertEqual(Int(pixel(output, 51, 40)[0]), 0, accuracy: 2)
     }
 
     func testReducedRippleFiltersFineDetailsBeforeDisplacingTheSurface() throws {
@@ -1127,6 +1280,79 @@ extension SceneDrawingTests {
         XCTAssertEqual(try sample(0.5, mask: "white.png"), 120, accuracy: 2)
     }
 
+    func testChromaticAberrationUsesTopLeftCentersAndAngles() throws {
+        try requireMetal()
+        let resources = SceneResources(try SceneArchive(manifestURL: write("scene.json", [:])))
+        let bounds = CGRect(x: 0, y: 0, width: 200, height: 200)
+        let dot = CIImage(color: .white).cropped(to: CGRect(x: 100, y: 100, width: 1, height: 1))
+        let source = dot.composited(over: CIImage(color: .black).cropped(to: bounds))
+        func frame(_ mode: Int) throws -> CIImage {
+            let props: Object = ["ui_editor_properties_center": "0.5 0.75", "ui_editor_properties_direction": 0,
+                                 "ui_editor_properties_strength": mode == 1 ? 1 : 4,
+                                 "ui_editor_properties_center_falloff": mode == 1 ? 0 : 1]
+            let pass: Object = ["constantshadervalues": props, "combos": ["MODE": mode]]
+            let effect = try SurfaceEffect(kind: .fringe, passes: [pass], bindings: Bindings([:]), resources: resources)
+            return try effect.apply(to: source, time: 0, spectrum: [], pointer: .zero, previousLayers: [:])
+        }
+        XCTAssertGreaterThan(pixel(try frame(0), 100, 98)[0], 225)
+        XCTAssertGreaterThan(pixel(try frame(1), 100, 102)[0], 250)
+        XCTAssertGreaterThan(pixel(try frame(2), 98, 100)[0], 225)
+    }
+
+    func testVHSSplitsChannelsAcrossAnEdgeAndTracksDropoutPolarity() throws {
+        try requireMetal()
+        let neutral = CIImage(color: CIColor(red: 0.5, green: 0.5, blue: 0.5))
+            .cropped(to: CGRect(x: 0, y: 0, width: 16, height: 16))
+        try context.writePNGRepresentation(of: neutral, to: directory.appendingPathComponent("neutral.png"),
+                                           format: .RGBA8, colorSpace: XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)))
+        let resources = SceneResources(try SceneArchive(manifestURL: write("scene.json", [:])))
+        let bounds = CGRect(x: 0, y: 0, width: 1280, height: 32)
+        let left = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 640, height: 32))
+        let image = left.composited(over: CIImage(color: .black).cropped(to: bounds))
+        func render(_ noise: String, split: Double, invert: Bool = true) throws -> CIImage {
+            let values: Object = ["strength": noise == "neutral.png" ? 1.73 : 1,
+                                  "chromatic": split, "distortionstrength": 0, "tracking": 0]
+            let pass: Object = ["constantshadervalues": values, "textures": [NSNull(), noise],
+                                "combos": ["INVERTARTIFACTS": invert ? 1 : 0]]
+            let tape = try SurfaceEffect(kind: .vhs, passes: [pass], bindings: Bindings([:]), resources: resources)
+            return try tape.apply(to: image, time: 0, spectrum: [], pointer: .zero, previousLayers: [:])
+        }
+        let aligned = try render("neutral.png", split: 0)
+        XCTAssertEqual(pixel(aligned, 639, 16), [255, 255, 255, 255])
+        XCTAssertEqual(pixel(aligned, 640, 16), [0, 0, 0, 255])
+        let separated = try render("neutral.png", split: 0.23)
+        XCTAssertLessThan(pixel(separated, 638, 16)[0], 2)
+        XCTAssertGreaterThan(pixel(separated, 638, 16)[1], 253)
+        XCTAssertGreaterThan(pixel(separated, 640, 16)[2], 253)
+        XCTAssertLessThan(pixel(try render("white.png", split: 0), 500, 16)[0], 2)
+        XCTAssertGreaterThan(pixel(try render("white.png", split: 0, invert: false), 500, 16)[0], 253)
+    }
+
+    func testVHSFiltersCompressedScanLinesBeforeThresholdingDropouts() throws {
+        try requireMetal()
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        var rows = Data()
+        for row in 0..<128 {
+            let value: UInt8 = row % 4 < 2 ? 255 : 0
+            rows.append(contentsOf: Array(repeating: [value, value, value, 255], count: 128).joined())
+        }
+        let bounds = CGRect(x: 0, y: 0, width: 128, height: 128)
+        let stripes = CIImage(bitmapData: rows, bytesPerRow: 512, size: bounds.size, format: .RGBA8, colorSpace: space)
+        try context.writePNGRepresentation(of: stripes, to: directory.appendingPathComponent("stripes.png"),
+                                           format: .RGBA8, colorSpace: space)
+        let resources = SceneResources(try SceneArchive(manifestURL: write("scene.json", [:])))
+        let values: Object = ["strength": 1, "scale": 1, "artifacts": 2.25, "tracking": 0, "distortionstrength": 0]
+        let pass: Object = ["constantshadervalues": values, "textures": [NSNull(), "stripes.png"]]
+        let tape = try SurfaceEffect(kind: .vhs, passes: [pass], bindings: Bindings([:]), resources: resources)
+        XCTAssertTrue(tape.samplesSource(at: 0.5))
+        let frame = try tape.apply(to: CIImage(color: .black).cropped(to: bounds), time: 0,
+                                   spectrum: [], pointer: .zero, previousLayers: [:])
+        // A ten-texel footprint covers multiple periods. Grain can lift
+        // black slightly, but no row should trigger a white dropout.
+        let peak = (0..<128).map { pixel(frame, 64, $0)[0] }.max() ?? 255
+        XCTAssertLessThan(peak, 48)
+    }
+
     func testPackedFilmGrainUsesRGBIndependentlyOfAlpha() throws {
         try requireMetal()
         let resources = SceneResources(try SceneArchive(manifestURL: write("scene.json", [:])))
@@ -1163,15 +1389,19 @@ extension SceneDrawingTests {
         }
         func red(_ clouds: SurfaceEffect, _ t: Double) throws -> Int {
             let image = try clouds.apply(to: backdrop, time: t, spectrum: [], pointer: .zero, previousLayers: [:])
-            return Int(pixel(image, 16, 30)[0])
+            // Stay a texel away from the linear repeat seam in both fields.
+            return Int(pixel(image, 16, 26)[0])
         }
         let clouds = try effect(0)
         XCTAssertFalse(clouds.isStatic)
         XCTAssertEqual(try red(clouds, 0), 255, accuracy: 1)
         XCTAssertEqual(try red(clouds, 1), 0, accuracy: 1)
-        XCTAssertEqual(try red(effect(0, scale: "1 1 0.5 1"), 1), 255, accuracy: 1)
+        // The second field turns a quarter turn. Its vertical scale controls
+        // which side of the strip we sample as the field scrolls.
+        XCTAssertEqual(try red(effect(0, scale: "1 1 1 0.75"), 1), 255, accuracy: 1)
+        XCTAssertEqual(try red(effect(0, scale: "1 1 0.5 1"), 1), 0, accuracy: 1)
         XCTAssertEqual(try red(effect(4), 0), 32, accuracy: 3)
-        XCTAssertEqual(try red(clouds, 2), 255, accuracy: 1)
+        XCTAssertEqual(try red(clouds, 2.5), 255, accuracy: 1)
 
         // Half a vertical repeat must show the top of the field. Reflecting
         // just the velocity selects the opposite half even at time zero.
@@ -1206,6 +1436,10 @@ extension SceneDrawingTests {
         XCTAssertEqual(Int(try sample(["feather": 0.1])[0]), 64, accuracy: 2)
         XCTAssertEqual(Int(try sample(["threshold": 0.5])[0]), 0)
         XCTAssertEqual(Int(try sample([:], ["SHADING": 0])[0]), 128, accuracy: 3)
+        let colors: Object = ["alpha": 0.5, "colorstart": "1 0 0", "colorend": "0 0 1"]
+        let tint = try sample(colors, ["SHADING": 0])
+        XCTAssertEqual(Int(tint[0]), 16, accuracy: 2)
+        XCTAssertEqual(Int(tint[2]), 48, accuracy: 2)
         XCTAssertEqual(Int(try sample([:], ["WRITEALPHA": 1])[3]), 128, accuracy: 3)
     }
 
@@ -1387,6 +1621,28 @@ extension SceneDrawingTests {
         }
     }
 
+    func testQuarterBlurKernelSelectorMatchesItsTapCount() throws {
+        try requireMetal()
+        let resources = try SceneResources(SceneArchive(manifestURL: write("scene.json", [:])))
+        // A single opaque texel on the quarter-size grid. The output
+        // pixel center falls 1/8 texel to the left of the impulse center.
+        let area = CGRect(x: 0, y: 0, width: 64, height: 64)
+        let stripe = CIImage(color: .white).cropped(to: CGRect(x: 32, y: 0, width: 4, height: 64))
+        let input = stripe.composited(over: CIImage(color: .clear).cropped(to: area))
+        func response(_ kernel: Int?) throws -> Int {
+            var pass: Object = ["constantshadervalues": ["scale": "1 0"]]
+            if let kernel { pass["combos"] = ["KERNEL": kernel] }
+            let blur = try CompositionBlur([[:], pass, pass, [:]], bindings: Bindings([:]), resources: resources)
+            let image = try blur.apply(input, time: 0, magnification: CGSize(width: 1, height: 1))
+            return Int(pixel(image, 33, 32)[3])
+        }
+        XCTAssertEqual(try response(nil), try response(0))
+        for (selector, taps, alpha) in [(0, 13, 43), (1, 7, 54), (2, 3, 120)] {
+            XCTAssertEqual(try response(selector), try response(taps))
+            XCTAssertEqual(try response(selector), alpha, accuracy: 1)
+        }
+    }
+
     func testQuarterBlurReconstructsAtZeroScaleAndCombinesInsideFinalMask() throws {
         try requireMetal()
         let resources = try SceneResources(SceneArchive(manifestURL: write("scene.json", [:])))
@@ -1547,13 +1803,42 @@ extension SceneDrawingTests {
         let url = try write("scene.json", ["objects": [base]])
         let resources = try SceneResources(SceneArchive(manifestURL: url))
         let clock = try resources.font("systemfont_consolas", pointSize: 33, text: nil)
-        XCTAssertEqual(CTFontGetSize(clock.face), SceneGlyphLine.emSize(points: 33), accuracy: 0.01)
+        let sample = NSAttributedString(string: "12:47", attributes: [
+            NSAttributedString.Key(kCTFontAttributeName as String): clock.face
+        ])
+        let clockLine = CTLineCreateWithAttributedString(sample)
+        let width = CTLineGetTypographicBounds(clockLine, nil, nil, nil)
+        XCTAssertEqual(width, 5 * SceneGlyphLine.emSize(points: 33) * 1126 / 2048, accuracy: 0.1)
         XCTAssertTrue(CTFontGetSymbolicTraits(clock.face).contains(.traitMonoSpace))
         XCTAssertNil(clock.data)
+        let calendar = try resources.font("systemfont_cambria", pointSize: 22, text: "13")
+        var digits = Array("13".utf16)
+        var glyphs = [CGGlyph](repeating: 0, count: 2)
+        XCTAssertTrue(CTFontGetGlyphsForCharacters(calendar.face, &digits, &glyphs, 2))
+        var bounds = [CGRect](repeating: .zero, count: 2)
+        CTFontGetBoundingRectsForGlyphs(calendar.face, .horizontal, &glyphs, &bounds, 2)
+        XCTAssertEqual(bounds[0].minY, bounds[1].minY, accuracy: 3)
         let label = try resources.font("systemfont_arial", pointSize: 12, text: "Label")
         XCTAssertEqual(CTFontGetSize(label.face), 50, accuracy: 0.01)
         let raw = try resources.font("Helvetica", pointSize: 12, text: "Label")
         XCTAssertEqual(CTFontGetSize(raw.face), 12, accuracy: 0.01)
+    }
+
+    func testCenteredSystemFontUsesTheSceneLabelBaseline() throws {
+        let url = try write("scene.json", ["objects": [base]])
+        let resources = try SceneResources(SceneArchive(manifestURL: url))
+        let font = try resources.font("systemfont_arial", pointSize: 22, text: "RIVER")
+        let sample = NSAttributedString(string: "RIVER", attributes: [
+            NSAttributedString.Key(kCTFontAttributeName as String): font.face
+        ])
+        let line = CTLineCreateWithAttributedString(sample)
+        let label = try XCTUnwrap(SceneGlyphLine(line, text: "RIVER", font: font.face, alignment: "center"))
+        let material = try Material.text(
+            ["text": "RIVER", "font": "systemfont_arial", "pointsize": 22, "verticalalign": "center"],
+            bindings: Bindings([:]), resources: resources, hidden: true
+        )
+        let image = try XCTUnwrap(material.caption).image()
+        XCTAssertEqual(image.extent.size, label.size)
     }
 
     func testSceneGlyphsUsePointUnitsKerningAndTheLastVisibleEdge() throws {

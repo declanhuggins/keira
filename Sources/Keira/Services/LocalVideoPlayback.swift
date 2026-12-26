@@ -8,18 +8,38 @@ enum LocalVideoError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .invalid: "Choose a supported local movie up to 8 GB."
-        case .helper: "This WebM or MKV needs FFmpeg. Install Homebrew’s ffmpeg formula or import an MP4."
+        case .helper: "This movie needs FFmpeg. Install Homebrew’s ffmpeg formula or import an MP4."
         case .conversion: "This movie could not be converted. Try an H.264 MP4 instead."
         case .size: "Conversion needs 2.25 GB of free space and supports up to 30 minutes and 2 GB of output."
         }
     }
 }
 
-/// AVPlayer can use native tracks directly. For unsupported Matroska codecs
+/// AVPlayer can use native tracks directly. For unsupported local containers,
 /// keep a bounded local MP4 cache so multiple displays share one conversion.
-actor MatroskaPlayback {
-    static let shared = MatroskaPlayback(paths: .current)
-    static let extensions: Set<String> = ["webm", "mkv"]
+actor LocalVideoPlayback {
+    static let shared = LocalVideoPlayback(paths: .current)
+    enum Container: String {
+        case matroska, asf
+
+        init?(extension ext: String) {
+            switch ext.lowercased() {
+            case "webm", "mkv": self = .matroska
+            case "wmv": self = .asf
+            default: return nil
+            }
+        }
+
+        var signature: Data {
+            switch self {
+            case .matroska: Data([0x1A, 0x45, 0xDF, 0xA3])
+            case .asf: // ASF Header Object GUID, in on-disk byte order
+                Data([0x30, 0x26, 0xB2, 0x75, 0x8E, 0x66, 0xCF, 0x11,
+                      0xA6, 0xD9, 0x00, 0xAA, 0x00, 0x62, 0xCE, 0x6C])
+            }
+        }
+    }
+
     static let maxInput: Int64 = 8 * 1024 * 1024 * 1024
     private static let maxOutput: Int64 = 2 * 1024 * 1024 * 1024
     private let cache: URL
@@ -39,8 +59,8 @@ actor MatroskaPlayback {
         var info = stat()
         guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
               (1...maxInput).contains(info.st_size) else { throw LocalVideoError.invalid }
-        if extensions.contains(url.pathExtension.lowercased()) {
-            guard try handle.read(upToCount: 4) == Data([0x1A, 0x45, 0xDF, 0xA3]) else {
+        if let container = Container(extension: url.pathExtension) {
+            guard try handle.read(upToCount: container.signature.count) == container.signature else {
                 throw LocalVideoError.invalid
             }
             try handle.seek(toOffset: 0)
@@ -62,11 +82,11 @@ actor MatroskaPlayback {
     }
 
     func playableURL(_ source: URL) async throws -> URL {
-        guard Self.extensions.contains(source.pathExtension.lowercased()) else { throw LocalVideoError.invalid }
+        guard let container = Container(extension: source.pathExtension) else { throw LocalVideoError.invalid }
         let input = try Self.openMovie(source)
         defer { try? input.close() }
         if await Self.nativeDuration(source) != nil { return source }
-        return try await convert(source, input: input)
+        return try await convert(source, input: input, container: container)
     }
 
     private static var helper: URL? {
@@ -87,7 +107,7 @@ actor MatroskaPlayback {
         return SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
-    private func convert(_ source: URL, input: FileHandle) async throws -> URL {
+    private func convert(_ source: URL, input: FileHandle, container: Container) async throws -> URL {
         // Serialize cold conversions, including simultaneous display requests.
         while converting { try await Task.sleep(for: .milliseconds(150)) }
         try Task.checkCancellation()
@@ -111,7 +131,7 @@ actor MatroskaPlayback {
         try Self.prepareDirectory(work)
         defer { try? fm.removeItem(at: work) }
         let output = work.appendingPathComponent("video.mp4")
-        try await Self.run(tool: tool, input: input, work: work)
+        try await Self.run(tool: tool, input: input, work: work, container: container)
         try Task.checkCancellation()
         guard output.resolvingSymlinksInPath().path == output.path,
               let bytes = try output.resourceValues(forKeys: [.fileSizeKey]).fileSize,
@@ -156,14 +176,16 @@ actor MatroskaPlayback {
 
     // Only the already-open FD is supplied. No input path, device selection,
     // URLs, filters, metadata, or command-line arguments come from the movie.
-    static let arguments = [
-        "-v", "error", "-xerror", "-nostdin", "-n", "-f", "matroska", "-protocol_whitelist", "pipe",
-        "-max_alloc", "134217728", "-max_pixels", "16777216", "-threads", "2", "-i", "pipe:0",
-        "-map", "0:v:0", "-map", "0:a:0?", "-map_metadata", "-1", "-map_chapters", "-1", "-sn", "-dn",
-        "-t", "1801", "-fs", String(maxOutput), "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2",
-        "-pix_fmt", "yuv420p", "-fpsmax", "60", "-c:v", "libx264", "-preset", "veryfast",
-        "-crf", "18", "-threads", "2", "-c:a", "aac", "-b:a", "160k", "-ac", "2", "-f", "mp4", "video.mp4"
-    ]
+    static func arguments(for container: Container) -> [String] {
+        [
+            "-v", "error", "-xerror", "-nostdin", "-n", "-f", container.rawValue, "-protocol_whitelist", "pipe",
+            "-max_alloc", "134217728", "-max_pixels", "16777216", "-threads", "2", "-i", "pipe:0",
+            "-map", "0:v:0", "-map", "0:a:0?", "-map_metadata", "-1", "-map_chapters", "-1", "-sn", "-dn",
+            "-t", "1801", "-fs", String(maxOutput), "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2",
+            "-pix_fmt", "yuv420p", "-fpsmax", "60", "-c:v", "libx264", "-preset", "veryfast",
+            "-crf", "18", "-threads", "2", "-c:a", "aac", "-b:a", "160k", "-ac", "2", "-f", "mp4", "video.mp4"
+        ]
+    }
 
     static let profile = """
     (version 1)
@@ -177,7 +199,7 @@ actor MatroskaPlayback {
     (allow file-read* file-write* (subpath (param "WORK")))
     """
 
-    private static func run(tool: URL, input: FileHandle, work: URL) async throws {
+    private static func run(tool: URL, input: FileHandle, work: URL, container: Container) async throws {
         // Foundation may abbreviate /private/var as /var. The sandbox
         // compares kernel paths, so supply the actual directory spelling.
         guard let canonical = realpath(work.path, nil) else { throw LocalVideoError.invalid }
@@ -186,7 +208,7 @@ actor MatroskaPlayback {
         let process = Process()
         process.currentDirectoryURL = work
         process.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
-        process.arguments = ["-D", "WORK=\(path)", "-D", "TOOL=\(tool.path)", "-p", profile, tool.path] + arguments
+        process.arguments = ["-D", "WORK=\(path)", "-D", "TOOL=\(tool.path)", "-p", profile, tool.path] + arguments(for: container)
         process.environment = ["HOME": path, "TMPDIR": path]
         process.standardInput = input
         process.standardOutput = FileHandle.nullDevice

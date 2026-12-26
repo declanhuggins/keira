@@ -52,12 +52,68 @@ extension View {
 /// SwiftUI's `Material` samples only the current window hierarchy here, so use
 /// AppKit's semantic sidebar material and behind-window compositor directly.
 struct KeiraSidebarMaterial: NSViewRepresentable {
-  func makeNSView(context: Context) -> NSVisualEffectView {
-    Self.makeEffectView()
-  }
+  func makeNSView(context: Context) -> SidebarSurface { SidebarSurface() }
+  func updateNSView(_ view: SidebarSurface, context: Context) {}
 
-  func updateNSView(_ effectView: NSVisualEffectView, context: Context) {
-    Self.configure(effectView)
+  // The full-screen toolbar and source list occupy different windows.
+  // Give their native blur the same neutral source instead of sampling
+  // the desktop twice through separate behind-window materials.
+  final class SidebarSurface: NSView {
+    private let effect = KeiraSidebarMaterial.makeEffectView()
+    private let toolbar: Bool
+    private(set) var neutral = false
+
+    init(toolbar: Bool = false) {
+      self.toolbar = toolbar
+      super.init(frame: .zero)
+      // AppKit may invalidate the entire titlebar when it reveals the
+      // traffic lights. Never paint over neighboring toolbar items.
+      clipsToBounds = true
+      effect.autoresizingMask = [.width, .height]
+      addSubview(effect)
+      setAccessibilityElement(false)
+      refreshMaterial()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidMoveToWindow() {
+      super.viewDidMoveToWindow()
+      let center = NotificationCenter.default
+      center.removeObserver(self)
+      if let window, !toolbar {
+        for name in [NSWindow.willEnterFullScreenNotification, NSWindow.didExitFullScreenNotification] {
+          center.addObserver(self, selector: #selector(changeMode(_:)), name: name, object: window)
+        }
+      }
+      refreshMaterial()
+    }
+
+    @objc private func changeMode(_ note: Notification) {
+      applyNeutral(note.name == NSWindow.willEnterFullScreenNotification)
+    }
+
+    private func refreshMaterial() {
+      applyNeutral(toolbar || window?.styleMask.contains(.fullScreen) == true)
+    }
+
+    private func applyNeutral(_ enabled: Bool) {
+      guard neutral != enabled else { return }
+      neutral = enabled
+      effect.blendingMode = enabled ? .withinWindow : .behindWindow
+      effect.material = enabled ? .headerView : .sidebar
+      needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: CGRect) {
+      guard neutral else { return }
+      let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+      NSColor(white: dark ? 0.21 : 0.94, alpha: 1).setFill()
+      bounds.intersection(dirtyRect).fill()
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
   }
 
   static func makeEffectView() -> NSVisualEffectView {
@@ -75,12 +131,25 @@ struct KeiraSidebarMaterial: NSViewRepresentable {
   }
 }
 
-/// Blur scrolled artwork across sibling hosting views inside this window.
-/// The split controller owns the exact clip and tracks both pane dividers.
+extension View {
+  func toolbarBottomSeparator() -> some View {
+    overlay(alignment: .bottom) {
+      Rectangle().fill(.separator.opacity(0.55)).frame(height: 1)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+  }
+}
+
+/// Native material for compact mode and the accessible split-view fallback.
 struct KeiraToolbarMaterial: NSViewRepresentable {
   func makeNSView(context: Context) -> NSVisualEffectView {
+    Self.makeEffectView()
+  }
+
+  static func makeEffectView() -> NSVisualEffectView {
     let effect = NSVisualEffectView()
-    effect.material = .headerView
+    effect.material = .popover
     effect.blendingMode = .withinWindow
     effect.state = .active
     effect.setAccessibilityElement(false)
@@ -397,6 +466,15 @@ struct KeiraNativeSearchField: NSViewRepresentable {
     Coordinator(text: $text)
   }
 
+  static func focus(_ field: NSSearchField) -> Bool {
+    guard field.isEnabled, let window = field.window else { return false }
+    // Moving between fullscreen and the regular titlebar can leave a stale
+    // key loop. AutoFill walks it on focus, even for NSSearchField. Rebuild
+    // once when opening the editor, never on keystrokes or animation ticks.
+    window.recalculateKeyViewLoop()
+    return window.makeFirstResponder(field)
+  }
+
   func makeNSView(context: Context) -> NSSearchField {
     let searchField = NSSearchField()
     searchField.placeholderString = placeholder
@@ -439,8 +517,17 @@ enum ToolbarSearchMotion {
   // Interactive glass swells beyond the hit region during a press.
   static let pressInset: CGFloat = 6
 
+  static let focusRingWidth: CGFloat = 3.5
+
   static func accessoryWidth(for width: CGFloat) -> CGFloat {
     width + LibraryShellMetrics.unifiedToolbarTrailingInset
+  }
+
+  // The detached fullscreen toolbar clips the accessory at its leading edge.
+  // Reserve the ring inside the expanding field without moving the button group.
+  static func leadingOverflow(for width: CGFloat, fullScreen: Bool) -> CGFloat {
+    guard fullScreen else { return pressInset }
+    return pressInset - ceil(focusRingWidth) * progress(width: width)
   }
 
   static let duration: TimeInterval = 0.16
@@ -538,8 +625,9 @@ struct KeiraToolbarSearch: View {
       .accessibilityHidden(!expanded)
     }
     .overlay {
-      Capsule().strokeBorder(Color(nsColor: .keyboardFocusIndicatorColor), lineWidth: 3.5)
-        .padding(-3.5)
+      Capsule().strokeBorder(Color(nsColor: .keyboardFocusIndicatorColor),
+                             lineWidth: ToolbarSearchMotion.focusRingWidth)
+        .padding(-ToolbarSearchMotion.focusRingWidth)
         // The display link owns geometry. Animate only the ring's opacity.
         .animation(.easeOut(duration: 0.14)) { ring in
           ring.opacity(expanded && appearsActive && progress >= 0.94 ? 1 : 0)
@@ -562,20 +650,42 @@ struct KeiraToolbarSearchTextField: NSViewRepresentable {
     Coordinator(text: $text, onCancel: onCancel)
   }
 
-  func makeNSView(context: Context) -> NSTextField {
-    let textField = NSTextField()
-    textField.placeholderString = placeholder
+  // Keep the native search semantics and let the surrounding glass supply
+  // the magnifier, cancel button and focus ring.
+  static func makeEditor() -> NSSearchField {
+    let textField = NSSearchField()
+    if let cell = textField.cell as? NSSearchFieldCell {
+      cell.searchButtonCell = nil
+      cell.cancelButtonCell = nil
+    }
+    textField.sendsSearchStringImmediately = true
+    textField.recentsAutosaveName = nil
     textField.isBezeled = false
     textField.drawsBackground = false
     textField.focusRingType = .none
     textField.font = NSFont.systemFont(ofSize: NSFont.systemFontSize)
     textField.maximumNumberOfLines = 1
     textField.lineBreakMode = .byTruncatingTail
+    return textField
+  }
+
+  static func focus(_ field: NSSearchField) -> Bool {
+    guard field.isEnabled, let window = field.window else { return false }
+    // Moving between fullscreen and the regular titlebar can leave a stale
+    // key loop. AutoFill walks it on focus, even for NSSearchField. Rebuild
+    // once when opening the editor, never on keystrokes or animation ticks.
+    window.recalculateKeyViewLoop()
+    return window.makeFirstResponder(field)
+  }
+
+  func makeNSView(context: Context) -> NSSearchField {
+    let textField = Self.makeEditor()
+    textField.placeholderString = placeholder
     textField.delegate = context.coordinator
     return textField
   }
 
-  func updateNSView(_ textField: NSTextField, context: Context) {
+  func updateNSView(_ textField: NSSearchField, context: Context) {
     if textField.stringValue != text {
       textField.stringValue = text
     }
@@ -590,12 +700,8 @@ struct KeiraToolbarSearchTextField: NSViewRepresentable {
     if requestsFocus, !context.coordinator.didRequestFocus {
       context.coordinator.didRequestFocus = true
       DispatchQueue.main.async { [weak textField, weak coordinator = context.coordinator] in
-        guard let textField, let coordinator, textField.isEnabled else { return }
-        guard let window = textField.window else {
-          coordinator.didRequestFocus = false
-          return
-        }
-        coordinator.didRequestFocus = window.makeFirstResponder(textField)
+        guard let textField, let coordinator else { return }
+        coordinator.didRequestFocus = Self.focus(textField)
       }
     } else if !requestsFocus {
       context.coordinator.didRequestFocus = false
@@ -603,7 +709,7 @@ struct KeiraToolbarSearchTextField: NSViewRepresentable {
   }
 
   @MainActor
-  final class Coordinator: NSObject, NSTextFieldDelegate {
+  final class Coordinator: NSObject, NSSearchFieldDelegate {
     var text: Binding<String>
     var onCancel: () -> Void
     var didRequestFocus = false

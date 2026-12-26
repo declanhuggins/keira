@@ -15,6 +15,45 @@ final class SceneBloomTests: XCTestCase {
         return rgba.map(Int.init)
     }
 
+    func testHDRSceneSelectsAuthoredBloomControlsUnlessOverridden() throws {
+        var spec: Object = ["hdr": true, "bloom": true, "bloomhdrstrength": 0, "bloomstrength": 2]
+        let bloom = try SceneBloom(spec, bindings: Bindings([:]))
+        XCTAssertTrue(bloom.hdr)
+        XCTAssertEqual(bloom.intensity.at(0).x, 0)
+        let white = CIImage(color: .white).cropped(to: frame)
+        XCTAssertEqual(sample(bloom.apply(white, time: 0))[0], 170, accuracy: 2)
+        spec["bloomhdr"] = false
+        XCTAssertEqual(try SceneBloom(spec, bindings: Bindings([:])).intensity.at(0).x, 2)
+    }
+
+    func testDualProfileOnSDRKeepsHighlightsAndRespectsExplicitHDR() throws {
+        var spec: Object = ["hdr": true, "bloom": true, "bloomhdrstrength": 2,
+                            "bloomstrength": 1.8, "bloomthreshold": 0.9]
+        let sdr = try SceneBloom(spec, bindings: Bindings([:]))
+        XCTAssertFalse(sdr.hdr)
+        XCTAssertEqual(sdr.intensity.at(0).x, 1.8)
+        XCTAssertEqual(sdr.threshold.at(0).x, 0.9)
+        spec["bloomhdr"] = true
+        XCTAssertTrue(try SceneBloom(spec, bindings: Bindings([:])).hdr)
+        spec["bloomhdr"] = nil
+        spec["bloomhdrstrength"] = 0
+        XCTAssertFalse(try SceneBloom(spec, bindings: Bindings([:])).hdr)
+    }
+
+    func testZeroHDRStrengthKeepsTheStandardProfileOnSDR() throws {
+        var spec: Object = ["hdr": true, "bloom": true, "bloomhdrstrength": 0,
+                            "bloomstrength": 2, "bloomthreshold": 0.9]
+        let ramp = CIImage(color: CIColor(red: 0.75, green: 0.75, blue: 0.75)).cropped(to: frame)
+        let dim = try SceneBloom(spec, bindings: Bindings([:]))
+        XCTAssertFalse(dim.hdr)
+        XCTAssertEqual(sample(dim.apply(ramp, time: 0)), [191, 191, 191, 255])
+        spec["bloomthreshold"] = 0.65
+        let bright = try SceneBloom(spec, bindings: Bindings([:]))
+        XCTAssertEqual(sample(bright.apply(ramp, time: 0))[0], 229, accuracy: 2)
+        spec["bloomhdr"] = true
+        XCTAssertTrue(try SceneBloom(spec, bindings: Bindings([:])).hdr)
+    }
+
     func testStandardBloomCutoffStrengthAndChroma() throws {
         let bloom = try SceneBloom(["bloom": true], bindings: Bindings([:]))
         let explicit = try SceneBloom(["bloom": true, "bloomthreshold": 0.65, "bloomstrength": 2], bindings: Bindings([:]))

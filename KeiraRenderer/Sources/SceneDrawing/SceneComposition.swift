@@ -23,8 +23,7 @@ public final class SceneComposition {
     public var heldScriptFrameCount: UInt64 { graph.bindings.heldScriptFrames }
     private let quality: SceneQuality
     private var graph: Graph
-    private var pointerHistory: (seconds: Double, offset: CGPoint)?
-    private var cameraHistory: (seconds: Double, displacement: CGPoint)?
+    private var cameraHistory: (seconds: Double, offset: CGPoint, displacement: CGPoint)?
     private var staticFrame: CIImage?
     private var staticStretch = false
     private var workLimit: (display: CGSize, stretch: Bool, size: CGSize)?
@@ -46,7 +45,7 @@ public final class SceneComposition {
     /// The provider calls this only after a successful frame. Previews
     /// never receive a sound mix, even when the script requests playback.
     @MainActor public func applyScriptSounds() {
-        guard !graph.soundVolumes.isEmpty, let time = pointerHistory?.seconds else { return }
+        guard !graph.soundVolumes.isEmpty, let time = cameraHistory?.seconds else { return }
         let levels = graph.soundVolumes.compactMapValues { $0.isConstant ? nil : $0.at(time).x }
         graph.soundtrack.apply(graph.bindings.scriptSounds(), levels: levels)
         if graph.bindings.controlsPlayback {
@@ -95,7 +94,6 @@ public final class SceneComposition {
             try Graph(selected, resources: resources, quality: quality, bindings: bindings, selectable: optionSource != nil)
         }
         if optionSource != nil { disabledSceneScripts = skipped }
-        pointerHistory = nil
         cameraHistory = nil
         staticFrame = nil
         workLimit = nil
@@ -142,15 +140,14 @@ public final class SceneComposition {
         try graph.bindings.beginFrame(time: time, canvas: graph.projection, size: screenSize ?? size,
                                       pointer: pointer, spectrum: spectrum, date: date, pointerDown: pointerDown)
         var offset = CGPoint(x: 0.5 - min(1, max(0, target.x)), y: min(1, max(0, target.y)) - 0.5)
-        if let previous = pointerHistory, previous.seconds <= time, graph.pointerDelay > 0 {
-            let fade = exp((previous.seconds - time) / graph.pointerDelay)
-            offset.x += fade * (previous.offset.x - offset.x)
-            offset.y += fade * (previous.offset.y - offset.y)
-        }
         let displacement = graph.cameraShake(at: time)
         var parallaxOrigin = displacement
         if let previous = cameraHistory, previous.seconds <= time, graph.delay > 0 {
-            let fraction = min(1, (time - previous.seconds) * 7.5 / graph.delay)
+            let elapsed = time - previous.seconds
+            let fade = graph.parallaxDecay.map { exp(elapsed * $0) } ?? exp(-elapsed / graph.delay)
+            offset.x += fade * (previous.offset.x - offset.x)
+            offset.y += fade * (previous.offset.y - offset.y)
+            let fraction = graph.parallaxDecay == nil ? min(1, elapsed * 7.5 / graph.delay) : 1 - fade
             parallaxOrigin.x = previous.displacement.x + fraction * (displacement.x - previous.displacement.x)
             parallaxOrigin.y = previous.displacement.y + fraction * (displacement.y - previous.displacement.y)
         }
@@ -192,14 +189,34 @@ public final class SceneComposition {
         if retry { workLimit = (display, stretch, size) }
         staticStretch = stretch
         if graph.isStatic { staticFrame = output }
-        pointerHistory = (time, offset)
-        cameraHistory = (time, parallaxOrigin)
+        cameraHistory = (time, offset, parallaxOrigin)
         return output
+    }
+
+    /// Depth Parallax projects directions into layer UV space. Each screen
+    /// axis keeps its own gain, even on a rotated, non-square layer.
+    static func depthPointer(_ point: CGPoint, transform m: CGAffineTransform, size: CGSize) -> CGPoint {
+        if m.b == 0, m.c == 0, m.a > 0, m.d > 0 { return point }
+        let determinant = m.a * m.d - m.b * m.c
+        guard determinant != 0, size.width > 0, size.height > 0 else { return point }
+        // The inverse columns share a scalar that cancels on normalization.
+        // Keep its sign so a mirrored plane also reverses the viewing ray.
+        let u = CGPoint(x: m.d * size.height, y: -m.b * size.width)
+        let v = CGPoint(x: -m.c * size.height, y: m.a * size.width)
+        let width = hypot(u.x, u.y), height = hypot(v.x, v.y)
+        guard width > 0, height > 0, width.isFinite, height.isFinite else { return point }
+        let sign: CGFloat = determinant < 0 ? -1 : 1
+        let x = (point.x - 0.5) * sign, y = (point.y - 0.5) * sign
+        return CGPoint(x: 0.5 + x * (u.x / width) + y * (v.x / height),
+                       y: 0.5 + x * (u.y / width) + y * (v.y / height))
     }
 
     static func smallerSurface(_ size: CGSize, after error: Error) -> CGSize? {
         switch error {
-        case SceneDrawingError.budget("framebuffer memory"), SceneDrawingError.budget("effect textures"):
+        case SceneDrawingError.budget("framebuffer memory"), SceneDrawingError.budget("effect textures"),
+             SceneDrawingError.budget("particle fill"), SceneDrawingError.budget("model texture samples"):
+            // Sprite fill and projected mesh uploads scale with the viewport.
+            // Source size, simulation and draw-call limits remain strict.
             break
         default: return nil
         }
@@ -232,6 +249,7 @@ private struct Graph {
     let soundtrack: SceneSoundtrack
     let soundVolumes: [Int: Track]
     let meshPass: MeshPass?
+    private let availableImagePasses: Int
     let lightVolume: SceneLightVolume?
     let linearMeshes: Bool
     let spritePass: SpritePass?
@@ -254,7 +272,7 @@ private struct Graph {
     let parallax: Double
     let mouseInfluence: Double
     let delay: Double
-    let pointerDelay: Double
+    let parallaxDecay: Double?
     let zoom: Track
     let shake: Track
     let frequency: Track
@@ -369,10 +387,20 @@ private struct Graph {
             }
             layers.append(layer)
         }
-        try SceneOptions.checkRuns(objects) { index in
+        // A bare passthrough positioning mesh children cannot form a flat
+        // clipping group. Retain its transforms without splitting the depth
+        // pass to copy the unchanged framebuffer. Keep flat groups intact.
+        let meshPivots = Set(layers.compactMap { layer -> Int? in
+            guard layer.mesh != nil, let parent = layer.parent, layers[parent].plainPassthrough else { return nil }
+            return parent
+        })
+        surfaces.removeAll { meshPivots.contains($0.index) }
+        try SceneOptions.checkModels(objects, pivots: meshPivots) { index in
             let layer = layers[index]
             guard let material = layer.material else { return false }
-            return layer.mesh == nil && layer.puppet == nil && !layer.castsShadow && layer.effects.isEmpty &&
+            return (layer.mesh == nil || layer.mesh?.imagePlaneSize != nil) && layer.puppet == nil &&
+                !layer.castsShadow && !layer.perspective && material.meshProgram == nil &&
+                layer.effects.allSatisfy({ $0.isSurfacePass && $0.independentOfCanvas && $0.referenceID == nil }) &&
                 layer.additionalMaterials.isEmpty && !material.readsCanvas && material.programs.isEmpty
         }
         var runs = 0
@@ -410,7 +438,7 @@ private struct Graph {
             }
             // Inactive variants consume geometry memory but never start or
             // split a depth pass. Parent visibility applies to all children.
-            if !hidden, layer.material != nil {
+            if !hidden, layer.material != nil, !meshPivots.contains(index) {
                 drawable.insert(index)
                 animatedCoverage = animatedCoverage || moving
                 if layer.mesh != nil, !inRun { runs += 1 }
@@ -455,14 +483,20 @@ private struct Graph {
             // Z, framebuffer read or shadow still requires the original split.
             for i in activeSurfaces.indices.dropFirst().dropLast() where runs > MeshPass.batchLimit {
                 let index = activeSurfaces[i]
-                guard layers[index].mesh == nil, layers[index].canJoinPlaneBatch,
+                let layer = layers[index]
+                guard layer.mesh == nil, layer.canJoinPlaneBatch || layer.depthIndependentPlane,
                       sources[index] == nil, layers[activeSurfaces[i - 1]].mesh != nil,
                       layers[activeSurfaces[i + 1]].mesh != nil else { continue }
                 var start = i - 1, end = i + 1
                 while start > 0, layers[activeSurfaces[start - 1]].mesh != nil { start -= 1 }
                 while end + 1 < activeSurfaces.count, layers[activeSurfaces[end + 1]].mesh != nil { end += 1 }
-                guard activeSurfaces[start...end].allSatisfy({ layers[$0].canJoinPlaneBatch }) else { continue }
-                let layer = layers[index]
+                // Disabled depth testing and writing make placement in Z
+                // irrelevant. At least one entire neighboring run must also
+                // ignore depth so no draw can see a previous run's depth.
+                let independent = layer.depthIndependentPlane && !perspective &&
+                    (activeSurfaces[start..<i].allSatisfy { layers[$0].depthIndependentPlane } ||
+                     activeSurfaces[(i + 1)...end].allSatisfy { layers[$0].depthIndependentPlane })
+                guard independent || activeSurfaces[start...end].allSatisfy({ layers[$0].canJoinPlaneBatch }) else { continue }
                 let plane = try SceneMesh.plane(size: layer.size, anchor: layer.anchor)
                 vertexCount += plane.vertices.count
                 guard vertexCount <= 600_000 else { throw SceneDrawingError.budget("mesh geometry") }
@@ -471,6 +505,8 @@ private struct Graph {
             }
             guard runs <= MeshPass.batchLimit else { throw SceneDrawingError.budget("mesh passes") }
         }
+        // Local lighting must leave room for every scene depth batch.
+        availableImagePasses = MeshPass.batchLimit - runs
         // Keep the shared inputs live across both pages. Never separate
         // adjacent mesh draws that rely on one depth buffer, even where an
         // intervening image may be hidden by a timeline or property.
@@ -507,10 +543,37 @@ private struct Graph {
                 used += cost(index)
             }
         }
+        // A mesh batch consumes its input images before it returns a
+        // single color attachment. For dense exports, bound the peak live
+        // set across these existing boundaries. Only a permanent separator
+        // can release the pending inputs. Charge transient separators too,
+        // since a visible one may leave another attachment in the canvas.
+        func fitsMaterializedBatches() -> Bool {
+            guard objects.count > SceneOptions.objectLimit, runs > 1 else { return false }
+            var live = retained, pending = 0
+            var inBatch = false
+            for index in activeSurfaces {
+                let layer = layers[index]
+                let passes = sources[index] == nil ? cost(index) : 0
+                if layer.mesh != nil {
+                    pending += passes
+                    inBatch = true
+                } else {
+                    if inBatch { live += 1 }
+                    if layer.alwaysSeparatesDepth { pending = 0 }
+                    inBatch = false
+                    live += passes
+                }
+                guard live + pending <= 32 else { return false }
+            }
+            return true
+        }
         if used <= 32 {
             checkpoint = nil
         } else if let split = split ?? conditionalSplit {
             checkpoint = (split, try resources.surfaceRenderer())
+        } else if fitsMaterializedBatches() {
+            checkpoint = nil
         } else {
             throw SceneDrawingError.budget("layer effects")
         }
@@ -534,13 +597,13 @@ private struct Graph {
             (particleCount > 16 || layers.contains { $0.particles?.sequence != nil }) &&
             layers.allSatisfy { $0.particles?.canBatch($0.blend) != false }
         let batch = preferBatch || particleCount > 256 || layers.contains {
-            $0.particles != nil && ($0.material?.distortion != 0 || $0.material?.mote != nil)
+            $0.particles != nil && ($0.material?.distortion != nil || $0.material?.mote != nil)
         }
         surfaceRenderer = resources.surface
         stream = try resources.surface?.stream ??
             (batch || vertexCount > 0 || flatVolumes ? SceneCommands(queue: resources.commandQueue) : nil)
         lightVolume = try flatVolumes ? stream.map { try SceneLightVolume(stream: $0) } : nil
-        stream?.reservePuppetStorage = layers.contains { $0.puppet != nil }
+        stream?.reservePuppetStorage = layers.lazy.filter { $0.puppet != nil }.prefix(2).count > 1
         spritePass = try batch ? SpritePass(stream: stream) : nil
         let fixedPrograms = surfaces.contains { $0.material.meshProgram != nil }
         meshPass = try vertexCount > 0 ? MeshPass(meshes: layers.map(\.mesh), programs: fixedPrograms,
@@ -597,11 +660,12 @@ private struct Graph {
         let amount = try bindings.scalar(general, "cameraparallaxamount", 0.1).clamped(to: 0...2)
         mouseInfluence = try bindings.scalar(general, "cameraparallaxmouseinfluence", 1).clamped(to: -4...4)
         parallax = parallaxEnabled ? amount : 0
-        delay = try bindings.scalar(general, "cameraparallaxdelay").clamped(to: 0...2)
-        // Long editor delays describe settling time. The measured response
-        // follows the camera's 7.5 rate, while short drags retain up to
-        // 100 ms of smoothing. Use elapsed time even on high-refresh panels.
-        pointerDelay = exported ? min(delay, max(0.1, delay / 7.5)) : delay
+        delay = try bindings.scalar(general, "cameraparallaxdelay", exported ? 0.1 : 0)
+            .clamped(to: 0...(exported ? 3 : 2))
+        // At 60 Hz exported scenes move (3 - delay) / 18 of the remaining
+        // distance each tick for both mouse and camera shake. Match this
+        // decay in elapsed seconds. An explicit zero bypasses smoothing.
+        parallaxDecay = exported ? 60 * log1p((delay - 3) / 18) : nil
         zoom = try worldCamera == nil ? bindings.layerTrack(general, "zoom", .white) : Track(.white)
         let shakeEnabled = try bindings.scalar(general, "camerashake") != 0
         shake = try shakeEnabled ? bindings.layerTrack(general, "camerashakeamplitude", .white) : Track(.zero)
@@ -651,7 +715,8 @@ private struct Graph {
             guard parent.adjustable, index != scrolling, parent.mesh == nil, !parent.perspective,
                   parent.material?.readsCanvas == true || parent.transparentComposition,
                   parent.material?.programs.isEmpty == true,
-                  parent.effects.allSatisfy({ $0.independentOfCanvas || $0.usesProjectedNoise }) else { continue }
+                  parent.effects.allSatisfy({ $0.independentOfCanvas || $0.usesProjectedNoise ||
+                      (!parent.transparentComposition && $0.acceptsLocalBackdrop) }) else { continue }
             // Walk validated parent chains, including non-drawing pivots.
             // Keep the export's paint order, even for a child before its pivot.
             let children = active.filter { candidate in
@@ -726,12 +791,17 @@ private struct Graph {
             }
             remainingPixels -= Int(area) * passes
         }
+        artworkCache.preparePlanes(for: size)
         let scale = max(size.width / projection.width, size.height / projection.height)
         // Zoom moves scene layers around the camera center. Project filters
         // still use the canvas resolution, independent of the camera.
         let magnification = zoom.at(time).x.clamped(to: 0.1...8)
         let dx = (stretch ? size.width / projection.width : scale) * magnification
         let dy = (stretch ? size.height / projection.height : scale) * magnification
+        // Depth effects see the same camera movement as the layer roots,
+        // before each layer's depth and the scene parallax amount are applied.
+        let parallaxPointer = CGPoint(x: 0.5 - offset.x * mouseInfluence + parallaxOrigin.x / projection.width,
+                                      y: 0.5 - offset.y * mouseInfluence + parallaxOrigin.y / projection.height)
         let view = try worldCamera?.view(at: time, aspect: size.width / size.height,
             offset: CGPoint(x: 2 * (offset.x * parallax * mouseInfluence - displacement.x / projection.width),
                             y: 2 * (offset.y * parallax * mouseInfluence - displacement.y / projection.height)))
@@ -931,6 +1001,7 @@ private struct Graph {
         let sampling = SceneLayerSampling()
         var models: [MeshDraw] = []
         var meshBatches = 0
+        var imagePasses = availableImagePasses
         var inputs: [Int: CIImage] = [:]
         let pointer = CGPoint(x: (cursor?.x ?? output.midX) / output.width, y: (cursor?.y ?? output.midY) / output.height)
         func flushModels() throws {
@@ -959,6 +1030,7 @@ private struct Graph {
             models.removeAll(keepingCapacity: true)
         }
         var detailedLayer: Int?
+        var fittedColorLayer: Int?
         var alignedLayer: (index: Int, grid: WarpGrid)?
         // A lit image feeds its painted coverage to Shine. Fading the
         // already glowing result instead washes out translucent artwork.
@@ -968,7 +1040,8 @@ private struct Graph {
                 layer.effects.contains { $0.castsShine(at: time) }
         }
         func shade(_ index: Int, _ layer: Layer, _ material: Material, _ matrix: CGAffineTransform, _ tint: Vector,
-                   alignToPixels: Bool = false, composition: CIImage? = nil) throws -> CIImage {
+                   alignToPixels: Bool = false, composition: CIImage? = nil, compositeBlur: Bool = false,
+                   visiblePlane: CGRect? = nil, illuminatedPlane: simd_float4x4? = nil) throws -> CIImage {
             var input: CIImage
             if let composition {
                 input = composition
@@ -985,19 +1058,28 @@ private struct Graph {
                     input = material.texture.frame(at: time)
                 }
             }
-            // A flat solid has one texel. Give its generated bars a local
-            // surface before a later effect (e.g. Scroll) samples the result.
-            if layer.effects.first?.generatesAudioBars == true, !material.readsCanvas,
+            // Flat solids have one texel. Keep the spatial detail of a
+            // painted mask instead of averaging it into a single opacity.
+            // Generated bars need the authored dimensions for their pitch.
+            if let effect = layer.effects.first, !material.readsCanvas,
+               let size = effect.generatesAudioBars ? layer.size : effect.paintMaskSize,
                material.programs.isEmpty, input.extent.size == CGSize(width: 1, height: 1) {
-                let area = CGRect(origin: .zero, size: layer.size)
-                guard area.width * area.height <= 16_777_216 else { throw SceneDrawingError.budget("spectrum dimensions") }
+                let area = CGRect(origin: .zero, size: size)
+                guard area.width * area.height <= 16_777_216 else { throw SceneDrawingError.budget("solid effect dimensions") }
                 input = input.clampedToExtent().cropped(to: area)
             }
             // Cache only the first upload of unchanged decoded artwork.
             // A resize may use either bilinear filtering or a budgeted mip pyramid.
             let litShine = paintsOpacity(layer, material)
-            let paintAlpha = litShine ? try pose(index).alpha * material.alpha(at: time) : 1
-            let original = paintAlpha == 1 && !material.readsCanvas && !layer.isText && material.programs.isEmpty &&
+            // A text surface entering the Nitro pass has already applied
+            // opacity to glyph color and coverage. The final layer still
+            // has its normal opacity, unlike a solid or an untreated caption.
+            let shadedText = layer.isText && layer.effects.contains { $0.shadesTextOpacity(at: time) }
+            let localOpacity = litShine || shadedText || illuminatedPlane != nil
+            let opacity = localOpacity ? try pose(index).alpha * material.alpha(at: time) : 1
+            let paintAlpha = shadedText ? opacity * opacity : opacity
+            let original = illuminatedPlane == nil && paintAlpha == 1 && !material.readsCanvas &&
+                !layer.isText && material.programs.isEmpty &&
                 !material.texture.isAnimated && material.texture.first === input &&
                 layer.tint.isConstant && layer.brightness.isConstant ? input : nil
             let artworkSize = composition != nil ? layer.size : material.readsCanvas ? nil : input.extent.size
@@ -1031,7 +1113,15 @@ private struct Graph {
                     // For upscaled 2D puppets, honor the chosen render scale
                     // instead of expanding every intermediate by another 2.25x.
                     let fittedPuppet = reduced && layer.puppet != nil && view == nil && !layer.perspective
-                    let detail = layer.mesh != nil && layer.mesh?.imagePlaneSize == nil && !fittedPuppet ? 1.5 : 1.0
+                    let mesh = layer.mesh != nil && layer.mesh?.imagePlaneSize == nil && !fittedPuppet
+                    let independent = view == nil && !reduced && sharedLayers[index] == nil &&
+                        material.programs.isEmpty && !material.texture.nearestSampling
+                    let imageMesh = illuminatedPlane != nil || layer.imagePuppet && original != nil
+                    let filter = independent && imageMesh ? quality.sampling.imageMeshFilter(
+                        fitting: fitting, stages: passCount, warp: layer.effects.first?.samplesSource(at: fitting) == true,
+                        illuminated: illuminatedPlane != nil, perspective: layer.perspective
+                    ) : nil
+                    let detail = filter?.detail ?? (mesh ? 1.5 : 1)
                     let ceiling = sqrt(16_777_216 / (input.extent.width * input.extent.height))
                     var scale = min(1, fitting * detail, ceiling)
                     // Translating a lit plane needs no more detail than its decoded mip.
@@ -1043,18 +1133,48 @@ private struct Graph {
                         scale = min(scale, max(pixels.extent.width / input.extent.width,
                                                pixels.extent.height / input.extent.height))
                     }
+                    // A small composite with a referenced image can use the
+                    // original base grid and a single bilinear placement.
+                    // Charge the upload here and the full effect pass below.
+                    if independent, original != nil, layer.mesh == nil, passCount == 1,
+                       layer.effects.count == 1, layer.effects[0].referenceID != nil,
+                       quality.sampling.tier == .high || quality.sampling.tier == .ultra,
+                       scale >= 0.5, scale < 0.9, input.extent.width * input.extent.height <= 1_048_576,
+                       sampling.reserveSource(input.extent) {
+                        scale = 1
+                        fittedColorLayer = index
+                    }
                     if scale < 0.9 || ceiling < 1 {
                         let rounding: FloatingPointRoundingRule = ceiling < 1 ? .down : .up
                         let w = max(1, (input.extent.width * scale).rounded(rounding))
                         let h = max(1, (input.extent.height * scale).rounded(rounding))
-                        let resize = CGAffineTransform(scaleX: w / input.extent.width, y: h / input.extent.height)
-                        let bounds = CGRect(x: 0, y: 0, width: w, height: h)
-                        if litShine, sharedLayers[index] == nil,
+                        var bounds = CGRect(x: 0, y: 0, width: w, height: h)
+                        if !zoom.isConstant, view == nil, !layer.perspective, !litShine, original != nil,
+                           sharedLayers[index] == nil, !material.texture.nearestSampling,
+                           let fine = sampling.zoomDetail(input.extent, target: bounds, scale: scale,
+                                                          zoom: magnification, stages: passCount) {
+                            fittedBounds = bounds
+                            detailedLayer = index
+                            bounds = fine
+                        }
+                        let resize = CGAffineTransform(scaleX: bounds.width / input.extent.width,
+                                                       y: bounds.height / input.extent.height)
+                        if !litShine, fittedBounds == nil, sharedLayers[index] == nil,
+                           material.programs.isEmpty, !material.texture.nearestSampling,
+                           let shine = layer.effects.firstIndex(where: { $0.castsShine(at: time) }),
+                           layer.effects[..<shine].contains(where: { $0.usesMotionBlur(at: time) }),
+                           sampling.reserveTemporalShine(input.extent, target: bounds, stages: passCount,
+                                                         quality: quality.sampling) {
+                            // Preserve the glints consumed by the threshold. The
+                            // shared source allowance covers the extra pass pixels.
+                            fittedBounds = bounds
+                        } else if litShine, sharedLayers[index] == nil,
                            sampling.reserveShineDetail(input.extent, target: bounds, stages: passCount) {
                             // The optional detail budget covers the difference.
                             // Keep the graph's original fitted-size charge.
                             fittedBounds = bounds
-                        } else if material.programs.isEmpty, layer.mesh == nil || fittedPuppet,
+                        } else if material.programs.isEmpty,
+                           layer.mesh == nil || fittedPuppet || filter == .illuminatedWarp,
                            layer.effects.first?.samplesSource(at: scale) == true,
                            !material.texture.isAnimated, material.texture.first === input,
                            tint.x == 1, tint.y == 1, tint.z == 1,
@@ -1076,7 +1196,7 @@ private struct Graph {
                                 alignedLayer = (index, grid)
                                 target = grid.bounds
                             }
-                        } else if batch != nil, original != nil, sharedLayers[index] == nil, layer.mesh == nil,
+                        } else if fittedBounds == nil, batch != nil, original != nil, sharedLayers[index] == nil, layer.mesh == nil,
                                   !material.texture.nearestSampling, passCount >= 2, ceiling >= 1,
                                   layer.effects.first?.samplesSource(at: 1) == false,
                                   layer.effects.last?.samplesSource(at: 0.5) == true,
@@ -1093,7 +1213,14 @@ private struct Graph {
                             detailedLayer = index
                         } else {
                             let available = sampling.available
-                            input = sampling.place(input, by: resize, croppedTo: bounds)
+                            if filter == .shadedPuppet, ceiling >= 1 {
+                                // Sample directly into the fitted grid and reuse
+                                // it for the mesh draw without another mip pass.
+                                input = input.transformed(by: resize).cropped(to: bounds)
+                                fittedColorLayer = index
+                            } else {
+                                input = sampling.place(input, by: resize, croppedTo: bounds)
+                            }
                             filtered = sampling.available < available
                         }
                     }
@@ -1102,12 +1229,49 @@ private struct Graph {
             }
             if !material.programs.isEmpty { try stream?.synchronize() }
             let shaded = try material.programs.reduce(input) { try $1.apply(to: $0, time: time, canvas: canvas) }
-            let colored = shaded.tint(tint, alpha: paintAlpha)
+            var colored = shaded.tint(tint, alpha: paintAlpha)
+            if let illuminatedPlane, let meshPass {
+                // The stock ray gates see the illuminated image. Light it in
+                // its local buffer, then let the normal mesh pass place the
+                // filtered pixels without a second lighting calculation.
+                try reserve(colored.extent)
+                imagePasses -= 1
+                let plane = MeshDraw(index: index, transform: illuminatedPlane, perspective: false,
+                                     color: colored, normals: nil, emissive: nil, lighting: true,
+                                     roughness: material.roughness, metalness: material.metalness,
+                                     emission: 0, reflection: 0, castsShadow: false,
+                                     specularTint: material.specularTint, cameraShift: try pose(index).cameraShift,
+                                     imageLighting: parallelImageView ? .parallel : .finite, imageState: material.imageState)
+                let empty = CIImage(color: .clear).cropped(to: colored.extent)
+                let focalLength = projection.height * scale / (2 * tan(fov * .pi / 360))
+                colored = try meshPass.render([plane], size: colored.extent.size, lights: lights, background: empty,
+                                              ambient: ambient.at(time), focalLength: focalLength, sampling: sampling,
+                                              sky: skylight.at(time), displayBlending: true, imageViewport: size)
+                if let texture = meshPass.colorAttachment { surfaceRenderer?.reuse(colored, texture) }
+                meshPass.releaseAttachment()
+            }
+            // On an SDR target the source color of a translucent sprite
+            // saturates before source-over blending. Unbounded highlights
+            // otherwise brighten even nearly transparent edges of a star.
+            // Refractive sprites must sample the backdrop before this clamp.
+            if !bloom.hdr, !linearMeshes, layer.particles != nil, case .normal = layer.blend,
+               material.distortion == nil, material.brightness > 1 {
+                colored = colored.applyingFilter("CIColorClamp")
+            }
             // A constant local filter (often a masked blur) before an
             // animated warp has the same pixels every tick. Reuse its
             // upload independently of final camera placement.
             let staticPrefix = layer.effects.count > 1 && layer.effects[0].isFixedImageFilter &&
                 layer.effects[1].fragmentCount > 0 && target == nil && original != nil
+            // Only a linear sequence of local Metal passes owns all of its
+            // intermediates. Other operations may hold a lazy CI dependency
+            // or keep their input for temporal feedback.
+            let localChain = layer.effects.count >= 3 && original != nil && stream?.hasOrderedConsumer == true &&
+                layer.effects.allSatisfy(\.isSurfacePass)
+            let depthPointer = view == nil
+                ? SceneComposition.depthPointer(parallaxPointer, transform: matrix, size: layer.size)
+                : parallaxPointer
+            var intermediate: MTLTexture?
             return try layer.effects.enumerated().reduce(colored) { image, stage in
                 if stage.element.requiresCompletion { try stream?.synchronize() }
                 var source = image
@@ -1120,19 +1284,43 @@ private struct Graph {
                     }
                 }
                 var hit: CGPoint? = pointerInput == nil && stage.element.usesCursorRipple ? nil : pointer
-                if stage.element.usesCursorRipple, view == nil, !material.readsCanvas || composition != nil {
-                    hit = WorkshopRipple.project(pointerInput, output: size, matrix: matrix,
+                let xray = stage.element.usesXRay
+                if stage.element.usesCursorRipple || xray, view == nil, !material.readsCanvas || composition != nil {
+                    let fallback = xray ? CGPoint(x: 0.5, y: 0.5) : nil
+                    hit = WorkshopRipple.project(pointerInput ?? fallback, output: size, matrix: matrix,
                                                  size: layer.isText ? source.extent.size : layer.size,
-                                                 pivot: anchor(layer, at: index))
+                                                 pivot: anchor(layer, at: index), clipToLayer: !xray)
                 }
                 // A Full Composition mask spans the authored scene, even
                 // when Fill crops it. The backdrop already includes parallax.
                 let waterProjection = material.readsCanvas && layer.usesLayerResolution && !layer.adjustable && view == nil
                     ? CGSize(width: projection.width * dx, height: projection.height * dy) : nil
-                return try stage.element.apply(to: source, time: time, canvas: canvas, spectrum: spectrum,
+                let backdrop = stage.element.acceptsLocalBackdrop ? composition ?? canvas : canvas
+                var visibleRegion: CGRect?
+                if let visiblePlane {
+                    if stage.offset == layer.effects.count - 1 {
+                        visibleRegion = visiblePlane
+                    } else if stage.offset == layer.effects.count - 2, !staticPrefix {
+                        visibleRegion = layer.effects[stage.offset + 1].flowInputRegion(visiblePlane, time: time)
+                    }
+                }
+                var magnification = CGSize(width: 1, height: 1)
+                if material.readsCanvas && layer.usesLayerResolution {
+                    // A local capture is already fitted to the authored
+                    // layer. Magnifying it again shrinks the blur grid.
+                    if let composition {
+                        magnification = CGSize(width: composition.extent.width / layer.size.width,
+                                               height: composition.extent.height / layer.size.height)
+                    } else {
+                        magnification = CGSize(width: hypot(matrix.a, matrix.b), height: hypot(matrix.c, matrix.d))
+                    }
+                }
+                let result = try stage.element.apply(to: source, time: time, canvas: backdrop, spectrum: spectrum,
                                         implicitBarBackdrop: stage.offset == 0 && layer.implicitBarBackdrop,
+                                        compositeBlur: compositeBlur && source === canvas,
+                                        visiblePlane: visibleRegion,
                                         pointer: hit ?? .zero, pointerActive: hit != nil, pointerDown: pointerDown,
-                                        parallaxPointer: CGPoint(x: 0.5 - offset.x, y: 0.5 - offset.y),
+                                        parallaxPointer: depthPointer,
                                         waterProjection: waterProjection,
                                         previousLayers: inputs, grid: alignedLayer?.index == index ? alignedLayer?.grid : nil,
                                         target: stage.offset == 0 ? target : nil,
@@ -1140,11 +1328,17 @@ private struct Graph {
                                         filtered: filtered, sourceTint: tint,
                                         normalized: material.texture.normalizedArtwork,
                                         canvasScale: material.readsCanvas ? scale : 1,
-                                        magnification: material.readsCanvas && layer.usesLayerResolution
-                                            ? CGSize(width: hypot(matrix.a, matrix.b), height: hypot(matrix.c, matrix.d))
-                                            : CGSize(width: 1, height: 1),
+                                        magnification: magnification,
                                         artworkSize: stage.element.directLight ? layer.size : artworkSize,
                                         renderer: surfaceRenderer)
+                if localChain, result !== source {
+                    let output = surfaceRenderer?.texture(for: result)
+                    if let intermediate, let output, intermediate !== output {
+                        stream?.recycleIntermediate(intermediate)
+                    }
+                    intermediate = output
+                }
+                return result
             }
         }
         for index in inputOrder {
@@ -1166,6 +1360,22 @@ private struct Graph {
             }
             // A layer blend runs in screen space, after shading, opacity and
             // placement. Pixels outside the transformed quad are transparent.
+            // For small overlays restrict the compute pass and its two
+            // uploads to the actual overlap. Replace the tile including
+            // coverage, since it already contains the original backdrop.
+            let clip = source.extent.intersection(output)
+            if !clip.isEmpty, clip == clip.integral, clip.width * clip.height * 16 <= output.width * output.height {
+                try reserve(clip)
+                let local = CGAffineTransform(translationX: -clip.minX, y: -clip.minY)
+                let front = source.cropped(to: clip).transformed(by: local)
+                let back = backdrop.cropped(to: clip).transformed(by: local)
+                let tile = try blend.renderer.composite(front, over: back, mode: blend.mode)
+                let result = tile.transformed(by: local.inverted())
+                return result.applyingFilter("CIBlendWithAlphaMask", parameters: [
+                    kCIInputBackgroundImageKey: backdrop,
+                    kCIInputMaskImageKey: CIImage(color: .white).cropped(to: clip),
+                ]).cropped(to: output)
+            }
             try reserve(output)
             let clipped = source.cropped(to: output)
             let foreground = clipped.extent == output ? clipped
@@ -1192,8 +1402,11 @@ private struct Graph {
             try reserve(bounds)
             let placement = origin.scaledBy(x: width / bounds.width, y: height / bounds.height)
             let inverse = placement.inverted()
+            // The copied SDR framebuffer has already clipped highlights.
+            // Otherwise a later darkening mask reveals out-of-range colors.
+            let background = bloom.hdr || linearMeshes ? canvas : canvas.applyingFilter("CIColorClamp")
             var image = parent.transparentComposition ? CIImage(color: .clear).cropped(to: bounds)
-                : canvas.transformed(by: inverse).cropped(to: bounds)
+                : background.transformed(by: inverse).cropped(to: bounds)
             if image.extent != bounds {
                 // An offscreen edge must not move the filter origin or compress its UV range.
                 image = image.composited(over: CIImage(color: .clear).cropped(to: bounds))
@@ -1232,7 +1445,7 @@ private struct Graph {
             pendingSprites = nil
             guard !batch.instances.isEmpty else { return }
             try reserve(output)
-            canvas = try spritePass.draw(batch, over: canvas, normalMap: nil, refraction: 0)
+            canvas = try spritePass.draw(batch, over: canvas, normalMap: nil, refraction: nil)
         }
         // Templates are compiled surfaces but never draw by themselves.
         // Merge live instances at their script indices, accounting for
@@ -1270,7 +1483,7 @@ private struct Graph {
             guard alpha > 0, abs(matrix.a * matrix.d - matrix.b * matrix.c) > 1e-12 else { continue }
             let layerColor = material.usesLayerColor ? layer.tint.at(time) : .white
             let tint = layerColor * material.tint(at: time) * (layer.brightness.at(time).x * material.brightness)
-            let mergeSprites = layer.particles != nil && material.distortion == 0 && material.normals == nil &&
+            let mergeSprites = layer.particles != nil && material.distortion == nil && material.normals == nil &&
                 !material.readsCanvas && material.programs.isEmpty && layer.effects.isEmpty && !material.texture.isVideo
             if !mergeSprites { try flushSprites() }
             if layer.mesh == nil { try flushModels() }
@@ -1298,10 +1511,17 @@ private struct Graph {
                 drawn = true
                 continue
             }
+            // The canvas shortcut is valid only when the composition's
+            // local axes span the output exactly. Cropping away overscan
+            // before the effect would stretch its mask to the viewport.
             if let children = localGroups[index], view == nil,
-               !children.isEmpty || layer.size.width * hypot(matrix.a, matrix.b) < output.width ||
-                layer.size.height * hypot(matrix.c, matrix.d) < output.height ||
-                layer.effects.contains(where: \.usesProjectedNoise) || matrix.b != 0 || matrix.c != 0 {
+               !children.isEmpty || matrix.b != 0 || matrix.c != 0 ||
+                abs(layer.size.width * matrix.a - output.width) > 0.0001 ||
+                abs(layer.size.height * matrix.d - output.height) > 0.0001 ||
+                abs(matrix.tx - layer.anchor.x * output.width) > 0.0001 ||
+                abs(matrix.ty - layer.anchor.y * output.height) > 0.0001 ||
+                layer.effects.contains(where: \.usesProjectedNoise) ||
+                ((abs(matrix.a) > 1 || abs(matrix.d) > 1) && layer.effects.contains(where: \.usesQuarterBlur)) {
                 guard let (input, placement) = try localImage(children, parent: layer, matrix: matrix,
                                                             inheritedAlpha: state.attachmentAlpha) else { continue }
                 let filtered = try shade(index, layer, material, matrix, tint, composition: input)
@@ -1337,7 +1557,74 @@ private struct Graph {
             }
             let source: CIImage
             var filteredTexture: MTLTexture?
-            if spritePass != nil, layer.particles?.sequence != nil {
+            var planeTexture: MTLTexture?
+            var scrollUV: SIMD4<Float>?
+            var linearPlane: PlacedArtwork.LinearPlane?
+            var planeOpacity: Float = 1
+            var scroll: MeshDraw.Scroll?
+            let displayPlane = layer.lit && material.imageLighting && material.imageLightModel != .off &&
+                layer.mesh?.imagePlaneSize != nil && layer.additionalMaterials.isEmpty &&
+                view == nil && !layer.perspective && !linearMeshes && !bloom.hdr && !layer.castsShadow &&
+                !material.detailInAlpha && material.meshProgram == nil && material.programs.isEmpty &&
+                !material.readsCanvas && sharedLayers[index] == nil
+            let meshTransform = try layer.mesh.map { mesh in
+                let transform = layer.meshTransform(mesh, state: state, time: time, world: view != nil)
+                guard (0..<4).allSatisfy({ column in
+                    (0..<4).allSatisfy { row in abs(transform[column][row]) <= 16_777_216 }
+                }) else { throw SceneDrawingError.budget("mesh transform") }
+                return transform
+            }
+            // Retain the original draw for materials requiring an environment
+            // or auxiliary maps, whose UVs must stay registered with the mesh.
+            let localLighting = displayPlane && imagePasses > 0 && material.imageLightModel == .finite &&
+                material.mask == nil && material.normals == nil && material.emissive == nil && material.lightMap == nil &&
+                material.emission == 0 && material.emissionTrack == nil && layer.reflection == 0 && layer.localImageOpacity &&
+                layer.effects.contains { $0.castsRays(at: time) }
+            let canvasPlane = batch != nil && layer.mesh == nil && layer.particles == nil &&
+                !layer.isText && !material.readsCanvas && material.programs.isEmpty && layer.effects.count == 1 &&
+                layer.colorBlend == nil && sharedLayers[index] == nil && scrollTiles == nil
+            // Address only the visible part of a scrolling background. The
+            // texture and wrap period stay fixed while the phase advances.
+            let directScroll = (canvasPlane || (displayPlane && alpha == 1)) &&
+                tint.x == 1 && tint.y == 1 && tint.z == 1 && material.texture.normalizedArtwork
+            let projectedPlane = CGSize(width: layer.size.width * hypot(matrix.a, matrix.b),
+                                        height: layer.size.height * hypot(matrix.c, matrix.d))
+            // For ordinary minified stills, use the closest authored mip
+            // in log space. Keep the scene pivot and placement unchanged.
+            var stillSource = material.texture.first
+            if let half = material.texture.authoredHalf, view == nil, layer.mesh == nil,
+               !layer.perspective, layer.particles == nil, layer.effects.isEmpty, material.programs.isEmpty,
+               !material.readsCanvas, sharedLayers[index] == nil,
+               max(projectedPlane.width / half.extent.width, projectedPlane.height / half.extent.height) <= sqrt(2) {
+                stillSource = half
+            }
+            var scrolling: (CIImage, MTLTexture, MeshDraw.Scroll)?
+            if directScroll, let pixels = material.texture.decodedStill, let renderer = surfaceRenderer,
+               let motion = LayerEffect.planeScroll(layer.effects, at: time),
+               let texture = try artworkCache.plane(pixels, index: index, projected: projectedPlane, renderer: renderer, scroll: displayPlane) {
+                // Count the scrolling surface once, including on cache hits.
+                // Its UV transform replaces the separate effect passes.
+                try reserve(artworkCache.planeBounds(at: index))
+                scrolling = (pixels, texture, motion)
+            }
+            if canvasPlane, let batch, let (_, texture, motion) = scrolling {
+                let textureBounds = CGRect(x: 0, y: 0, width: texture.width, height: texture.height)
+                let pivot = anchor(layer, at: index)
+                let placement = matrix.translatedBy(x: -pivot.x * layer.size.width, y: -pivot.y * layer.size.height)
+                    .scaledBy(x: layer.size.width / textureBounds.width, y: layer.size.height / textureBounds.height)
+                let bounds = textureBounds.applying(placement)
+                if bounds.width < 16_777_216, bounds.height < 16_777_216,
+                   batch.append(texture, transform: placement, alpha: alpha, blend: layer.blend, scroll: motion.phase) {
+                    drawn = true
+                    continue
+                }
+            }
+            if displayPlane, let (pixels, texture, motion) = scrolling {
+                source = pixels
+                planeTexture = texture
+                scrollUV = artworkCache.planeUV(at: index)
+                scroll = motion
+            } else if spritePass != nil, layer.particles?.sequence != nil {
                 // A sequence takes only the logical sprite size here.
                 // The batch applies color and opacity to each atlas cell.
                 source = material.texture.first
@@ -1345,17 +1632,49 @@ private struct Graph {
                 // These samples carry data channels. Tint and coverage must
                 // be applied to the finished surface, not its input maps.
                 source = material.texture.first
+            } else if stillSource !== material.texture.first {
+                source = stillSource.tint(tint, alpha: alpha)
             } else {
+                // A single normal composition blur already has the backdrop
+                // in its last pass. No intervening consumer needs its layer.
+                var compositeBlur = false
+                if material.readsCanvas, layer.effects.count == 1, layer.mesh == nil, layer.particles == nil,
+                   layer.colorBlend == nil, case .normal = layer.blend, alpha == 1, batch != nil,
+                   sharedLayers[index] == nil, stream?.texture(for: canvas) != nil {
+                    compositeBlur = true
+                }
+                // Limit final orthographic warps to visible texels. An earlier
+                // pass can use this region only if the next read is bounded.
+                var visible: CGRect?
+                let localShake = canvasPlane && layer.effects[0].startsWithShake && view == nil &&
+                    !layer.perspective && anchor(layer, at: index) == layer.anchor
+                if displayPlane || localShake, !layer.fitMesh, matrix.b == 0, matrix.c == 0, matrix.a > 0, matrix.d > 0,
+                   projectedPlane.width > output.width * (localShake ? 1.25 : 1.5), layer.rotationDegrees(at: time).x == 0,
+                   layer.rotationDegrees(at: time).y == 0, projectedPlane.height > 0 {
+                    visible = CGRect(x: layer.anchor.x - matrix.tx / projectedPlane.width,
+                                     y: layer.anchor.y - matrix.ty / projectedPlane.height,
+                                     width: output.width / projectedPlane.width, height: output.height / projectedPlane.height)
+                }
                 let filtered = try sharedLayers[index].flatMap { inputs[$0] }
-                    ?? shade(index, layer, material, matrix, tint, alignToPixels: scrollTiles == nil && sharedLayers[index] == nil)
+                    ?? shade(index, layer, material, matrix, tint, alignToPixels: scrollTiles == nil && sharedLayers[index] == nil,
+                             compositeBlur: compositeBlur, visiblePlane: visible, illuminatedPlane: localLighting ? meshTransform : nil)
+                if compositeBlur, stream?.texture(for: filtered) != nil {
+                    canvas = filtered
+                    drawn = true
+                    continue
+                }
                 filteredTexture = surfaceRenderer?.texture(for: filtered)
-                source = paintsOpacity(layer, material) ? filtered : filtered.tint(.white, alpha: alpha)
+                if filteredTexture != nil { scrollUV = surfaceRenderer?.stripUV(for: filtered) }
+                source = localLighting || paintsOpacity(layer, material) ? filtered : filtered.tint(.white, alpha: alpha)
             }
-            if let mesh = layer.mesh {
-                let transform = layer.meshTransform(mesh, state: state, time: time, world: view != nil)
-                guard (0..<4).allSatisfy({ column in
-                    (0..<4).allSatisfy { row in abs(transform[column][row]) <= 16_777_216 }
-                }) else { throw SceneDrawingError.budget("mesh transform") }
+            if let mesh = layer.mesh, let transform = meshTransform {
+                if localLighting {
+                    models.append(MeshDraw(index: index, transform: transform, perspective: false, color: source,
+                                           normals: nil, emissive: nil, lighting: false, roughness: 0, metalness: 0,
+                                           emission: 0, reflection: 0, castsShadow: false, additive: layer.blend.isAdditive,
+                                           imageState: material.imageState, surfaceTexture: filteredTexture))
+                    continue
+                }
                 let perSurface = !layer.additionalMaterials.isEmpty
                 let reflection = perSurface ? (material.reflectivity ?? 0) : layer.reflection
                 // Unmasked lit image layers sample the already painted scene.
@@ -1369,8 +1688,24 @@ private struct Graph {
                 // Only bypass the logical resize for unmodified artwork. A tint,
                 // mask or effect baked into the color must still reach the GPU.
                 let color = litPlane && source === material.texture.first ? material.texture.decodedStill ?? source : source
+                // A display-space image shader would undo the linear upload
+                // immediately. Reuse the exact filtered or decoded pixels.
+                if displayPlane, planeTexture == nil {
+                    planeTexture = filteredTexture
+                    if filteredTexture != nil, !paintsOpacity(layer, material) { planeOpacity = Float(alpha) }
+                    if planeTexture == nil, alpha == 1, layer.effects.isEmpty, color === material.texture.decodedStill,
+                       material.texture.normalizedArtwork, let renderer = surfaceRenderer {
+                        if projectedPlane.width < color.extent.width || projectedPlane.height < color.extent.height {
+                            linearPlane = artworkCache.linearPlane(color, index: index, projected: projectedPlane)
+                        }
+                        if linearPlane == nil {
+                            planeTexture = try artworkCache.plane(color, index: index, projected: projectedPlane, renderer: renderer)
+                        }
+                    }
+                }
                 func planeMap(_ texture: Texture?) -> CIImage? {
-                    if litPlane, let pixels = texture?.decodedStill { return pixels }
+                    if imageLayer, material.imageLighting, material.meshProgram == nil,
+                       let pixels = texture?.decodedStill { return pixels }
                     return texture?.frame(at: time)
                 }
                 var imageLighting = MeshDraw.ImageLighting.off
@@ -1397,7 +1732,10 @@ private struct Graph {
                                        imageState: imageLayer ? material.imageState : nil,
                                        tileColor: mesh.imagePlaneSize == nil && material.texture.repeatsAtEdges,
                                        tileNormals: mesh.imagePlaneSize == nil && material.normals?.repeatsAtEdges == true,
-                                       surfaceTexture: surfaceRenderer?.texture(for: color),
+                                       fittedColor: fittedColorLayer == index,
+                                       surfaceTexture: planeTexture ?? surfaceRenderer?.texture(for: color),
+                                       displayOpacity: planeTexture != nil ? planeOpacity : nil, scroll: scroll, scrollUV: scrollUV,
+                                       linearPlane: linearPlane,
                                        normalFormat: mesh.imagePlaneSize == nil || normalFormat == 8 ? normalFormat : nil,
                                        program: material.meshProgram, reflected: quality.reflections && layer.reflected,
                                        modulation: SIMD4(Float(tint.x), Float(tint.y), Float(tint.z), Float(alpha))))
@@ -1410,9 +1748,14 @@ private struct Graph {
                 let placement = spawn.map {
                     state.transform.translatedBy(x: $0.origin.x, y: $0.origin.y)
                 } ?? state.transform
+                // In a sheet draw the shader samples both maps at the particle's own atlas UV.
+                let normalMap = particles.sequence == nil ? material.normals?.frame(at: time)
+                    : material.normals?.frames.first?.source
                 let batch = pendingSprites ?? spritePass?.batch(output, over: canvas,
-                    normalMap: material.normals?.frame(at: time), refraction: material.distortion, budget: particleBudget)
+                    normalMap: normalMap, refraction: material.distortion, budget: particleBudget)
+                batch?.clampRefraction = !bloom.hdr && !linearMeshes
                 batch?.immutableSource = particles.sequence?.page ?? (material.texture.isAnimated ? nil : material.texture.first)
+                batch?.decodedSource = particles.sequence == nil ? material.texture.decodedStill : nil
                 let units = view == nil ? scale : 1
                 if try particles.draw(source, time: particleTime, transform: placement,
                                       blend: layer.blend, canvas: &canvas, pointer: cursor, spectrum: spectrum,
@@ -1431,7 +1774,7 @@ private struct Graph {
                         pendingSprites = batch
                     } else if let batch, let spritePass, !batch.instances.isEmpty {
                         try reserve(output)
-                        canvas = try spritePass.draw(batch, over: canvas, normalMap: material.normals?.frame(at: time),
+                        canvas = try spritePass.draw(batch, over: canvas, normalMap: normalMap,
                                                      refraction: material.distortion)
                     }
                     drawn = true
@@ -1492,7 +1835,8 @@ private struct Graph {
             // Shader outputs already match the fitted layer size. Skip
             // re-filtering subpixel round-off when placing those textures.
             let inverse = transform.inverted()
-            let prefiltered = layer.isText && LayerEffect.prefilteredCaption(layer.effects, at: time)
+            let prefiltered = fittedColorLayer == index ||
+                layer.isText && LayerEffect.prefilteredCaption(layer.effects, at: time)
             let footprint = prefiltered ? 1 : max(hypot(inverse.a, inverse.b), hypot(inverse.c, inverse.d))
             let point = material.texture.nearestSampling && material.programs.isEmpty &&
                 (layer.effects.isEmpty || (layer.effects.count == 1 &&
@@ -1510,7 +1854,7 @@ private struct Graph {
                layer.isText || parallax != 0 || shake.at(time).x > 0,
                footprint <= 2 || (source.extent.width * source.extent.height <= 1_048_576 &&
                    source.extent.width >= 2 && source.extent.height >= 2),
-               let texture = try artworkCache.moving(source, source: material.caption?.currentImage ?? material.texture.first,
+               let texture = try artworkCache.moving(source, source: material.caption?.currentImage ?? stillSource,
                                                      index: index, renderer: batch.renderer,
                                                      modulation: Vector(tint.x, tint.y, tint.z, alpha),
                                                      byteSource: layer.effects.isEmpty && material.texture.normalizedArtwork &&
@@ -1522,9 +1866,16 @@ private struct Graph {
                 drawn = true
                 continue
             }
+            // The logical image retains its full extent. A direct draw
+            // starts at the first stored column of the visible strip.
+            var storageTransform = transform
+            if let uv = scrollUV, let texture = filteredTexture {
+                let first = (-CGFloat(uv.z) * CGFloat(texture.width)).rounded()
+                storageTransform = transform.translatedBy(x: first, y: 0)
+            }
             if let batch, let texture = filteredTexture, source.extent.origin == .zero,
                footprint <= 2, !point,
-               batch.append(texture, transform: transform, alpha: alpha, blend: layer.blend,
+               batch.append(texture, transform: storageTransform, alpha: alpha, blend: layer.blend,
                             mode: layer.colorBlend?.mode, footprint: detailedLayer == index ? 1 : footprint,
                             sampling: sampling, clip: clip, fittedEffect: !layer.effects.isEmpty) {
                 if layer.colorBlend != nil { try reserve(output) }
@@ -1550,7 +1901,7 @@ private struct Graph {
             if (reducedArtwork || batch != nil), let renderer = surfaceRenderer,
                !linearMeshes, !bloom.hdr, cacheable, material.caption == nil {
                 rendered = try artworkCache.place(rendered, index: index, transform: transform,
-                                                   source: material.texture.first, renderer: renderer,
+                                                   source: stillSource, renderer: renderer,
                                                    modulation: Vector(tint.x, tint.y, tint.z, alpha), filtered: reducedArtwork)
                 if let batch, let texture = artworkCache.texture(for: rendered, index: index),
                    batch.append(texture, transform: .init(translationX: rendered.extent.minX, y: rendered.extent.minY),
@@ -1624,6 +1975,7 @@ private final class Layer {
     let brightness: Track
     let material: Material?
     let usesLayerResolution: Bool
+    var plainPassthrough = false
     let adjustable: Bool
     private(set) var transparentComposition = false
     private(set) var implicitBarBackdrop = false
@@ -1671,6 +2023,16 @@ private final class Layer {
               origin?.isConstant != false, (origin?.at(0).z ?? 0) == 0, angles.isConstant else { return false }
         let rotation = angles.at(0)
         return rotation.x == 0 && rotation.y == 0
+    }
+
+    var depthIndependentPlane: Bool {
+        guard let material, let state = material.imageState, !state.testsDepth, !state.writesDepth,
+              colorBlend == nil, !material.readsCanvas, material.programs.isEmpty, !perspective,
+              !castsShadow, reflection == 0, additionalMaterials.isEmpty, puppet == nil,
+              effects.allSatisfy({ $0.independentOfCanvas && $0.referenceID == nil }) else { return false }
+        if let mesh { return mesh.imagePlaneSize != nil }
+        guard case .normal = blend else { return false }
+        return effects.isEmpty && !isText && particles == nil
     }
 
     var canJoinPlaneBatch: Bool {
@@ -1753,17 +2115,27 @@ private final class Layer {
             descriptor = try resources.json(path)
         } else { descriptor = [:] }
         let direct = object["model"] as? String
-        imagePuppet = descriptor["puppet"] is String
-        localImageOpacity = object["image"] is String && !imagePuppet && direct == nil
+        var flatMaterial: String?
         if let path = descriptor["puppet"] as? String ?? direct, path.lowercased().hasSuffix(".mdl") {
-            let data = try resources.archive.data(at: path)
-            guard data.count <= puppetBudget else { throw SceneDrawingError.budget("puppet data") }
-            puppetBudget -= data.count
-            puppet = try ScenePuppet(data: data, object: object, bindings: bindings)
+            do {
+                let data = try resources.archive.data(at: path)
+                guard data.count <= puppetBudget else { throw SceneDrawingError.budget("puppet data") }
+                puppetBudget -= data.count
+                puppet = try ScenePuppet(data: data, object: object, bindings: bindings)
+            } catch SceneInputError.missing where direct == nil && descriptor["material"] is String &&
+                    object.present("animationlayers") == nil &&
+                    descriptor.keys.allSatisfy({ ["autosize", "cropoffset", "material", "puppet"].contains($0) }) {
+                // Some image exports retain an unused rig path after the
+                // artist removes the rig. Keep the authored flat artwork.
+                flatMaterial = descriptor["material"] as? String
+                puppet = nil
+            }
         } else {
             try object.rejectActive(["animationlayers"])
             puppet = nil
         }
+        imagePuppet = descriptor["puppet"] is String && puppet != nil
+        localImageOpacity = object["image"] is String && !imagePuppet && direct == nil
         if let puppet {
             let override = object["material"] as? String ?? descriptor["material"] as? String
             model = puppet.mesh
@@ -1793,8 +2165,16 @@ private final class Layer {
         } else if let particles {
             material = particles.material
         } else if let image = object["image"] as? String {
-            let source = try resources.material(image, bindings: bindings, instance: object["instance"] as? Object,
-                                                imageLayer: true)
+            // Only the ordinary still projection can use the extra level.
+            // Check resolved effects, including the visibility rules used at load time.
+            let source = try resources.material(flatMaterial ?? image, bindings: bindings, instance: object["instance"] as? Object,
+                                                imageLayer: true, allowAuthoredMip: effects.isEmpty && !self.perspective)
+            if source.readsCanvas, source.programs.isEmpty, descriptor["passthrough"] as? Bool == true,
+               descriptor["fullscreen"] as? Bool == true || adjustable, effects.isEmpty,
+               object.keys.allSatisfy({ ["id", "name", "parent", "image", "disablepropagation", "parallaxDepth",
+                                         "size", "origin", "angles", "scale", "visible", "castshadow"].contains($0) }) {
+                plainPassthrough = true
+            }
             if source.readsCanvas, source.programs.isEmpty,
                try bindings.scalar(object, "copybackground", 1) == 0 || effects.first?.generatesAudioBars == true {
                 // Keep the local quad transparent when a generator is disabled.

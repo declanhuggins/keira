@@ -168,11 +168,6 @@ struct InspectorView: View {
             )
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            if project.kind == .web {
-              WebWallpaperAccessView(store: store, project: project)
-                .id(project.entryURL)
-            }
-
             WallpaperPropertiesSection(store: store, project: project)
               .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -504,6 +499,8 @@ struct WallpaperPropertiesSection: View {
         WallpaperPresentationEditor(
           presentation: presentationBinding,
           projectKind: project.kind,
+          defaultScaling: store.settings.scaling,
+          defaultMuted: store.settings.muteAudio,
           project: project
         )
 
@@ -1045,6 +1042,8 @@ struct InspectorSection<Content: View>: View {
 struct WallpaperPresentationEditor: View {
   @Binding var presentation: WallpaperPresentation
   let projectKind: WallpaperKind
+  var defaultScaling: WallpaperScaling = .fill
+  var defaultMuted = true
   var project: WallpaperProject? = nil
   @State private var showsFilterGallery = false
   @State private var showsColorOptions = false
@@ -1052,6 +1051,17 @@ struct WallpaperPresentationEditor: View {
   var body: some View {
     VStack(spacing: 11) {
       if supportsMediaControls {
+        HStack {
+          presentationLabel("Audio", systemImage: "speaker.wave.2")
+          Spacer()
+          Picker("Audio", selection: $presentation.muteOverride) {
+            Text(defaultMuted ? "Default (Muted)" : "Default (Sound On)").tag(nil as Bool?)
+            Text("Sound On").tag(false as Bool?)
+            Text("Muted").tag(true as Bool?)
+          }
+          .labelsHidden()
+          .fixedSize()
+        }
         presentationSlider(
           "Volume",
           systemImage: "speaker.wave.2",
@@ -1075,9 +1085,18 @@ struct WallpaperPresentationEditor: View {
       HStack {
         presentationLabel("Scaling", systemImage: "aspectratio")
         Spacer()
-        Picker("Scaling", selection: $presentation.scaling) {
+        Picker("Scaling", selection: Binding<WallpaperScaling?>(
+          get: { presentation.inheritsScaling == true ? nil : presentation.scaling },
+          set: { selection in
+            var value = presentation
+            value.inheritsScaling = selection == nil ? true : nil
+            value.scaling = selection ?? defaultScaling
+            presentation = value
+          }
+        )) {
+          Text("Default (\(defaultScaling.title))").tag(nil as WallpaperScaling?)
           ForEach(WallpaperScaling.allCases) { scaling in
-            Text(scaling.title).tag(scaling)
+            Text(scaling.title).tag(Optional(scaling))
           }
         }
         .labelsHidden()
@@ -1396,7 +1415,7 @@ private struct WallpaperPropertyEditor: View {
     case .combo:
       Picker(selection: comboIndexBinding) {
         ForEach(property.options.indices, id: \.self) { index in
-          Text(property.options[index].label).tag(index)
+          WallpaperText(property.options[index].label, kind: .properties).tag(index)
         }
       } label: {
         propertyTitleView

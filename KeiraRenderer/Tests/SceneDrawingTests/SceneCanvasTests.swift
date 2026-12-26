@@ -21,6 +21,28 @@ final class SceneCanvasTests: XCTestCase {
         return bytes
     }
 
+    func testSpriteTargetReuseDistinguishesAbsentAndZeroRefraction() throws {
+        let renderer = try makeRenderer()
+        let stream = renderer.stream
+        let pass = try SpritePass(stream: stream)
+        let sprite = CIImage(color: .white).cropped(to: rect)
+        for gain: Double? in [nil, 0] {
+            _ = try renderer.renderFrame(consumingQueue: stream.queue) {
+                let canvas = try renderer.flatten(CIImage(color: .red).cropped(to: rect), bounds: rect, asCanvas: true)
+                let input = try XCTUnwrap(stream.texture(for: canvas))
+                let batch = pass.batch(rect, over: canvas, normalMap: nil, refraction: gain, budget: ParticleFrameBudget())
+                try batch.append(sprite, .identity, .white, 1, .normal)
+                let result = try pass.draw(batch, over: canvas, normalMap: nil, refraction: gain)
+                // A zero-displacement refractive material still reads backdrop color.
+                let output = try XCTUnwrap(stream.texture(for: result))
+                XCTAssertEqual(input === output, gain == nil)
+                stream.finishCanvas(result)
+                return result
+            }
+            try stream.synchronize()
+        }
+    }
+
     func testOrderedCanvasHasCorrectPlacementAndDoesNotPublishACrop() throws {
         let renderer = try makeRenderer()
         let stream = renderer.stream
@@ -106,6 +128,28 @@ final class SceneCanvasTests: XCTestCase {
             XCTAssertEqual(fitted[offset + 3], 255)
         }
         XCTAssertEqual(try row(.clear, fitted: true), try row(.clear, fitted: false))
+    }
+
+    func testFittedEffectCompressedHorizontallyKeepsVerticalDetail() throws {
+        let renderer = try makeRenderer()
+        let batch = try XCTUnwrap(renderer.canvas?.batch(renderer: renderer, bounds: rect, clear: .zero))
+        let result = try renderer.renderFrame(consumingQueue: renderer.stream.queue) {
+            let stripe = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 7, width: 16, height: 2))
+            let art = stripe.composited(over: CIImage(color: .black).cropped(to: rect))
+            let image = try renderer.flatten(art, bounds: rect)
+            let texture = try XCTUnwrap(renderer.texture(for: image))
+            let placement = CGAffineTransform(translationX: 3.25, y: 0).scaledBy(x: 0.5625, y: 1)
+            XCTAssertTrue(batch.append(texture, transform: placement, footprint: 16.0 / 9,
+                                       sampling: SceneLayerSampling(), clip: rect, fittedEffect: true))
+            var canvas = CIImage(color: .clear).cropped(to: rect)
+            try batch.flush(over: &canvas)
+            return canvas
+        }
+        let pixels = samples(result, renderer)
+        XCTAssertEqual(pixels[(7 * 16 + 8) * 4], 255)
+        XCTAssertEqual(pixels[(8 * 16 + 8) * 4], 255)
+        XCTAssertEqual(pixels[(6 * 16 + 8) * 4], 0)
+        XCTAssertEqual(pixels[(9 * 16 + 8) * 4], 0)
     }
 
     func testDirectWarpRetainsHighlightRange() throws {
@@ -213,6 +257,20 @@ extension SceneCanvasTests {
         XCTAssertEqual(try render(black), [0, 0, 0, 128])
         XCTAssertEqual(try render(nil), [128, 128, 128, 128])
         XCTAssertEqual(try render(white, write: true), [255, 255, 255, 255])
+    }
+
+    func testStockNitroLeavesBothSidesOfTheThresholdBandUnchanged() throws {
+        let renderer = try makeRenderer()
+        let input = CIImage(color: CIColor(red: 0.5, green: 0, blue: 0, alpha: 0.5)).cropped(to: rect)
+        let frame = WorkshopFrame(rect: rect, values: ["bounds": Vector(0.3, 0.25, 0, 0)],
+                                  time: 1, pointer: .zero)
+        for color in [CIColor.black, .white] {
+            let image = try renderer.renderFrame {
+                try renderer.nitro(input, noise: CIImage(color: color).cropped(to: rect), mask: nil,
+                                   frame: frame, writeAlpha: false, blend: 22)
+            }
+            XCTAssertEqual(Array(samples(image, renderer).prefix(4)), [64, 0, 0, 128])
+        }
     }
 }
 

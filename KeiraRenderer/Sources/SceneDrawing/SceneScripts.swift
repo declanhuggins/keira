@@ -318,7 +318,11 @@ final class SceneScripts {
         textureLayers.contains(layer)
     }
 
-    init(properties: [String: String], previous: SceneScripts?) {
+    init(properties: [String: String], previous: SceneScripts?, allowInitialHold: Bool = false) {
+        // Only a new scene with saved-value playback can present its base
+        // tracks before the first successful script tick. Replacing a graph
+        // must still validate its new properties on the first attempt.
+        canHoldFrame = allowInitialHold && previous == nil
         previousBindings = previous?.bindings ?? []
         heldFrames = previous?.heldFrames ?? 0
         previousLayers = previous?.layers
@@ -506,10 +510,10 @@ final class SceneScripts {
             }
             states = evaluated
         } catch SceneDrawingError.budget("SceneScript execution") where budget.missedDeadline &&
-                    canHoldFrame && !rewind && lastSize == size && changed.isEmpty {
-            // Wall time also includes descheduling under load. Discard this
-            // tick's staged writes, keep the last complete state, and allow
-            // one normal evaluation on the next tick. Never retry in-frame.
+                    canHoldFrame && !rewind && (lastTime == nil || (lastSize == size && changed.isEmpty)) {
+            // Wall time includes descheduling. Discard all staged writes.
+            // Keep initial properties pending, or retain the last completed
+            // state during playback. Never retry in-frame or hold twice.
             canHoldFrame = false
             heldFrames &+= 1
             return

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 import CoreImage
+import SceneInput
 
 /// Explicit, fixed image operations shared by stock and packaged effects.
 /// Sampler roles are determined by the operation, never by an authored graph.
@@ -107,9 +108,16 @@ struct WorkshopFilter {
         }
 
         referenceID = sourceID
+        if kind == .nitro, textures[1] == nil, sourceID == nil {
+            do { textures[1] = try resources.image("util/clouds_256") }
+            catch SceneInputError.missing { } // Preserve procedural noise for standalone scenes.
+        }
         let swapped = [.nitro, .contrastbasedsharpness, .dotmatrixmobilefix, .depthmap].contains(kind)
-        mask = textures[swapped ? 2 : 1]
-        map = textures[swapped ? 1 : 2]
+        // Stock refraction stores the normal in slot 1 and coverage in
+        // slot 2. Older converted single-map layouts only populate slot 2.
+        let mapFirst = swapped || (kind == .refraction && textures[1] != nil)
+        mask = textures[mapFirst ? 2 : 1]
+        map = textures[mapFirst ? 1 : 2]
         if map != nil, ![.refraction, .nitro, .periodicshake, .contrastbasedsharpness,
                           .dotmatrixmobilefix, .depthmap, .lightbloom].contains(kind) {
             throw SceneDrawingError.unsupported("image filter map")
@@ -133,6 +141,7 @@ struct WorkshopFilter {
                  "colorhigh", "colorlow", "framecolor", "incolor", "outcolor", "fillcolor",
                  "shadingtinthigh", "shadingtintlow":
                 width = 3
+            case "center" where kind == .swing: width = 1
             case "speed" where kind == .nitro: width = 4
             case "scale" where [.audioresponsiveoscilloscope, .audioline, .dotmatrixmobilefix].contains(kind): width = 1
             case "cornerweights": width = 4
@@ -147,7 +156,9 @@ struct WorkshopFilter {
             tracks[key] = try bindings.track(values, key, .zero, count: width)
         }
         self.tracks = tracks
-        if kind == .lensdistorsion, Set(tracks.keys) == MetalWorkshopLens.fields {
+        if kind == .swing {
+            lens = try resources.surfaceRenderer()
+        } else if kind == .lensdistorsion, Set(tracks.keys) == MetalWorkshopLens.fields {
             guard Set(flags.keys).isSubset(of: ["TYPE", "INVERT"]),
                   flags.values.allSatisfy({ $0 == 0 || $0 == 1 }) else {
                 throw SceneDrawingError.unsupported("lens mode")
@@ -156,7 +167,7 @@ struct WorkshopFilter {
         } else {
             lens = nil
         }
-        if usesProjectedNoise { _ = try resources.surfaceRenderer() }
+        if usesProjectedNoise || (kind == .nitro && map != nil) { _ = try resources.surfaceRenderer() }
     }
 
     func apply(to input: CIImage, time: Double, pointer: CGPoint, pointerActive: Bool = true,
@@ -174,12 +185,25 @@ struct WorkshopFilter {
         if let ripple {
             return try ripple.apply(input, frame: frame, active: pointerActive, pressed: pointerDown, collision: mask)
         }
+        if kind == .swing, let lens {
+            return try lens.swing(input, frame: frame, flags: flags, mask: mask)
+        }
         if let lens {
             return try lens.workshopLens(input, frame: frame, flags: flags, mask: mask)
         }
-        if kind == .nitro, let renderer, renderer.texture(for: input) != nil, let noise, map == nil,
-           referenceID == nil, box.origin == .zero, box == box.integral {
-            return try renderer.nitro(input, noise: noise, mask: mask, frame: frame, writeAlpha: (flags["WRITEALPHA"] ?? 0) > 0)
+        if kind == .refraction, let renderer, let map, referenceID == nil,
+           renderer.texture(for: input) != nil, renderer.stream.texture(for: canvas) != nil,
+           box.origin == .zero, box == box.integral, !map.isAnimated, mask?.isAnimated != true,
+           let water = try renderer.refract(input, over: canvas, frame: frame, map: map, mask: mask) {
+            return water
+        }
+        if kind == .nitro, let renderer, let noise = map?.frame(at: time) ?? noise,
+           referenceID == nil, box.origin == .zero, box == box.integral,
+           map != nil || renderer.texture(for: input) != nil {
+            return try renderer.nitro(input, noise: noise, mask: mask, frame: frame,
+                                      writeAlpha: (flags["WRITEALPHA"] ?? 0) > 0,
+                                      blend: map == nil ? nil : flags["BLENDMODE"] ?? 22,
+                                      animated: map?.isAnimated == true)
         }
         let result: CIImage
         if let referenceID, previousLayers[referenceID] == nil {
@@ -209,7 +233,7 @@ struct WorkshopFilter {
         case .fadeout:
             let lifetime = frame.scalar("ageinseconds", 1).clamped(to: 0.001...432_000)
             result = input.tint(.white, alpha: max(0, 1 - time / lifetime))
-        case .transform, .skew, .irismovement, .swing, .refraction, .periodicshake, .depthmap:
+        case .transform, .skew, .irismovement, .refraction, .periodicshake, .depthmap:
             result = try warp(input, frame: frame, canvas: canvas, map: map?.frame(at: time) ?? noise)
         case .layeredblur, .pyramidbloom, .lightbloom:
             result = bloom(input, frame: frame, sourceMask: map?.frame(at: time))

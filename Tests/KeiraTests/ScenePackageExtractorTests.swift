@@ -157,17 +157,16 @@ final class ScenePackageExtractorTests: XCTestCase {
         }
     }
 
-    func testReadsCurrentPKGV0023Container() throws {
-        var data = makePackage([("scene.json", Data("{}".utf8))])
-        let versionOffset = 4
-        data.replaceSubrange(versionOffset ..< versionOffset + 8, with: Data("PKGV0023".utf8))
-
+    func testReadsRecentPackageTables() throws {
         let sandbox = try makeSandbox()
         defer { try? FileManager.default.removeItem(at: sandbox) }
         let packageURL = sandbox.appendingPathComponent("scene.pkg")
-        try data.write(to: packageURL)
-
-        XCTAssertEqual(try ScenePackageExtractor().entries(in: packageURL).map(\.path), ["scene.json"])
+        for version in ["PKGV0023", "PKGV0024", "PKGV0025"] {
+            var data = makePackage([("scene.json", Data("{}".utf8))])
+            data.replaceSubrange(4..<12, with: Data(version.utf8))
+            try data.write(to: packageURL)
+            XCTAssertEqual(try ScenePackageExtractor().entries(in: packageURL).map(\.path), ["scene.json"])
+        }
     }
 
     func testPackedEditorKeepsAssetsAndBindingsThroughSteamUpdateAndReopen() throws {

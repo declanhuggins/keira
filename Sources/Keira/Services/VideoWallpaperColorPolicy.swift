@@ -73,7 +73,9 @@ enum VideoWallpaperColorPolicy {
         extensions[primariesKey] = kCVImageBufferColorPrimaries_ITU_R_709_2
         extensions[transferKey] = kCMFormatDescriptionTransferFunction_sRGB
         if untagged {
-            extensions[matrixKey] = max(size.width, size.height) <= 1024
+            // Untagged desktop previews switch at the SD scan-line limit,
+            // even for a narrow portrait or a very wide cropped movie.
+            extensions[matrixKey] = size.height <= 576
                 ? kCVImageBufferYCbCrMatrix_ITU_R_601_4
                 : kCVImageBufferYCbCrMatrix_ITU_R_709_2
         }

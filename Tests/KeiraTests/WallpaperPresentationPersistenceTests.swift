@@ -3,6 +3,33 @@ import XCTest
 @testable import Keira
 
 final class WallpaperPresentationPersistenceTests: XCTestCase {
+    func testPlaybackOverridesAreIndependentAndSurviveReload() throws {
+        try withTemporaryDirectory { root in
+            let persistence = WallpaperPresentationPersistence(fileURL: root.appendingPathComponent("presentation.json"))
+            var inherited = WallpaperPresentation.inheriting(scale: .fill)
+            inherited.brightness = 0.25
+            var sound = inherited
+            sound.muteOverride = false
+            var pinned = WallpaperPresentation(scaling: .fill)
+            pinned.muteOverride = true
+            try persistence.save(["default": inherited, "sound": sound, "pinned": pinned])
+            let values = try persistence.load()
+            let ordinary = try XCTUnwrap(values["default"]).resolved(scale: .fit)
+            XCTAssertEqual(ordinary.scaling, .fit)
+            XCTAssertEqual(ordinary.brightness, 0.25)
+            XCTAssertTrue(ordinary.audioMuted(defaultMuted: true))
+            XCTAssertFalse(ordinary.audioMuted(defaultMuted: false))
+            var audible = try XCTUnwrap(values["sound"]).resolved(scale: .fit)
+            XCTAssertFalse(audible.audioMuted(defaultMuted: true))
+            XCTAssertEqual(audible.scaling, .fit)
+            audible.audioVolume = 0
+            XCTAssertTrue(audible.audioMuted(defaultMuted: false))
+            let silent = try XCTUnwrap(values["pinned"]).resolved(scale: .fit)
+            XCTAssertEqual(silent.scaling, .fill)
+            XCTAssertTrue(silent.audioMuted(defaultMuted: false))
+        }
+    }
+
     func testMissingFileLoadsEmptyAndRoundTripsPerWallpaperValues() throws {
         try withTemporaryDirectory { root in
             let persistence = WallpaperPresentationPersistence(

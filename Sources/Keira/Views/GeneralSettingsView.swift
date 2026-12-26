@@ -15,7 +15,7 @@ struct GeneralSettingsView: View {
               get: { store.launchesAtLogin },
               set: { store.setLaunchesAtLogin($0) }
             ))
-          Toggle("Hide Keira in the Dock", isOn: $settings.hidesDockIcon)
+          Toggle("Hide Dock icon", isOn: $settings.hidesDockIcon)
           SettingsSegments(title: "Appearance", selection: $settings.appearance) {
             ForEach(ApplicationAppearance.allCases, id: \.self) { appearance in
               Text(appearance.title).tag(appearance)
@@ -33,7 +33,7 @@ struct GeneralSettingsView: View {
             isOn: $settings.appliesWallpaperOnSelection
           )
           .help(
-            "Single-click applies immediately when enabled. Double-click always applies a wallpaper."
+            "Double-click always applies a wallpaper."
           )
           Toggle(
             "Show macOS wallpapers",

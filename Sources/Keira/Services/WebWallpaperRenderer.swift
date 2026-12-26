@@ -1061,6 +1061,75 @@ final class WebWallpaperRenderer: NSObject, WallpaperRenderer {
         // Keep the declared font size and line height. Only replace the UA
         // code font, at zero specificity and before author styles.
         if (typeof document !== 'undefined' && document.addEventListener) {
+          // Kinetic text often measures its line boxes while parsing. Install
+          // local substitutes before those measurements. Later author faces
+          // take priority, and no font URL needs network or file access.
+          if (typeof MutationObserver === 'function') {
+            const installFaces = () => {
+              if (!document.head) return;
+              observer.disconnect();
+              const faces = document.createElement('style');
+              // Bahnschrift keeps its advances across weights. Windows
+              // measurements of the same numeral run at 80px were 379px
+              // condensed and 431px normal. Helvetica Neue Condensed Bold
+              // also keeps the weight and punctuation height of the narrow
+              // face. Keep DIN Alternate for the regular width.
+              faces.textContent = `
+                @font-face {
+                  font-family: Bahnschrift;
+                  font-weight: 600 900;
+                  font-stretch: condensed;
+                  src: local("HelveticaNeue-CondensedBold"), local("DINAlternate-Bold"), local("AvenirNextCondensed-DemiBold");
+                  size-adjust: 94%;
+                  ascent-override: 84%;
+                  descent-override: 25%;
+                }
+                @font-face {
+                  font-family: Bahnschrift;
+                  font-weight: 100 500;
+                  font-stretch: condensed;
+                  src: local("AvenirNextCondensed-Medium");
+                  size-adjust: 97%;
+                  ascent-override: 84%;
+                  descent-override: 23%;
+                }
+                @font-face {
+                  font-family: Bahnschrift;
+                  font-weight: 600 900;
+                  src: local("DINAlternate-Bold"), local("HelveticaNeue-Bold");
+                  size-adjust: 106%;
+                  ascent-override: 83%;
+                  descent-override: 25%;
+                }
+                @font-face {
+                  font-family: Bahnschrift;
+                  font-weight: 100 500;
+                  src: local("HelveticaNeue-Medium");
+                  size-adjust: 94%;
+                  ascent-override: 84%;
+                  descent-override: 25%;
+                }
+                @font-face {
+                  font-family: Bahnschrift;
+                  font-weight: 100 900;
+                  font-stretch: condensed normal;
+                  src: local("Bahnschrift");
+                }
+                @font-face {
+                  font-family: Consolas;
+                  src: local("Menlo-Regular");
+                  size-adjust: 91.32%;
+                }
+                @font-face {
+                  font-family: Consolas;
+                  src: local("Consolas");
+                }`;
+              document.head.prepend(faces);
+            };
+            const observer = new MutationObserver(installFaces);
+            observer.observe(document, {childList: true, subtree: true});
+            installFaces();
+          }
           document.addEventListener('DOMContentLoaded', () => {
             if (!document.head || !document.querySelector('pre,code,kbd,samp')) return;
             const style = document.createElement('style');
@@ -1756,12 +1825,16 @@ final class WebWallpaperRenderer: NSObject, WallpaperRenderer {
               return;
             }
 
-            if (lastFrameTimestamp !== null && timestamp - lastFrameTimestamp + 0.25 < frameInterval) {
+            // WebKit reports whole milliseconds on some displays. At 30 fps,
+            // 33, 33, 34 ms is a valid sequence. Carry fractional time forward
+            // without trying to catch up after a genuinely missed callback.
+            const due = lastFrameTimestamp === null ? timestamp : lastFrameTimestamp + frameInterval;
+            if (timestamp + 0.75 < due) {
               schedule();
               return;
             }
 
-            lastFrameTimestamp = timestamp;
+            lastFrameTimestamp = timestamp < due + 1 ? due : timestamp;
             const callbackHandles = Array.from(callbacks.keys());
             for (const handle of callbackHandles) {
               if (paused) {

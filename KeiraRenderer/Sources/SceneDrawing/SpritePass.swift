@@ -60,6 +60,8 @@ final class SpriteBatch {
     /// Only decoded, unmodified artwork can survive across frames. A
     /// CIImage may also refer to live video or an intermediate render pass.
     var immutableSource: CIImage?
+    var clampRefraction = false
+    var decodedSource: CIImage?
 
     init(_ bounds: CGRect, budget: ParticleFrameBudget = ParticleFrameBudget()) {
         self.bounds = bounds
@@ -133,7 +135,11 @@ final class SpriteBatch {
     func append(_ source: Source, _ matrix: CGAffineTransform, _ tint: Vector,
                 _ opacity: Double, tile: SIMD4<Float> = SIMD4(0, 0, 1, 1), edges: SIMD2<Float> = .zero,
                 endDelta: SIMD2<Double>? = nil, transition: SIMD4<Float> = .zero) throws -> Bool {
-        let page = source.page
+        // Vertex placement uses logical dimensions, while the texture
+        // sampler reads normalized UVs. Avoid expanding a decoded mip into
+        // a full sheet just to shrink it again for a small particle.
+        let immutable = source.page === immutableSource
+        let page = immutable ? (decodedSource ?? source.page) : source.page
         let add = source.additive
         let width = source.size.x, height = source.size.y
         let x0 = matrix.tx + matrix.a * source.origin.x + matrix.c * source.origin.y
@@ -183,7 +189,7 @@ final class SpriteBatch {
         try budget.draw(area: fill, startsRun: startsRun)
         if startsRun {
             sourcePixels += area
-            runs.append(Run(source: page, additive: add, immutable: page === immutableSource, start: instances.count))
+            runs.append(Run(source: page, additive: add, immutable: immutable, start: instances.count))
         }
         let axes = SIMD4(Float(ax), Float(ay), Float(bx), Float(by))
         let params = endDelta.map { SIMD2<Float>($0) } ?? edges
@@ -246,7 +252,7 @@ final class SpritePass {
         additive = try gpu.makeRenderPipelineState(descriptor: description)
     }
 
-    func batch(_ bounds: CGRect, over background: CIImage, normalMap: CIImage?, refraction: Double,
+    func batch(_ bounds: CGRect, over background: CIImage, normalMap: CIImage?, refraction: Double?,
                budget: ParticleFrameBudget) -> SpriteBatch {
         let result = SpriteBatch(bounds, budget: budget)
         result.bursts = bursts
@@ -256,7 +262,7 @@ final class SpritePass {
         return result
     }
 
-    func draw(_ batch: SpriteBatch, over background: CIImage, normalMap: CIImage?, refraction: Double) throws -> CIImage {
+    func draw(_ batch: SpriteBatch, over background: CIImage, normalMap: CIImage?, refraction: Double?) throws -> CIImage {
         let output: MTLTexture
         if !batch.instances.isEmpty {
             output = try drawPage(batch, over: background, normalMap: normalMap, refraction: refraction)
@@ -273,7 +279,7 @@ final class SpritePass {
     }
 
     private func drawPage(_ batch: SpriteBatch, over background: CIImage, normalMap: CIImage?,
-                          refraction: Double) throws -> MTLTexture {
+                          refraction: Double?) throws -> MTLTexture {
         if uploadGeneration != stream.generation {
             uploads.removeAll()
             cachedBytes = 0
@@ -296,7 +302,7 @@ final class SpritePass {
         // Reuse a sole-owner render target only when no sprite, normal
         // map or refraction pass needs to sample its earlier contents.
         var target = batch.intermediate
-        if target == nil, refraction == 0, normalMap !== background,
+        if target == nil, refraction == nil, normalMap !== background,
            !batch.runs.contains(where: { $0.source === background }),
            background.extent == batch.bounds, let previous = stream.takeCanvas(background),
            previous.pixelFormat == .rgba16Float, previous.usage.contains([.renderTarget, .shaderRead]),
@@ -365,7 +371,7 @@ final class SpritePass {
         }
         let output = try target ?? upload(background, copy: true)
         let textures = try batch.runs.map { try upload($0.source, immutable: $0.immutable) }
-        let backdrop = try refraction != 0 ? upload(background) : textures[0]
+        let backdrop = try refraction != nil ? upload(background) : textures[0]
         let normals = try normalMap.map { try upload($0) } ?? textures[0]
         let descriptor = MTLRenderPassDescriptor()
         descriptor.colorAttachments[0].texture = output
@@ -380,9 +386,10 @@ final class SpritePass {
         encoder.setVertexBytes(&scale, length: MemoryLayout<SIMD2<Float>>.stride, index: 1)
         for (index, run) in batch.runs.enumerated() {
             let end = index + 1 < batch.runs.count ? batch.runs[index + 1].start : batch.instances.count
-            var params = SIMD2(Float(run.source === batch.firstTexture ? refraction : 0),
-                               run.additive ? -1 : 0)
-            encoder.setFragmentBytes(&params, length: MemoryLayout<SIMD2<Float>>.stride, index: 0)
+            let refractive = run.source === batch.firstTexture && refraction != nil
+            var params = SIMD4<Float>(normalMap == nil ? 0 : Float(refraction ?? 0), run.additive ? -1 : 0,
+                                      refractive ? 1 : 0, batch.clampRefraction && !run.additive ? 1 : 0)
+            encoder.setFragmentBytes(&params, length: MemoryLayout<SIMD4<Float>>.stride, index: 0)
             encoder.setRenderPipelineState(run.additive ? additive : normal)
             encoder.setFragmentTexture(textures[index], index: 0)
             encoder.setVertexBuffer(buffer, offset: run.start * MemoryLayout<SpriteBatch.Instance>.stride, index: 0)
@@ -401,7 +408,7 @@ final class SpritePass {
     struct Sprite { float4 axes, pos, color, tile, transition; };
     struct Vertex {
         float4 pos [[position]]; float2 uv; float4 color;
-        float2 edges [[flat]]; float4 tile [[flat]]; float4 transition [[flat]];
+        float2 edges [[flat]]; float4 tile [[flat]]; float4 transition [[flat]]; float4 directions [[flat]];
     };
     vertex Vertex placeSprite(uint v [[vertex_id]], uint i [[instance_id]], device const Sprite *data [[buffer(0)]],
                               constant float2 &scale [[buffer(1)]]) {
@@ -416,12 +423,14 @@ final class SpritePass {
             s.tile.x = 0;
         }
         float2 ndc = pixel * scale - 1;
+        float2 right = s.axes.xy / max(length(s.axes.xy), 1e-6f);
+        float2 up = s.axes.zw / max(length(s.axes.zw), 1e-6f);
         return {float4(ndc.x,-ndc.y,0,1),mix(s.tile.xy,s.tile.zw,local),s.color,s.pos.zw,
-                ribbon ? float4(0,0,1,1) : s.tile, s.transition};
+                ribbon ? float4(0,0,1,1) : s.tile, s.transition, float4(right,up)};
     }
     fragment float4 shadeSprite(Vertex v [[stage_in]], texture2d<float> color [[texture(0)]],
                                 texture2d<float> scene [[texture(1)]], texture2d<float> normals [[texture(2)]],
-                                constant float2 &params [[buffer(0)]]) {
+                                constant float4 &params [[buffer(0)]]) {
         float strength = params.x;
         constexpr sampler s(address::clamp_to_edge, filter::linear);
         constexpr sampler filtered(address::clamp_to_edge, filter::linear, mip_filter::linear);
@@ -454,12 +463,26 @@ final class SpritePass {
             float coverage = mask * v.color.a;
             return float4(v.color.rgb * mask * coverage, saturate(coverage));
         }
-        if (strength != 0) {
+        if (params.z != 0) {
             float2 uv = v.pos.xy / float2(scene.get_width(),scene.get_height());
-            float2 shift = (normals.sample(s,v.uv).rg * 2 - 1) * strength * 0.015;
-            tex.rgb = scene.sample(s,uv+shift).rgb * tex.a;
+            if (strength != 0) {
+                // Particle normal maps store XY in AG and the displacement
+                // mask in R. Undo Core Image premultiplication before decoding.
+                float4 packed = normals.sample(s,v.uv);
+                float2 maskY = packed.rg / max(packed.a, 1e-6f);
+                float2 n = float2(packed.a,maskY.y) * 2 - 1;
+                // The map points down in texture space, up on the canvas.
+                float2 offset = v.directions.xy * n.x - v.directions.zw * n.y;
+                uv += offset * (strength * maskY.x * v.color.a);
+            }
+            // The sprite modulates the refracted scene even without a normal map.
+            tex.rgb *= scene.sample(s,uv).rgb;
         }
-        return float4(tex.rgb * v.color.rgb, tex.a) * v.color.a;
+        float3 rgb = tex.rgb * v.color.rgb;
+        // Clamp the unpremultiplied SDR result after refraction and tint,
+        // before applying particle opacity and source-over blending.
+        if (params.z != 0 && params.w != 0) rgb = min(rgb, tex.aaa);
+        return float4(rgb, tex.a) * v.color.a;
     }
     """
 }

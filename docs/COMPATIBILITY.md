@@ -8,7 +8,7 @@ ships with Keira. The experimental Lock Screen extension requires a separate bui
 ## What can be implemented cleanly
 
 - Wallpaper Engine video projects use AVFoundation on macOS. Desktop and
-  independent preview playback can also prepare a local WebM or MKV through
+  independent preview playback can also prepare local WebM, MKV and WMV projects through
   an installed Homebrew FFmpeg. [Loose video import](LOCAL_VIDEO.md) saves a
   playable project copy. For existing projects, the public screen saver,
   system image and native Lock Screen still use the original media or a
@@ -29,7 +29,8 @@ ships with Keira. The experimental Lock Screen extension requires a separate bui
 - Desktop video startup prepares a source-resolution still independently of
   motion, including paused startup after sign-in. Desktop playback and its
   startup poster use an in-memory sRGB description for local H.264 video
-  with no color tags or a recognized SDR BT.601 or BT.709 matrix. Coded
+  with no color tags or a recognized SDR BT.601 or BT.709 matrix. Untagged
+  movies use BT.601 through 576 coded rows and BT.709 above that. Coded
   matrices and video range are preserved. HDR, wide-gamut, custom gamma
   and ICC-tagged sources retain their native descriptions. Source files
   are unchanged. Default Apple Aerial selection
@@ -41,8 +42,8 @@ ships with Keira. The experimental Lock Screen extension requires a separate bui
   those ExtensionKit processes as desktop wallpaper, so Keira does not load,
   execute, catalogue, or present the `.appex` screen saver bundles. Generic
   executable Application wallpapers remain blocked.
-- Web projects run as local HTML, CSS, and JavaScript. Default preformatted code uses Windows console cell widths when possible. Author font declarations take priority. The bridge delivers authored property metadata and defaults on load, then sends changed values, including the author's slider bounds and combo options for changed controls.
-- `project.json`, preview media, user-property definitions, the local Workshop directory structure, and known PKGV0001–PKGV0024 container tables can be read without launching Wallpaper Engine.
+- Web projects run as local HTML, CSS, and JavaScript. Default preformatted code uses Windows console cell widths when possible. For missing Bahnschrift, the host uses local substitutes including Helvetica Neue Condensed Bold for bold condensed text and DIN Alternate for bold normal-width text. Missing Consolas falls back to Menlo. Glyph shapes and wrapping can differ. Author font declarations take priority. The bridge delivers authored property metadata and defaults on load, then sends changed values, including the author's slider bounds and combo options for changed controls.
+- `project.json`, preview media, user-property definitions, the local Workshop directory structure, and known PKGV0001–PKGV0025 container tables can be read without launching Wallpaper Engine.
 - macOS desktop windows, a shared or independently assigned Image/Video/Web wallpaper across connected displays, display-local pause/stop policies, and hardware-aware video playback are implemented independently of the Scene renderer. Scene playback uses one first-party helper per assigned display.
 - macOS 26+ can host Keira media through the private wallpaper extension after
   the user selects a Keira item once in Wallpaper Settings and enables Show as
@@ -86,7 +87,7 @@ build. Shared assets and Workshop content remain user-owned inputs.
 | Path deformation | 2D strips support stretch, fixed length and reveal for flat image layers and rasterized text. This is limited to layers outside perspective, puppet and composition passes. Reveal feathering, per-character and per-word layout, non-parent path following and animated curve points are pending. |
 | Particle paths | Reads typed path connections, emits along the linked curve and supports exact or additive path motion and path force on primary particle systems. Stationary curves reuse their transformed samples, and force queries skip distant blocks of segments. Nested per-particle child systems and full operator parity still need verification. |
 | Animation | **Time of day** samples supported property timelines using the local clock. Opt-in SceneScript supports `engine.animate` with numeric and vector values. Global timelines, model animation state machines and their new SceneScript APIs are pending. |
-| Wallpaper settings | The inspector displays authored titles, descriptions, dividers, local layout images and explicit group ends. Author-supplied translations use the macOS preferred language and fall back to English. Web wallpapers also receive the language code in `applyGeneralProperties`. |
+| Wallpaper settings | The inspector displays authored titles, descriptions, dividers, local layout images and explicit group ends. Author-supplied translations use the macOS preferred language and fall back to English. Optional property translation includes menu choices. English translation can reuse the English half of a bilingual heading. Web wallpapers also receive the language code in `applyGeneralProperties`. |
 | Other 3D and puppet features | 2.9 sprite layers, additional model blending, SSAO, PCSS, directional volumetrics, soft particles, blend trees and puppet appearances still need playback support. |
 
 Keira's loader was checked against the two stock effect previews and all three stock particle path previews from Steam build 27291223. The effect shaders translated from GLSL to MSL with masks enabled and disabled. Final Metal playback and visual parity still need a WindowServer and Metal-enabled session. See [Wallpaper Engine's 2.9 changelog](https://steamdb.info/patchnotes/27291223/).

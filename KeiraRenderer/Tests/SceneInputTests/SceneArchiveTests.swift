@@ -41,6 +41,8 @@ final class SceneArchiveTests: XCTestCase {
     func testPackageValidatesEvenUnrequestedEntries() throws {
         let dir = try FixtureDirectory()
         let good = ("scene.json", Data("{}".utf8))
+        let latest = try dir.write("scene.pkg", package([good], version: "PKGV0025"))
+        XCTAssertEqual(try SceneArchive(manifestURL: latest).sceneData(), good.1)
         let header = words(8) + Data("PKGV0001".utf8)
         let entry = header + words(1, 1)
         let invalid: [Data] = [
@@ -48,7 +50,8 @@ final class SceneArchiveTests: XCTestCase {
             package([good, ("SCENE.JSON", Data())]),
             package([good, ("root\\file", Data()), ("ROOT/file", Data())]),
             package([good, ("é", Data()), ("e\u{301}", Data())]),
-            package([good], version: "PKGV0025"),
+            package([good], version: "PKGV0026"),
+            package([good, ("../escape", Data())], version: "PKGV0025"),
             package([good], version: "PKGV0000"),
             package([good, ("extra", Data([1]))]).dropLast(),
             package([good]).prefix(13),

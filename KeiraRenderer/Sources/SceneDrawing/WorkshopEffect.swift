@@ -378,7 +378,13 @@ enum WorkshopEffect {
         case "proceduralnoise":
             guard keys.isSuperset(of: ["Color high", "Color low", "Thresholds", "Magnitude", "Opacity",
                                        "Scale", "animationspeed"]),
-                  pass.textures.count <= 4, pass.textures.prefix(3).allSatisfy({ $0 is NSNull || $0 as? String == "" })
+                  pass.textures.count <= 4, pass.textures.enumerated().allSatisfy({ slot, item in
+                      if item is NSNull || item as? String == "" { return true }
+                      guard let path = item as? String else { return false }
+                      // WorkshopFilter validates the layer reference in slot 3
+                      // and samples the local coverage mask in slot 1.
+                      return slot == 3 || (slot == 1 && !path.lowercased().hasPrefix("_rt_"))
+                  })
             else { return nil }
             let fractals: Set<String> = ["Fractals", "Fractal influence", "Fractal scaling"]
             if keys.isDisjoint(with: fractals), keys.isSuperset(of: ["Gradient", "Exponent", "Offset", "Seed"]) {
@@ -421,6 +427,17 @@ enum WorkshopEffect {
         case "blurradialgaussian":
             guard let center = values["center"], let scale = values["scale"] else { return nil }
             return ("radialblur", ["center": center, "radius": scale])
+        case "":
+            // Older localized exports replace every character of both
+            // filenames with underscores. Match the complete bar layout.
+            guard keys == ["ui_browse_properties_scheme_color", "ui_editor_properties_opacity",
+                           "栏的上下限", "栏的条数", "栏的间距"],
+                  Set(pass.flags.keys) == ["RESOLUTION"], pass.textures.isEmpty else { return nil }
+            values["Bar Color"] = values.removeValue(forKey: "ui_browse_properties_scheme_color")
+            values["Bar Bounds"] = values.removeValue(forKey: "栏的上下限")
+            values["Bar Count"] = values.removeValue(forKey: "栏的条数")
+            values["Bar Spacing"] = values.removeValue(forKey: "栏的间距")
+            return ("audiobars", values)
         case "simpleaudiobars":
             guard keys.contains("Bar Color"), !keys.isDisjoint(with: ["Bar Bounds", "Lower/Upper Bar Bounds",
                                                                       "ui_editor_properties_opacity"]),

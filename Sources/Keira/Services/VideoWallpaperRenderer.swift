@@ -75,9 +75,9 @@ final class VideoWallpaperRenderer: WallpaperRenderer {
         }
 
         let ext = url.pathExtension.lowercased()
-        let matroska = MatroskaPlayback.extensions.contains(ext)
+        let prepareContainer = LocalVideoPlayback.Container(extension: ext) != nil
         guard Self.isSupportedSource(url),
-              Self.supportedVideoExtensions.contains(ext) || (matroska && (try? MatroskaPlayback.openMovie(url)) != nil) else {
+              Self.supportedVideoExtensions.contains(ext) || (prepareContainer && (try? LocalVideoPlayback.openMovie(url)) != nil) else {
             if playerView.showFallback() {
                 return
             }
@@ -92,18 +92,18 @@ final class VideoWallpaperRenderer: WallpaperRenderer {
 
         self.player = player
         observePlayback(player: player, sourceURL: url)
-        preparingContainer = matroska
+        preparingContainer = prepareContainer
         playbackAssetTask = Task { [weak self] in
             let playbackURL: URL
             do {
-                playbackURL = matroska ? try await MatroskaPlayback.shared.playableURL(url) : url
+                playbackURL = prepareContainer ? try await LocalVideoPlayback.shared.playableURL(url) : url
             } catch {
                 guard !Task.isCancelled else { return }
                 self?.handlePlaybackFailure(error)
                 return
             }
             guard !Task.isCancelled else { return }
-            if matroska {
+            if prepareContainer {
                 self?.preparingContainer = false
                 self?.preparePoster(from: playbackURL, timeout: posterPreparationTimeout, loader: posterFrameLoader)
                 if let self { self.armFirstFrameReadinessDeadlineIfNeeded(generation: self.playbackReadinessGeneration) }
@@ -120,7 +120,7 @@ final class VideoWallpaperRenderer: WallpaperRenderer {
                 player.rate = Float(self.playbackRate)
             }
         }
-        if !matroska {
+        if !prepareContainer {
             preparePoster(from: url, timeout: posterPreparationTimeout, loader: posterFrameLoader)
         }
     }

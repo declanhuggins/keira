@@ -3,12 +3,18 @@ import SwiftUI
 extension View {
   @ViewBuilder
   func keiraTopScrollEdgeEffect(isEnabled: Bool) -> some View {
-    if #available(macOS 26.0, *), isEnabled {
-      scrollEdgeEffectStyle(.soft, for: .top)
+    if #available(macOS 26.0, *) {
+      // Changing view identity here resets the inspector's scroll position
+      // and all of its task-backed controls when switching window modes.
+      scrollEdgeEffectStyle(isEnabled ? .soft : nil, for: .top)
     } else {
       self
     }
   }
+}
+
+extension EnvironmentValues {
+  @Entry var sidebarHasDetachedToolbar = false
 }
 
 /// Sample both masks at fixed window heights. A glyph crossing the edge
@@ -16,17 +22,22 @@ extension View {
 enum SidebarRowEdge {
   static let height = LibraryShellMetrics.unifiedToolbarHeight
 
-  static func interval(top: CGFloat, height rowHeight: CGFloat) -> ClosedRange<CGFloat> {
+  // The detached toolbar hides the first 52 points. Keep the soft portion
+  // of the gradient in the visible strip before the first section heading.
+  static func bottom(detached: Bool) -> CGFloat { detached ? height + 13 : height }
+
+  static func interval(top: CGFloat, height rowHeight: CGFloat, detached: Bool = false) -> ClosedRange<CGFloat> {
     let length = max(1, rowHeight)
-    return (-top / length)...((height - top) / length)
+    let start = detached ? height - 13 : 0
+    return ((start - top) / length)...((bottom(detached: detached) - top) / length)
   }
 
-  static func mask(top: CGFloat, height rowHeight: CGFloat, softened: Bool) -> LinearGradient {
-    let range = interval(top: top, height: rowHeight)
+  static func mask(top: CGFloat, height rowHeight: CGFloat, softened: Bool, detached: Bool) -> LinearGradient {
+    let range = interval(top: top, height: rowHeight, detached: detached)
     return LinearGradient(
       stops: softened
         ? [.init(color: .clear, location: 0),
-           .init(color: .white.opacity(0.1), location: 0.50),
+           .init(color: .white.opacity(detached ? 0 : 0.1), location: 0.50),
            .init(color: .white.opacity(0.58), location: 0.70),
            .init(color: .white.opacity(0.38), location: 0.80),
            .init(color: .clear, location: 0.97)]
@@ -42,25 +53,34 @@ enum SidebarRowEdge {
 
 extension View {
   func sidebarRowEdgeEffect() -> some View {
+    modifier(SidebarRowEdgeModifier())
+  }
+}
+
+private struct SidebarRowEdgeModifier: ViewModifier {
+  @Environment(\.sidebarHasDetachedToolbar) private var detached
+
+  func body(content: Content) -> some View {
+    let bottom = SidebarRowEdge.bottom(detached: detached)
     // List cells have separate hosting roots. Use the window coordinate
     // space so the gradient stays put as rows scroll through it.
-    mask {
+    return content.mask {
       GeometryReader { proxy in
         let top = proxy.frame(in: .global).minY
-        if top >= SidebarRowEdge.height {
+        if top >= bottom {
           Color.white
         } else {
-          SidebarRowEdge.mask(top: top, height: proxy.size.height, softened: false)
+          SidebarRowEdge.mask(top: top, height: proxy.size.height, softened: false, detached: detached)
         }
       }
     }
     .overlay {
       GeometryReader { proxy in
         let top = proxy.frame(in: .global).minY
-        if top < SidebarRowEdge.height {
-          self.frame(width: proxy.size.width, height: proxy.size.height)
+        if top < bottom {
+          content.frame(width: proxy.size.width, height: proxy.size.height)
             .blur(radius: 1.7)
-            .mask(SidebarRowEdge.mask(top: top, height: proxy.size.height, softened: true))
+            .mask(SidebarRowEdge.mask(top: top, height: proxy.size.height, softened: true, detached: detached))
         }
       }
       .allowsHitTesting(false)

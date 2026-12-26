@@ -14,6 +14,9 @@ enum FragmentImageMaterial {
             } == true) {
             return try motion(shader, passes: passes, resources: resources, bindings: bindings)
         }
+        if let coastal = try CoastalMaterial.resolve(shader, passes: passes, resources: resources, bindings: bindings) {
+            return coastal
+        }
         let parts = shader.split(separator: "/", omittingEmptySubsequences: false)
         guard parts.first == "workshop", parts.last == "tint" || parts.last == "custom_tint" else { return nil }
         let scrolling = parts.last == "custom_tint"
@@ -48,7 +51,16 @@ enum FragmentImageMaterial {
                                     "alpha": parameters["Alpha"] ?? 1]
             let plan = try FragmentPlan(scrollTint, parameters: settings, bindings: bindings)
             var material = try Material(texture: resources.image(path))
-            material.programs = [try MaterialStep(fixed: plan, textures: [:], resources: resources)]
+            if material.texture.solidWhite, let gain = settings["bright"] as? NSNumber,
+               settings["sx"] is NSNumber, settings["sy"] is NSNumber {
+                // Keep the live color and opacity tracks on the draw. No
+                // intermediate scrolling surface is needed for a solid bar.
+                material.brightness = gain.doubleValue
+                material.tintTrack = try bindings.track(settings, "color", .white, count: 3)
+                material.alphaTrack = try bindings.track(settings, "alpha", .white)
+            } else {
+                material.programs = [try MaterialStep(fixed: plan, textures: [:], resources: resources)]
+            }
             return material
         }
         guard flags.count == 1, let version = flags.keys.first, version.lowercased() == "version",

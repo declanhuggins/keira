@@ -105,6 +105,40 @@ final class MeshColorTransferTests: XCTestCase {
         for (a, b) in zip(reference, try render(ordered: true)) { XCTAssertLessThanOrEqual(abs(Int(a) - Int(b)), 1) }
     }
 
+    func testLitPlanesResolveOverTheExistingDisplayCanvas() throws {
+        try requireMeshOutput()
+        let queue = try commands()
+        let stream = try SceneCommands(queue: queue)
+        let display = try XCTUnwrap(CGColorSpace(name: CGColorSpace.extendedSRGB))
+        let target = try texture(queue, 8, 5)
+        let backdrop = try XCTUnwrap(CIImage(mtlTexture: target, options: [.colorSpace: display]))
+        let size = backdrop.extent.size
+        let plane = try SceneMesh.plane(size: size, anchor: .zero)
+        let pass = try MeshPass(meshes: [plane], stream: stream)
+        let color = CIImage(color: CIColor(red: 1, green: 0, blue: 0, alpha: 0.5)).cropped(to: backdrop.extent)
+        let draw = MeshDraw(index: 0, transform: matrix_identity_float4x4, perspective: false, color: color,
+                            normals: nil, emissive: nil, lighting: true, roughness: 0.7, metalness: 0,
+                            emission: 0, reflection: 0, castsShadow: false, imageLighting: .parallel)
+        var blue = [Float16](repeating: 0, count: 8 * 5 * 4)
+        for i in stride(from: 0, to: blue.count, by: 4) {
+            blue[i + 2] = 1
+            blue[i + 3] = 1
+        }
+        target.replace(region: MTLRegionMake2D(0, 0, 8, 5), mipmapLevel: 0, withBytes: &blue, bytesPerRow: 64)
+        _ = try stream.frame(consumingQueue: queue) {
+            stream.registerCanvas(backdrop, texture: target)
+            let image = try pass.render([draw], size: size, lights: [], background: backdrop,
+                                        ambient: .white, focalLength: 16, displayBlending: true)
+            XCTAssertTrue(stream.texture(for: image) === target)
+        }
+        try stream.synchronize()
+        var pixel = [Float16](repeating: 0, count: 4)
+        target.getBytes(&pixel, bytesPerRow: 8, from: MTLRegionMake2D(4, 2, 1, 1), mipmapLevel: 0)
+        for (actual, expected) in zip(pixel, [0.5, 0, 0.5, 1]) {
+            XCTAssertEqual(Double(actual), expected, accuracy: 0.002)
+        }
+    }
+
     func testLargeFlatPuppetsContinueAnExclusiveCanvasAndKeepDepthTests() throws {
         try requireMeshOutput()
         let queue = try commands()

@@ -11,7 +11,7 @@ final class LayerColorBlendTests: XCTestCase {
     private let size = CGSize(width: 64, height: 32)
 
     private func scene(mode: Any, amount: Double = 1, copiesBackground: Bool = true,
-                       count: Int = 1) throws -> SceneComposition {
+                       count: Int = 1, overlaySize: String = "16 12", hdr: Bool = false) throws -> SceneComposition {
         guard MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("Requires Metal") }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -21,11 +21,15 @@ final class LayerColorBlendTests: XCTestCase {
         try context.writePNGRepresentation(of: image, to: root.appendingPathComponent("white.png"),
                                            format: .RGBA8, colorSpace: colorSpace)
         let base: Object = ["image": "white.png", "size": "64 32", "color": "0 0 1"]
-        let overlay: Object = ["image": "white.png", "size": "16 12", "origin": "8 8",
+        let overlay: Object = ["image": "white.png", "size": overlaySize, "origin": "8 8",
                                "alignment": "bottomleft", "color": "1 0 0", "alpha": amount,
                                "copybackground": copiesBackground, "colorBlendMode": mode]
-        let data: Object = ["objects": [base] + Array(repeating: overlay, count: count),
-                            "general": ["orthogonalprojection": ["width": 64, "height": 32]]]
+        var general: Object = ["orthogonalprojection": ["width": 64, "height": 32]]
+        if hdr {
+            general["bloomhdr"] = true
+            general["bloom"] = false
+        }
+        let data: Object = ["objects": [base] + Array(repeating: overlay, count: count), "general": general]
         let url = root.appendingPathComponent("scene.json")
         try JSONSerialization.data(withJSONObject: data).write(to: url)
         return try SceneComposition(archive: SceneArchive(manifestURL: url))
@@ -49,6 +53,23 @@ final class LayerColorBlendTests: XCTestCase {
         XCTAssertEqual(try sample(screen, y: 26), [0, 0, 255, 255])
     }
 
+    func testSmallBlendTilesKeepPlacementAndDoNotConsumeFullFramePasses() throws {
+        // HDR bypasses the SDR tile batch. The remaining graph still needs
+        // to account for the pixels visited by the blend compute pass.
+        let layer = try scene(mode: 7, amount: 0.5, overlaySize: "8 4", hdr: true)
+        let full = try scene(mode: 7, amount: 0.5, hdr: true)
+        let overlap = try sample(full)
+        let outside = try sample(full, x: 30)
+        XCTAssertNotEqual(overlap, outside)
+        XCTAssertEqual(try sample(layer), overlap)
+        XCTAssertEqual(try sample(layer, x: 7), outside)
+        XCTAssertEqual(try sample(layer, x: 16), outside)
+        XCTAssertEqual(try sample(layer, y: 12), outside)
+        let graph = try scene(mode: 7, count: 26, overlaySize: "8 4", hdr: true)
+        let hd = CGSize(width: 1920, height: 1080)
+        XCTAssertEqual(try graph.frame(at: 0, size: hd, pointer: nil).extent.size, hd)
+    }
+
     func testModesRebuildFromPropertiesAndInvalidUpdatesDoNotReplaceFrame() throws {
         let bound = try scene(mode: ["user": "mode", "value": 0], copiesBackground: false)
         XCTAssertTrue(bound.isStatic)
@@ -70,7 +91,7 @@ extension LayerColorBlendTests {
     func testWorkLimitOnlyRetriesScalablePixelBudgets() throws {
         let hd = CGSize(width: 1920, height: 1080)
         let next = CGSize(width: 1536, height: 864)
-        for key in ["framebuffer memory", "effect textures"] {
+        for key in ["framebuffer memory", "effect textures", "particle fill", "model texture samples"] {
             let error = SceneDrawingError.budget(key)
             XCTAssertEqual(SceneComposition.smallerSurface(hd, after: error), next)
             let display = CGSize(width: 3600, height: 2338)
@@ -87,7 +108,9 @@ extension LayerColorBlendTests {
             }
             XCTAssertNil(SceneComposition.smallerSurface(size, after: error))
         }
-        for key in ["objects", "layer effects", "SceneScript execution", "text memory", "surface"] {
+        for key in ["objects", "layer effects", "SceneScript execution", "text memory", "surface",
+                    "particle simulation", "particle batches", "active particles",
+                    "model texture size", "model texture filtering"] {
             XCTAssertNil(SceneComposition.smallerSurface(hd, after: SceneDrawingError.budget(key)))
         }
         XCTAssertNil(SceneComposition.smallerSurface(hd, after: SceneDrawingError.invalid("effect textures")))

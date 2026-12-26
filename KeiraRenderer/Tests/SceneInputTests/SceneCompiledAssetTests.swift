@@ -61,6 +61,66 @@ final class SceneCompiledAssetTests: XCTestCase {
         XCTAssertThrowsError(try archive.visual(at: "small", decodedByteLimit: 8))
     }
 
+    func testOptionalAuthoredMipPreservesTransparencyWithinBothBudgets() throws {
+        let directory = try FixtureDirectory()
+        let archive = try SceneArchive(manifestURL: directory.write("scene.json", "{}"))
+        func level(_ side: Int, alpha: CGFloat) throws -> Data {
+            let pixels = try XCTUnwrap(CGContext(data: nil, width: side, height: side, bitsPerComponent: 8,
+                                                 bytesPerRow: side * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            pixels.setFillColor(red: 1, green: 0, blue: 0, alpha: alpha)
+            pixels.fill(CGRect(x: 0, y: 0, width: side, height: side))
+            let bytes = NSMutableData()
+            let png = try XCTUnwrap(CGImageDestinationCreateWithData(bytes, "public.png" as CFString, 1, nil))
+            CGImageDestinationAddImage(png, try XCTUnwrap(pixels.makeImage()), nil)
+            XCTAssertTrue(CGImageDestinationFinalize(png))
+            return words(UInt32(side), UInt32(side), 0, 0, UInt32(bytes.length)) + (bytes as Data)
+        }
+        var file = Data("TEXV0005\0TEXI0001\0".utf8) + words(0, 2, 64, 64, 64, 64, 0)
+        file += Data("TEXB0003\0".utf8) + words(1, 13, 2)
+        file += try level(64, alpha: 0.75)
+        file += try level(32, alpha: 0.25)
+        try directory.write("window.tex", file)
+        func load(_ total: Int, _ extra: Int) throws -> SceneTextureFrames {
+            guard case let .texture(frames) = try archive.visual(at: "window", decodedByteLimit: total,
+                                                                 additionalMipLimit: extra) else {
+                throw SceneInputError.malformed("expected a still")
+            }
+            return frames
+        }
+        let full = 64 * 64 * 4, half = 32 * 32 * 4
+        // A loose scene has no estimate for subsequent required resources.
+        XCTAssertEqual(archive.suggestedTextureDivisor(for: full + half), 1)
+        XCTAssertFalse(archive.canReserveMipBytes(half, within: full + half))
+        let packed = package([("scene.json", Data("{}".utf8)), ("window.tex", file)])
+        let bundled = try SceneArchive(manifestURL: directory.write("scene.pkg", packed))
+        XCTAssertTrue(bundled.canReserveMipBytes(half, within: full + half))
+        XCTAssertFalse(bundled.canReserveMipBytes(half, within: full + half - 1))
+        XCTAssertNil(try load(full + half, half - 1).halfSizeImage)
+        XCTAssertNil(try load(full + half - 1, half).halfSizeImage)
+        let result = try load(full + half, half)
+        XCTAssertEqual(result.images.count, 1)
+        XCTAssertEqual(result.images.first?.width, 64)
+        let mip = try XCTUnwrap(result.halfSizeImage)
+        XCTAssertEqual(mip.width, 32)
+        let bytes = try XCTUnwrap(mip.dataProvider?.data) as Data
+        XCTAssertEqual(Int(bytes[3]), 64, accuracy: 1)
+
+        // An odd level rounds down on each successive mip. Keep the
+        // unrounded dimensions for positioning the layer on the canvas.
+        var odd = Data("TEXV0005\0TEXI0001\0".utf8) + words(0, 2, 128, 128, 65, 65, 0)
+        odd += Data("TEXB0003\0".utf8) + words(1, 13, 2)
+        odd += try level(65, alpha: 0.75)
+        odd += try level(32, alpha: 0.25)
+        try directory.write("odd.tex", odd)
+        guard case let .texture(frames) = try archive.visual(at: "odd", additionalMipLimit: half) else {
+            return XCTFail("Expected a still")
+        }
+        XCTAssertEqual(frames.logicalSize, CGSize(width: 65, height: 65))
+        XCTAssertEqual(frames.halfSizeImage?.width, 32)
+        XCTAssertEqual(frames.halfSizeImage?.height, 32)
+    }
+
     func testPackageBudgetPreflightAndThumbnailPreserveAlphaAndLogicalSize() throws {
         let directory = try FixtureDirectory()
         let width = 1025, height = 1024

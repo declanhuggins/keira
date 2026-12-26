@@ -91,6 +91,53 @@ final class ParticleMotionTests: XCTestCase {
         }
     }
 
+    func testExportedRandomOpacityDefaultsEachEndpointIndependently() throws {
+        func sample(_ bounds: Object) throws -> Int {
+            let initializer = bounds.merging(["name": "alpharandom"]) { $1 }
+            let scene = try scene(initializers: [initializer], exported: true)
+            return red(try render(scene, at: 0), 50, 40)
+        }
+        let random = try sample([:])
+        XCTAssertGreaterThan(random, 0)
+        XCTAssertLessThan(random, 255)
+        XCTAssertEqual(random, try sample(["min": 0, "max": 1]))
+        XCTAssertEqual(try sample(["min": 0.2]), try sample(["min": 0.2, "max": 1]))
+        XCTAssertEqual(try sample(["max": 0.4]), try sample(["min": 0, "max": 0.4]))
+        XCTAssertEqual(red(try render(scene(exported: true), at: 0), 50, 40), 255)
+    }
+
+    func testRefractedParticleBoostsTheBackdropBeforeSDRClamping() throws {
+        let gray = CIImage(color: CIColor(red: 0.4, green: 0.4, blue: 0.4))
+            .cropped(to: CGRect(x: 0, y: 0, width: 16, height: 16))
+        try context.writePNGRepresentation(of: gray, to: folder.appending(path: "blue.png"), format: .RGBA8,
+                                           colorSpace: XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)))
+        func sample(_ gain: Double) throws -> Int {
+            let pass: Object = ["shader": "genericparticle", "textures": ["white.png"],
+                                "blending": "translucent", "combos": ["REFRACT": 1],
+                                "constantshadervalues": ["overbright": gain]]
+            try JSONSerialization.data(withJSONObject: ["passes": [pass]])
+                .write(to: folder.appending(path: "snow.json"))
+            let graph = try scene(initializers: [["name": "alpharandom", "min": 0.5, "max": 0.5]],
+                                  material: "snow.json", exported: true)
+            return red(try render(graph, at: 0), 50, 40)
+        }
+        // 40% gray under a half-transparent white sprite. The second
+        // boost saturates the source before blending back with gray.
+        XCTAssertEqual(try sample(1.5), 128, accuracy: 2)
+        XCTAssertEqual(try sample(3), 179, accuracy: 2)
+    }
+
+    func testExportedOverlappingAlphaFadeCombinesBothActiveLanes() throws {
+        let project = try scene(initializers: [["name": "alpharandom", "min": 0.5, "max": 0.5]],
+                                operators: [["name": "alphafade", "fadeintime": 0.5, "fadeouttime": 0]],
+                                exported: true)
+        // At one eighth of the lifetime the desktop fade is 1.75. Once
+        // fade-in ends only the original fade-out curve contributes.
+        for (time, value) in [(0.5, 223), (1.0, 96), (1.5, 112), (3.0, 32)] {
+            XCTAssertEqual(red(try render(project, at: time), 50, 40), value, accuracy: 1)
+        }
+    }
+
     func testOverlappingAlphaFadeUsesAuthoredFadeOutDuration() throws {
         let project = try scene(initializers: [["name": "alpharandom", "min": 0.5]],
                                 operators: [["name": "alphafade", "fadeintime": 0.6, "fadeouttime": 0.1]])
@@ -110,7 +157,7 @@ final class ParticleMotionTests: XCTestCase {
         Int(pixels[4 * (y * 100 + x)])
     }
 
-    func testPositionAlphaAndSizeOscillationUseParticleAgeAndRadians() throws {
+    func testPositionAlphaAndSizeOscillationUseParticleAge() throws {
         let shared: Object = ["frequencymin": 2 * Double.pi, "phasemin": 0, "phasemax": 0]
         func wave(_ name: String, _ low: Double, _ high: Double) -> Object {
             shared.merging(["name": name, "scalemin": low, "scalemax": high, "mask": "1 0 0"]) { $1 }
@@ -121,8 +168,7 @@ final class ParticleMotionTests: XCTestCase {
         ], emitter: delayed)
         XCTAssertEqual(red(try render(project, at: 0.25), 50, 40), 0)
         let crest = try render(project, at: 0.75)
-        XCTAssertEqual(red(crest, 62, 40), 255)
-        XCTAssertEqual(red(crest, 68, 40), 255)
+        XCTAssertGreaterThan(red(crest, 62, 40), 64)
         XCTAssertEqual(red(crest, 50, 40), 0)
         let trough = try render(project, at: 1.25)
         XCTAssertEqual(red(trough, 38, 40), 64, accuracy: 2)
@@ -130,16 +176,39 @@ final class ParticleMotionTests: XCTestCase {
         XCTAssertEqual(try render(project, at: 0.75), crest)
     }
 
-    func testAlphaOscillationKeepsFullCrestWhenOnlyTroughIsAuthored() throws {
-        var wave: Object = ["name": "oscillatealpha", "scalemin": 0.2, "frequencymin": 2 * Double.pi,
-                            "phasemin": 0, "phasemax": 0]
-        let implicit = try scene(operators: [wave])
-        for (time, level) in [(0.0, 153), (0.25, 255), (0.75, 51)] {
-            XCTAssertEqual(red(try render(implicit, at: time), 50, 40), level, accuracy: 1)
+    func testAlphaAndSizeOscillatorsPickStablePeaksAndShiftInSeconds() throws {
+        for target in [ParticleOscillator.Target.alpha, .size] {
+            var wave: Object = ["scalemin": 0.2, "scalemax": 1, "frequencymin": Double.pi / 2,
+                                "phasemin": 1, "phasemax": 1]
+            let oscillator = try ParticleOscillator(target, item: wave, bindings: Bindings([:]))
+            func sample(_ oscillator: ParticleOscillator, seed: UInt64, age: Double) -> Double {
+                var random = ParticleRandom(state: seed)
+                var value = ParticleModulation()
+                oscillator.apply(to: &value, age: age, moving: false, random: &random)
+                return target == .alpha ? value.alpha : value.size
+            }
+
+            // A one-second offset at pi/2 radians per second starts at the peak.
+            let peaks = (1...1024).map { sample(oscillator, seed: UInt64($0), age: 0) }
+            XCTAssertEqual(peaks.reduce(0, +) / Double(peaks.count), 0.6, accuracy: 0.02)
+            XCTAssertLessThan(try XCTUnwrap(peaks.min()), 0.22)
+            XCTAssertGreaterThan(try XCTUnwrap(peaks.max()), 0.98)
+            for (index, peak) in peaks.prefix(32).enumerated() {
+                let seed = UInt64(index + 1)
+                XCTAssertEqual(sample(oscillator, seed: seed, age: 1), (0.2 + peak) * 0.5, accuracy: 1e-9)
+                XCTAssertEqual(sample(oscillator, seed: seed, age: 2), 0.2, accuracy: 1e-9)
+                XCTAssertEqual(sample(oscillator, seed: seed, age: 4), peak, accuracy: 1e-9)
+            }
+
+            if target == .alpha {
+                wave["scalemax"] = nil
+                let implicit = try ParticleOscillator(target, item: wave, bindings: Bindings([:]))
+                XCTAssertEqual(sample(implicit, seed: 1, age: 0), peaks[0])
+            }
+            wave["scalemax"] = 0.2
+            let constant = try ParticleOscillator(target, item: wave, bindings: Bindings([:]))
+            XCTAssertEqual(sample(constant, seed: 1, age: 0), 0.2)
         }
-        wave["scalemax"] = 0.2
-        let constant = try scene(operators: [wave])
-        XCTAssertEqual(red(try render(constant, at: 0.25), 50, 40), 51, accuracy: 1)
     }
 
     func testPositionOscillationTravelsAnEllipseAndPreservesDepthPhase() throws {
@@ -204,6 +273,32 @@ final class ParticleMotionTests: XCTestCase {
         XCTAssertEqual(red(try render(directed, at: 1), 50, 20), 255)
         let mixed = try scene(initializers: [gust, ["name": "velocityrandom", "min": "10 0 0"]], operators: movement)
         XCTAssertEqual(red(try render(mixed, at: 1), 60, 20), 255)
+    }
+
+    func testExportedGustSpeedIsIndependentOfLifetime() throws {
+        let gust: Object = ["name": "turbulentvelocityrandom", "scale": 0, "speedmin": 20, "speedmax": 20]
+        for duration in [3, 5] {
+            let life: Object = ["name": "lifetimerandom", "min": duration, "max": duration]
+            let plume = try scene(initializers: [life, gust], operators: [["name": "movement"]], exported: true)
+            let frame = try render(plume, at: 1)
+            XCTAssertEqual(red(frame, 50, 20), 255)
+            XCTAssertEqual(red(frame, 50, 31), 0)
+        }
+    }
+
+    func testExportedPickerShiftsColorChangeBeforeTinting() throws {
+        let change: Object = ["name": "colorchange", "startvalue": "1 0.75 0", "endvalue": "1 0 0", "endtime": 0.6]
+        let graph = try scene(operators: [change], material: "white.png",
+                              overrides: ["colorn": "0.8 0.6 0.1"], exported: true)
+        // The initial color moves to the picker and the final hue moves
+        // by the same amount, retaining the picker's saturation and value.
+        for (time, green) in [(0.0, 92), (1.2, 54), (2.5, 15)] {
+            let frame = try render(graph, at: time)
+            let offset = (40 * 100 + 50) * 4
+            XCTAssertEqual(Int(frame[offset]), 163, accuracy: 2)
+            XCTAssertEqual(Int(frame[offset + 1]), green, accuracy: 2)
+            XCTAssertEqual(Int(frame[offset + 2]), 3, accuracy: 2)
+        }
     }
 
     func testZeroRadiusConeKeepsHeadingAndSign() throws {
@@ -278,6 +373,181 @@ final class ParticleMotionTests: XCTestCase {
         XCTAssertEqual(red(try render(prewarmed, at: 0), 70, 40), 255, accuracy: 1)
     }
 
+    func testDesktopPreRollRunsBeforePlaybackRate() throws {
+        let graph = try scene(initializers: [["name": "velocityrandom", "min": "10 0 0"]],
+                              operators: [["name": "movement"]],
+                              emitter: ["name": "sphererandom", "rate": 0.5, "distancemax": 0],
+                              overrides: ["rate": 0.25], exported: true, warmup: 3)
+        // The first birth is already one second old. The next two scene
+        // seconds advance the particle by only half a simulation second.
+        XCTAssertEqual(red(try render(graph, at: 0), 60, 40), 255)
+        XCTAssertEqual(red(try render(graph, at: 2), 65, 40), 255)
+    }
+
+    func testExportedGustPreRollAndIndependentChildSharePlaybackClock() throws {
+        let gust: Object = ["name": "turbulentvelocityrandom", "scale": 0, "speedmin": 10, "speedmax": 10]
+        let spec: Object = [
+            "material": "white.png", "starttime": 3,
+            "emitter": [["name": "boxrandom", "rate": 2]],
+            "initializer": [["name": "lifetimerandom", "min": 10] as Object, gust],
+            "operator": [["name": "movement"]]
+        ]
+        let url = folder.appending(path: "parent.json")
+        var parent = spec
+        parent["children"] = [["name": "child.json", "origin": "30 0 0"]]
+        try JSONSerialization.data(withJSONObject: spec).write(to: folder.appending(path: "child.json"))
+        try JSONSerialization.data(withJSONObject: parent).write(to: url)
+        let system = try SpriteSystem("parent.json", layer: ["instanceoverride": ["rate": 0.4]],
+                                      resources: SceneResources(SceneArchive(manifestURL: url)),
+                                      bindings: Bindings([:]), exported: true)
+        for (time, count, top) in [(0.0, 6, 25.0), (2.5, 8, 35.0)] {
+            var canvas = CIImage(color: .black).cropped(to: CGRect(x: -10, y: -10, width: 100, height: 100))
+            var centers: [CGPoint] = []
+            _ = try system.draw(system.material.texture.first, time: time, transform: .identity, blend: .normal,
+                                canvas: &canvas, sink: { source, placement, _, _, _ in
+                let rect = source.extent.applying(placement)
+                centers.append(CGPoint(x: rect.midX, y: rect.midY))
+            })
+            for x in [0.0, 30.0] {
+                let heights = centers.filter { abs($0.x - x) < 1e-5 }.map(\.y)
+                XCTAssertEqual(heights.count, count)
+                XCTAssertEqual(try XCTUnwrap(heights.max()), top, accuracy: 1e-5)
+            }
+        }
+    }
+
+    func testExportedInstanceSpeedScalesGravityAndLaunchVelocity() throws {
+        let velocity: Object = ["name": "velocityrandom", "min": "10 0 0"]
+        let movement: Object = ["name": "movement", "gravity": "20 0 0"]
+        let graph = try scene(initializers: [velocity], operators: [movement], overrides: ["speed": 0.25], exported: true)
+        // At t=2, v*t + a*t²/2 is 60. The layer scales all of it to 15.
+        let pixels = try render(graph, at: 2)
+        XCTAssertEqual(red(pixels, 65, 40), 255)
+        XCTAssertEqual(red(pixels, 95, 40), 0)
+    }
+
+    func testExportedSlowTrailHasNoImplicitMinimumLength() throws {
+        let renderer: Object = ["length": 0.007, "maxlength": 3]
+        let bindings = try Bindings([:])
+        let trail = try SpriteTrail(renderer, bindings: bindings, exported: true)
+        for (speed, expected) in [(0.0, 0.0), (30, 0.21), (100, 0.7), (200, 1.4), (700, 3.0)] {
+            XCTAssertEqual(trail.stretch(at: speed), expected, accuracy: 1e-6)
+        }
+        let limited = renderer.merging(["minlength": 0.5]) { $1 }
+        XCTAssertEqual(try SpriteTrail(limited, bindings: bindings, exported: true).stretch(at: 30), 0.5)
+        XCTAssertEqual(try SpriteTrail(renderer, bindings: bindings).stretch(at: 30), 1)
+    }
+
+    func testExportedSizeChangeScalesBothDiameterAndOperatorRange() throws {
+        let ramp: Object = ["name": "sizechange", "starttime": 0.5]
+        func width(_ size: Double, _ operators: [Object], time: Double = 0) throws -> Int {
+            let graph = try scene(initializers: [["name": "sizerandom", "min": 16]], operators: operators,
+                                  overrides: ["size": size], exported: true)
+            let pixels = try render(graph, at: time)
+            return (0..<100).filter { red(pixels, $0, 40) > 127 }.count
+        }
+        XCTAssertEqual(try width(0.5, []), 8)
+        XCTAssertEqual(try width(0.5, [ramp]), 4)
+        XCTAssertEqual(try width(2, []), 32)
+        XCTAssertEqual(try width(2, [ramp]), 64)
+        // Three seconds into a four-second life the ramp is halfway
+        // from full size to its default end value of zero.
+        XCTAssertEqual(try width(2, [ramp], time: 3), 32)
+        XCTAssertEqual(try width(2, [ramp.merging(["endvalue": 1]) { $1 }], time: 3), 64)
+    }
+
+    func testExportedAlphaAndColorChangesDefaultToZeroAtEnd() throws {
+        for name in ["alphachange", "colorchange"] {
+            let graph = try scene(operators: [["name": name, "starttime": 0.5]], overrides: ["alpha": 0.5],
+                                  exported: true)
+            XCTAssertEqual(red(try render(graph, at: 1), 50, 40), 128, accuracy: 2)
+            XCTAssertEqual(red(try render(graph, at: 3), 50, 40), 64, accuracy: 2)
+        }
+    }
+
+    func testDesktopPickerReplacesColoredRangeEvenWithoutAlphaOverride() throws {
+        let range: Object = ["name": "colorrandom", "min": "159 96 32", "max": "160 96 32"]
+        let graph = try scene(initializers: [range], material: "white.png",
+                              overrides: ["colorn": "0.75 0.75 0.75"], exported: true)
+        let frame = try render(graph, at: 0)
+        for channel in 0..<3 {
+            XCTAssertEqual(Int(frame[(40 * 100 + 50) * 4 + channel]), 143, accuracy: 2)
+        }
+    }
+
+    private func launchSamples(directions: String?, minimum: Double, picker: String) throws -> [(CGPoint, Vector)] {
+        var emitter: Object = ["name": "sphererandom", "distancemin": minimum,
+                               "distancemax": 320, "instantaneous": 4096, "rate": 0]
+        emitter["directions"] = directions
+        let color: Object = ["name": "colorrandom", "min": "110 92 20", "max": "170 110 40"]
+        let spec: Object = ["material": "white.png", "maxcount": 4096, "emitter": [emitter], "initializer": [color]]
+        let url = folder.appending(path: "samples.json")
+        try JSONSerialization.data(withJSONObject: spec).write(to: url)
+        let system = try SpriteSystem("samples.json", layer: ["instanceoverride": ["colorn": picker]],
+                                      resources: SceneResources(SceneArchive(manifestURL: url)),
+                                      bindings: Bindings([:]), exported: true)
+        var result = [(CGPoint, Vector)]()
+        var canvas = CIImage(color: .black).cropped(to: CGRect(x: -350, y: -350, width: 700, height: 700))
+        _ = try system.draw(system.material.texture.first, time: 0, transform: .identity, blend: .normal,
+                            canvas: &canvas, sink: { source, placement, tint, _, _ in
+            let rect = source.extent.applying(placement)
+            result.append((CGPoint(x: rect.midX, y: rect.midY), tint))
+        })
+        XCTAssertEqual(result.count, 4096)
+        return result
+    }
+
+    func testExportedSphereProjectsVolumeBeforeApplyingMinimumAndAxisScale() throws {
+        // The mean absolute coordinate of a uniform unit ball is 3/8.
+        // The mean length after projection onto a plane is 3π/16.
+        for minimum in [0.0, 160.0] {
+            let line = try launchSamples(directions: "1 0 0", minimum: minimum, picker: "1 1 1")
+            let disk = try launchSamples(directions: "1 0.03 0", minimum: minimum, picker: "1 1 1")
+            let x = line.map { abs($0.0.x) }
+            let radii = disk.map { hypot($0.0.x, $0.0.y / 0.03) }
+            XCTAssertTrue((x + radii).allSatisfy { (minimum...320).contains($0) })
+            XCTAssertEqual(x.reduce(0, +) / 4096, minimum + (320 - minimum) * 3 / 8, accuracy: 5)
+            XCTAssertEqual(radii.reduce(0, +) / 4096, minimum + (320 - minimum) * 3 * .pi / 16, accuracy: 5)
+            XCTAssertEqual(line.map { $0.1 }, disk.map { $0.1 })
+        }
+    }
+
+    func testExportedSphereDefaultsToDiskAndProjectsExplicitDepthOnFlatCamera() throws {
+        let disk = try launchSamples(directions: nil, minimum: 320, picker: "1 1 1")
+        let radii = disk.map { hypot($0.0.x, $0.0.y) }
+        XCTAssertTrue(radii.allSatisfy { abs($0 - 320) < 1e-5 })
+        for minimum in [160.0, 320.0] {
+            let sphere = try launchSamples(directions: "1 1 1", minimum: minimum, picker: "1 1 1")
+            let projected = sphere.map { hypot($0.0.x, $0.0.y) }
+            // A uniform 3D radius sample has mean 3/4 before remapping.
+            // The mean XY projection of a unit direction is π/4.
+            let mean = (minimum + (320 - minimum) * 0.75) * .pi / 4
+            XCTAssertEqual(projected.reduce(0, +) / 4096, mean, accuracy: 5)
+            XCTAssertEqual(disk.map { $0.1 }, sphere.map { $0.1 })
+        }
+    }
+
+    func testExportedPerspectivePreservesCoverageUntilClipping() throws {
+        for z in [0, 20, 30, 40] {
+            let emitter = single.merging(["origin": "0 0 \(z)"]) { $1 }
+            let graph = try scene(emitter: emitter, overrides: ["alpha": 0.5], flags: 4, exported: true)
+            // An 80-unit projection at 95 degrees has a 36.65-unit focal length.
+            XCTAssertEqual(red(try render(graph, at: 0), 50, 40), z == 40 ? 0 : 128, accuracy: 2)
+        }
+    }
+
+    func testExportedPickerShiftsRandomEndpointsInHSVFromTheirRGBMidpoint() throws {
+        let samples = try launchSamples(directions: "1 1 0", minimum: 10, picker: "0.68235 0.35294 0.16078")
+        let low = try XCTUnwrap(samples.min { $0.1.x < $1.1.x }).1
+        let high = try XCTUnwrap(samples.max { $0.1.x < $1.1.x }).1
+        // The endpoints retain their relative hue and saturation. The
+        // green channel changes by just one code value across the range.
+        for channel in 0..<3 {
+            XCTAssertEqual(low[channel] * 255, [98.3, 31.5, 4.7][channel], accuracy: 0.3)
+            XCTAssertEqual(high[channel] * 255, [139.2, 32.5, 8.4][channel], accuracy: 0.3)
+        }
+    }
+
     func testAnimatedOpacityPickerReplacesRandomSpawnTint() throws {
         let range: Object = ["name": "colorrandom", "min": "95 95 95", "max": "96 96 96"]
         let keys: [Object] = [["frame": 0, "value": 0.5], ["frame": 1, "value": 0]]
@@ -302,6 +572,25 @@ final class ParticleMotionTests: XCTestCase {
         XCTAssertEqual(try sample(["colorn": picker, "alpha": 1]), 40, accuracy: 1)
         XCTAssertEqual(try sample(["colorn": picker, "alpha": 0.5]), 20, accuracy: 1)
         XCTAssertEqual(try sample(["alpha": 0.5]), 80, accuracy: 1)
+    }
+
+    func testExportedTiltProjectsSpinningSpritesOntoTheCanvas() throws {
+        let angle = Double.pi / 3
+        let pitch = "\(angle) 0 0", yaw = "0 \(angle) 0"
+        func spans(_ rotation: Any, spin: String = "0 0 0") throws -> [Int] {
+            let graph = try scene(
+                initializers: [["name": "sizerandom", "min": 24], ["name": "rotationrandom", "min": rotation],
+                               ["name": "angularvelocityrandom", "min": spin]],
+                operators: [["name": "angularmovement"]], exported: true
+            )
+            let pixels = try render(graph, at: 1)
+            return [(0..<100).filter { red(pixels, $0, 40) > 127 }.count,
+                    (0..<80).filter { red(pixels, 50, $0) > 127 }.count]
+        }
+        XCTAssertEqual(try spans(pitch), [24, 12])
+        XCTAssertEqual(try spans(yaw), [12, 24])
+        XCTAssertEqual(try spans(0, spin: pitch), [24, 12])
+        XCTAssertEqual(try spans(Double.pi / 2), [24, 24])
     }
 
     func testLegacyExportWithoutEmitterIDUsesClockwiseRadiansForScalarAndVectorAngles() throws {

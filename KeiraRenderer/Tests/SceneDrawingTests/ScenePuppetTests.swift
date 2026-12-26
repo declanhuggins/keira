@@ -53,7 +53,7 @@ private struct PuppetFixture {
     }
 
     init(version: Int = 13, mode: String = "loop", rotate: Bool = false, channels: Int = 0,
-         path: String = "materials/triangle.json", attachments: [String] = [], quad: Bool = false) {
+         path: String = "materials/triangle.json", attachments: [String] = [], quad: Bool = false, singleRange: Bool = false) {
         let rig = version != 4
         text(String(format: "MDLV%04d", version))
         word(rig ? 0x01800009 : 9)
@@ -88,8 +88,13 @@ private struct PuppetFixture {
         guard rig else { return }
         if version >= 21 {
             data.append(contentsOf: [0, 1])
-            word(32)
-            for _ in 0..<8 { word(0) }
+            if singleRange {
+                word(16)
+                word(0); word(0); word(0); word(3)
+            } else {
+                word(32)
+                for _ in 0..<8 { word(0) }
+            }
             if version >= 23 { word(0) }
         }
         let s = version >= 23 ? 4 : version >= 21 ? 3 : version >= 14 ? 2 : 1
@@ -185,6 +190,13 @@ final class ScenePuppetTests: XCTestCase {
         }
     }
 
+    func testSingleDrawRangeStillValidatesEveryVertexJoint() throws {
+        var rig = PuppetFixture(version: 23, singleRange: true)
+        XCTAssertNoThrow(try puppet(rig))
+        rig.change(rig.vertexStart + 40, to: 2)
+        XCTAssertThrowsError(try puppet(rig))
+    }
+
     func testRotationAroundLocalPivotAndSinglePlaybackEndpoint() throws {
         let model = try puppet(PuppetFixture(mode: "single", rotate: true))
         let child = try model.vertices(at: 7)[1].point
@@ -192,6 +204,16 @@ final class ScenePuppetTests: XCTestCase {
         XCTAssertEqual(child.y, 4, accuracy: 0.0001)
         XCTAssertEqual(try model.vertices(at: -1)[1].point, SIMD3(4, 0, 0))
         XCTAssertThrowsError(try model.vertices(at: .infinity))
+    }
+
+    func testAdditiveClipsSharePlacementAndAccumulateMotion() throws {
+        var fixture = PuppetFixture()
+        fixture.change(fixture.firstSample, to: Int(Float(10).bitPattern))
+        fixture.change(fixture.firstSample + 36, to: Int(Float(12).bitPattern))
+        let clip: Object = ["animation": 71, "additive": true]
+        let combined = try puppet(fixture, layers: [clip, clip])
+        XCTAssertEqual(try combined.vertices(at: 0)[0].point.x, 10)
+        XCTAssertEqual(try combined.vertices(at: 0.5)[0].point.x, 12)
     }
 
     func testExcludedBonesAndRepeatedSetupKeysDoNotResetEarlierAnimation() throws {

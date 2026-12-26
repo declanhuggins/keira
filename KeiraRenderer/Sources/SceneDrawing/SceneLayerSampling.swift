@@ -20,6 +20,31 @@ public struct SceneSampling: Sendable, Equatable {
 
     public static let standard = SceneSampling(tier: .high, maximumDimension: 8192, samples: 1)!
 
+    /// A second projection follows an image effect on a mesh. Keep a
+    /// deformation margin without building a second pyramid of the result.
+    enum ImageMeshFilter {
+        case perspectiveWarp, shadedPuppet, illuminatedWarp
+
+        var detail: CGFloat {
+            switch self {
+            case .perspectiveWarp: 2
+            case .shadedPuppet: CGFloat(2).squareRoot()
+            case .illuminatedWarp: 1.5
+            }
+        }
+    }
+
+    func imageMeshFilter(fitting: CGFloat, stages: Int, warp: Bool, illuminated: Bool,
+                         perspective: Bool) -> ImageMeshFilter? {
+        // Beyond 2:1 minification keep the normal antialiasing path.
+        guard tier == .high || tier == .ultra, fitting >= 0.5, fitting < 0.9, stages > 0 else { return nil }
+        if illuminated { return warp ? .illuminatedWarp : nil }
+        // A single displacement can stay at source resolution. For a
+        // shaded stack limit the intermediate to twice the projected area.
+        if warp { return perspective && stages == 1 ? .perspectiveWarp : nil }
+        return stages > 1 ? .shadedPuppet : nil
+    }
+
     var warpDetail: CGFloat {
         switch tier {
         case .low: 1.25
@@ -64,6 +89,22 @@ final class SceneLayerSampling {
 
     private var detailPixels = 4_194_304
 
+    /// A continuous camera zoom should not require a new upload of every
+    /// still image on every tick. Round only the intermediate resolution up.
+    /// Keep placement and all authored camera coordinates continuous.
+    func zoomDetail(_ source: CGRect, target: CGRect, scale: CGFloat, zoom: CGFloat, stages: Int) -> CGRect? {
+        guard zoom >= 1, (1...32).contains(stages), source.origin == .zero, source == source.integral,
+              (2...16_384).contains(source.width), (2...16_384).contains(source.height) else { return nil }
+        let factor = min(1, scale / zoom * (ceil(zoom * 32) / 32))
+        let width = ceil(source.width * factor), height = ceil(source.height * factor)
+        let extra = (width * height - target.width * target.height) * CGFloat(stages + 1)
+        guard width >= target.width, height >= target.height, width * height <= 16_777_216,
+              extra > 0, extra <= CGFloat(min(available, detailPixels)) else { return nil }
+        detailPixels -= Int(extra)
+        available -= Int(extra)
+        return CGRect(x: 0, y: 0, width: width, height: height)
+    }
+
     /// Several independent warp passes each interpolate their input. Reserve
     /// a modest amount of the optional scratch budget for a finer working grid.
     /// The graph already charges the display-sized surface for every pass.
@@ -90,6 +131,23 @@ final class SceneLayerSampling {
         let base = ceil(source.width * scale) * ceil(source.height * scale)
         guard reserveDetail(area: w * h, base: base, stages: stages) else { return nil }
         return CGRect(x: 0, y: 0, width: w, height: h)
+    }
+
+    /// Filtering the source before accumulating its history erases narrow
+    /// highlights that should still pass a subsequent Shine threshold.
+    /// Charge each additional surface pixel against the shared allowance.
+    func reserveTemporalShine(_ source: CGRect, target: CGRect, stages: Int, quality: SceneSampling) -> Bool {
+        let limit = CGFloat(quality.maximumDimension)
+        guard source.origin == .zero, source == source.integral,
+              (2...limit).contains(source.width), (2...limit).contains(source.height),
+              source.width * source.height <= 12_582_912,
+              target.origin == .zero, target == target.integral,
+              (1...source.width).contains(target.width), (1...source.height).contains(target.height),
+              (1...32).contains(stages) else { return false }
+        let extra = (source.width * source.height - target.width * target.height) * CGFloat(stages)
+        guard extra > 0, extra <= CGFloat(available - 1_048_576) else { return false }
+        available -= Int(extra)
+        return true
     }
 
     /// Threshold before minification so narrow bright marks survive the
@@ -176,7 +234,8 @@ final class SceneLayerSampling {
 
     func place(_ source: CIImage, by transform: CGAffineTransform, croppedTo output: CGRect,
                pageSize: CGSize? = nil) -> CIImage {
-        func direct() -> CIImage { source.placed(by: transform, croppedTo: output) }
+        var clip = output
+        func direct() -> CIImage { source.placed(by: transform, croppedTo: clip) }
         let size = source.extent.size
         guard source.extent.origin == .zero, source.extent == source.extent.integral,
               (2...16_384).contains(size.width), (2...16_384).contains(size.height),
@@ -194,6 +253,16 @@ final class SceneLayerSampling {
         let upper = blend > 0.00001 ? lower + 1 : lower
         guard upper > 0 else { return direct() }
 
+        // Clamp sampling at the edge without extending the quad. Compute
+        // covered pixel centers before adding any padding to the page.
+        if transform.b == 0, transform.c == 0 {
+            let quad = source.extent.applying(transform)
+            let x = ceil(quad.minX - 0.5), y = ceil(quad.minY - 0.5)
+            let width = ceil(quad.maxX - 0.5) - x, height = ceil(quad.maxY - 0.5) - y
+            clip = output.intersection(CGRect(x: x, y: y, width: width, height: height))
+            guard !clip.isEmpty else { return .empty() }
+        }
+
         // A logical crop of an aligned atlas page keeps the page's mip
         // grid. Extend only to the next sampling cell, clamping the missing
         // borders. TEX pixels start at the top left, Core Image at the bottom.
@@ -210,14 +279,14 @@ final class SceneLayerSampling {
                 let y = size.height - height
                 let padded = source.clampedToExtent().cropped(to: CGRect(x: 0, y: y, width: width, height: height))
                     .transformed(by: CGAffineTransform(translationX: 0, y: -y))
-                return place(padded, by: transform.translatedBy(x: 0, y: y), croppedTo: output)
+                return place(padded, by: transform.translatedBy(x: 0, y: y), croppedTo: clip)
             }
         }
 
         // Budget the full pyramid before creating nodes, even if Core Image
         // could prune some tiles. On exhaustion the normal sampler remains
         // available without changing the scene's acceptance or geometry.
-        var pixels: CGFloat = upper == lower ? 0 : output.integral.width * output.integral.height
+        var pixels: CGFloat = upper == lower ? 0 : clip.integral.width * clip.integral.height
         var dimensions = size
         for _ in 0..<upper {
             dimensions = Self.nextSize(dimensions)
@@ -241,15 +310,20 @@ final class SceneLayerSampling {
         }
         func project(_ image: CIImage) -> CIImage {
             let tx = transform.scaledBy(x: size.width / image.extent.width, y: size.height / image.extent.height)
-            let clamp = tx.b == 0 && tx.c == 0 && (abs(tx.a) > 1 || abs(tx.d) > 1)
+            // When an axis-aligned mip starts between pixels, rendering the
+            // integral clip into a Metal texture can snap its first texel
+            // to the clip origin. Keep the fractional edge inside the source
+            // through the final affine sample, even at slight minification.
+            let fractional = tx.tx != tx.tx.rounded() || tx.ty != tx.ty.rounded()
+            let clamp = tx.b == 0 && tx.c == 0 && (fractional || abs(tx.a) > 1 || abs(tx.d) > 1)
             let input = clamp ? image.clampedToExtent().cropped(to: image.extent.insetBy(dx: -1, dy: -1)) : image
-            return input.transformed(by: tx, highQualityDownsample: false).cropped(to: output)
+            return input.transformed(by: tx, highQualityDownsample: false).cropped(to: clip)
         }
         let first = project(fine)
         guard lower != upper else { return first }
         return first.applyingFilter("CIDissolveTransition", parameters: [
             kCIInputTargetImageKey: project(levelImage), kCIInputTimeKey: blend
-        ]).cropped(to: output)
+        ]).cropped(to: clip)
     }
 
     private static func nextSize(_ current: CGSize) -> CGSize {

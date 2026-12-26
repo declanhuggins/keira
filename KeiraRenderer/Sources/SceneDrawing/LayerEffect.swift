@@ -42,8 +42,14 @@ struct LayerEffect {
         !programs.isEmpty || trail != nil || fluid != nil
     }
     var generatesAudioBars: Bool { audioBars != nil }
+    var usesQuarterBlur: Bool { coarseBlur != nil }
+    var paintMaskSize: CGSize? {
+        operation == .opacity || operation == .tint ? mask?.first.extent.size : nil
+    }
+    func usesMotionBlur(at time: Double) -> Bool { trail != nil && visible.at(time).x != 0 }
     var usesWaterCaustics: Bool { surface?.isWaterCaustics == true }
     func castsShine(at time: Double) -> Bool { surface?.isStockShine == true && visible.at(time).x != 0 }
+    func castsRays(at time: Double) -> Bool { surface?.isStockRay == true && visible.at(time).x != 0 }
 
     /// A full-texel Gaussian on both axes before Shine already smooths
     /// glyph coverage. A second mip reduction smears narrow strokes into
@@ -56,8 +62,14 @@ struct LayerEffect {
               x.isConstant, y.isConstant else { return false }
         return abs(x.at(time).x) >= 1 && abs(y.at(time).y) >= 1
     }
+    var startsWithShake: Bool { surface?.isShake == true }
+    var isSurfacePass: Bool { surface != nil }
     var isSinglePaintedWave: Bool { following.isEmpty && surface?.isPaintedWave == true }
     var usesCursorRipple: Bool { filter?.ripple != nil }
+    func shadesTextOpacity(at time: Double) -> Bool {
+        filter?.kind == .nitro && filter?.map != nil && visible.at(time).x != 0
+    }
+    var usesXRay: Bool { surface?.isXRay == true }
     func clearsSilentBars(at time: Double) -> Bool {
         audioBars?.hasBaseline(at: time) == false && visible.at(time).x != 0
     }
@@ -75,6 +87,11 @@ struct LayerEffect {
     }
     var directLight: Bool { surface?.directLight == true }
     var usesProjectedNoise: Bool { filter?.usesProjectedNoise == true }
+    // These filters can read the local capture of a copied composition.
+    var acceptsLocalBackdrop: Bool {
+        guard let filter else { return false }
+        return [.refraction, .backgroundblend, .clippingmask].contains(filter.kind) && filter.referenceID == nil
+    }
     var independentOfCanvas: Bool { programs.isEmpty && filter?.independentOfCanvas != false }
     var referenceID: Int? { surface?.referenceID ?? filter?.referenceID }
     var usesSpectrum: Bool { audioBars != nil || surface?.usesSpectrum == true || filter?.usesSpectrum == true || following.contains(where: \.usesSpectrum) }
@@ -89,8 +106,9 @@ struct LayerEffect {
     }
 
     var fragmentCount: Int {
-        let native = surface != nil || fluid != nil || coarseBlur != nil || verticalBlurScale != nil || usesCursorRipple
-        return programs.count + (native || usesProjectedNoise ? 1 : 0)
+        let native = surface != nil || fluid != nil || coarseBlur != nil || verticalBlurScale != nil || usesCursorRipple || filter?.kind == .swing
+        let nitro = filter?.kind == .nitro && filter?.map != nil
+        return programs.count + (native || usesProjectedNoise || nitro ? 1 : 0)
     }
 
     /// Two consecutive unconditional Metal passes keep just the second
@@ -246,7 +264,18 @@ struct LayerEffect {
         }
         if operation == .custom {
             let definition = try resources.json(path)
-            try definition.rejectActive(["fbos", "dependencies", "commands"])
+            try definition.rejectActive(["fbos", "commands"])
+            // The editor can list the local files already referenced by the
+            // pass graph. Never use a dependency entry as a lookup path.
+            var dependencies = Set<String>()
+            if let raw = definition.present("dependencies") {
+                if let names = raw as? [String], names.count <= 24,
+                   names.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 256 }) {
+                    dependencies = Set(names)
+                } else {
+                    try definition.rejectActive(["dependencies"])
+                }
+            }
             let declarations = try definition.objects("passes", limit: 8)
             let overrides = try effect.objects("passes", limit: 8)
             guard !declarations.isEmpty, overrides.count <= declarations.count else {
@@ -255,7 +284,9 @@ struct LayerEffect {
             var programs: [MaterialStep] = []
             for (i, declaration) in declarations.enumerated() {
                 try declaration.rejectActive(["target", "bind", "command"])
-                let material = try resources.json(declaration.text("material"))
+                let materialPath = try declaration.text("material")
+                let material = try resources.json(materialPath)
+                dependencies.remove(materialPath)
                 let passes = try material.objects("passes", limit: 8)
                 guard !passes.isEmpty, programs.count + passes.count <= 8 else {
                     throw SceneDrawingError.budget("custom effect passes")
@@ -274,8 +305,20 @@ struct LayerEffect {
                         try update.rejectActive(["target", "bind", "command"])
                     }
                     programs.append(try MaterialStep(pass, resources: resources, bindings: bindings))
+                    if !dependencies.isEmpty {
+                        let shader = try pass.text("shader")
+                        var path = shader.hasPrefix("shaders/") ? shader : "shaders/" + shader
+                        if path.hasSuffix(".frag") { path.removeLast(5) }
+                        dependencies.remove(path + ".frag")
+                        // The fragment planner only needs a vertex file when
+                        // it consumes varyings. Validate a declared peer too.
+                        if let peer = dependencies.remove(path + ".vert") {
+                            _ = try resources.archive.shaderData(at: peer)
+                        }
+                    }
                 }
             }
+            guard dependencies.isEmpty else { throw SceneDrawingError.unsupported("effect dependencies") }
             self.programs = programs
             mask = nil
             angle = Track(.zero)
@@ -380,7 +423,28 @@ struct LayerEffect {
         }
     }
 
+    func flowInputRegion(_ visible: CGRect, time: Double) -> CGRect? {
+        guard following.isEmpty, self.visible.isConstant, self.visible.at(time).x != 0 else { return nil }
+        return surface?.flowInputRegion(visible, time: time)
+    }
+
     var translatesComposition: Bool { following.isEmpty && surface?.translatesComposition == true }
+
+    /// A single unmasked scroll, optionally followed by a four-corner
+    /// projection, can be sampled directly at the visible mesh fragments.
+    static func planeScroll(_ effects: [LayerEffect], at time: Double) -> MeshDraw.Scroll? {
+        guard (1...2).contains(effects.count), effects[0].translatesComposition,
+              effects.allSatisfy({ $0.visible.isConstant && $0.visible.at(time).x != 0 &&
+                  $0.following.isEmpty && $0.referenceID == nil }) else { return nil }
+        let phase = effects[0].compositionPhase(at: time)
+        guard phase.x.isFinite, phase.y.isFinite else { return nil }
+        var result = MeshDraw.Scroll(phase: SIMD2(Float(phase.x), Float(phase.y)))
+        if effects.count == 2 {
+            guard let rows = effects[1].surface?.planeProjection(at: time) else { return nil }
+            result.projection = (rows[0], rows[1], rows[2])
+        }
+        return result
+    }
 
     func compositionPhase(at time: Double) -> CGPoint {
         guard visible.at(time).x != 0, translatesComposition else { return .zero }
@@ -393,7 +457,7 @@ struct LayerEffect {
     }
 
     func apply(to input: CIImage, time: Double, canvas: CIImage, spectrum: [Float] = [],
-               implicitBarBackdrop: Bool = false,
+               implicitBarBackdrop: Bool = false, compositeBlur: Bool = false, visiblePlane: CGRect? = nil,
                pointer: CGPoint = CGPoint(x: 0.5, y: 0.5), pointerActive: Bool = true, pointerDown: Bool = false,
                parallaxPointer: CGPoint? = nil, waterProjection: CGSize? = nil,
                previousLayers: [Int: CIImage] = [:], grid: WarpGrid? = nil, target: CGRect? = nil, pointScroll: Bool = false,
@@ -412,7 +476,10 @@ struct LayerEffect {
         }
         if let colorGrade { return try colorGrade.apply(to: input, time: time) }
         if let gradient { return try gradient.apply(to: input, time: time) }
-        if let lens { return try lens.apply(to: input, time: time, pointer: pointer, canvasScale: canvasScale) }
+        if let lens {
+            return try lens.apply(to: input, time: time, pointer: pointer, canvasScale: canvasScale,
+                                  artworkSize: artworkSize, viewportHeight: canvas.extent.height)
+        }
         if let trail { return try trail.apply(to: input, at: time) }
         if let fluid { return try fluid.apply(to: input, time: time, pointer: pointer) }
         if let surface {
@@ -420,7 +487,7 @@ struct LayerEffect {
                                      parallaxPointer: parallaxPointer, waterProjection: waterProjection,
                                      previousLayers: previousLayers, following: following,
                                      grid: grid, target: target, pointScroll: pointScroll, artwork: artwork, filtered: filtered,
-                                     sourceTint: sourceTint, normalized: normalized, artworkSize: artworkSize)
+                                     sourceTint: sourceTint, normalized: normalized, artworkSize: artworkSize, visiblePlane: visiblePlane)
         }
         let bounds = input.extent
         let value = amount.at(time).x
@@ -514,7 +581,7 @@ struct LayerEffect {
                 let dy = (abs(vertical.at(time).y) * step.height).clamped(to: 0...64)
                 if dx == 0 && dy == 0 { return input }
                 return try renderer.blur(input, sigma: 2, mask: mask, time: time,
-                                         spacing: CGSize(width: dx, height: dy))
+                                         spacing: CGSize(width: dx, height: dy), composite: compositeBlur)
             }
             let sigma = (value * width * max(step.width, step.height) * (verticalBlurScale == nil ? 1 : 2)).clamped(to: 0...64)
             // Below this threshold a Gaussian's nearest off-center

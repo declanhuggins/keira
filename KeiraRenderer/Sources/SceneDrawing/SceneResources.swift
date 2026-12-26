@@ -23,6 +23,7 @@ final class SceneResources {
     private var labelFonts: [String: SceneLabelFont] = [:]
     private var fontBytes = 0
     private var decodedBytes = 0
+    private var remainingMipBytes: Int
     private var jsonBytes = 0
     private var meshes: [String: SceneMesh] = [:]
     private var vertexCount = 0
@@ -51,14 +52,14 @@ final class SceneResources {
     // not consume metadata, texture or script capacity in the live graph.
     func withStagedCaches<T>(_ build: () throws -> T) rethrows -> T {
         let assets = (documents, textures, fonts, meshes, stockCaustics)
-        let quotas = (jsonBytes, decodedBytes, fontBytes, vertexCount)
+        let quotas = (jsonBytes, decodedBytes, fontBytes, vertexCount, remainingMipBytes)
         let scripts = (cachedScriptCounts, activeScriptCounts, scriptInputs)
         activeScriptCounts.removeAll(keepingCapacity: true)
         do {
             return try build()
         } catch {
             (documents, textures, fonts, meshes, stockCaustics) = assets
-            (jsonBytes, decodedBytes, fontBytes, vertexCount) = quotas
+            (jsonBytes, decodedBytes, fontBytes, vertexCount, remainingMipBytes) = quotas
             (cachedScriptCounts, activeScriptCounts, scriptInputs) = scripts
             throw error
         }
@@ -86,6 +87,11 @@ final class SceneResources {
         self.useSavedMaterials = useSavedMaterials
         self.sceneScriptEnabled = sceneScriptEnabled
         textureDivisor = archive.suggestedTextureDivisor(for: Self.textureBudget)
+        // Share the regular decoded budget only when the package's
+        // preflight still selects full resolution with room for mips.
+        let reserve = 32 * 1024 * 1024
+        remainingMipBytes = textureDivisor == 1 && archive.canReserveMipBytes(reserve, within: Self.textureBudget)
+            ? reserve : 0
     }
 
     func font(_ name: String, pointSize: Double, text: String?) throws -> (face: CTFont, data: Data?) {
@@ -100,8 +106,11 @@ final class SceneResources {
                 switch alias.lowercased() {
                 case "consolas": (family, substitute) = ("Consolas", "Menlo")
                 case "comicsans": (family, substitute) = ("Comic Sans MS", "Chalkboard SE")
-                case "cambria": (family, substitute) = ("Cambria", "Georgia")
+                // Calendar digits in the editor sit on a common baseline.
+                // Charter's lining figures preserve that shape and advance.
+                case "cambria": (family, substitute) = ("Cambria", "Charter-Roman")
                 case "arial": (family, substitute) = ("Arial", "Helvetica")
+                case "segoeui": (family, substitute) = ("Segoe UI", "Arial")
                 default: (family, substitute) = (alias, "Helvetica")
                 }
                 let size = SceneGlyphLine.emSize(points: pointSize)
@@ -109,7 +118,11 @@ final class SceneResources {
                 let actual = CTFontCopyFamilyName(requested) as String
                 let matched = actual.caseInsensitiveCompare(family) == .orderedSame ||
                     (CTFontCopyPostScriptName(requested) as String).caseInsensitiveCompare(family) == .orderedSame
-                return (matched ? requested : CTFontCreateWithName(substitute as CFString, size, nil), nil)
+                if matched { return (requested, nil) }
+                // A Consolas cell advances 1126/2048 em. Menlo's 1233-unit
+                // cell otherwise enlarges both clocks and fixed-width tables.
+                let fallbackSize = substitute == "Menlo" ? size * 1126 / 1233 : size
+                return (CTFontCreateWithName(substitute as CFString, fallbackSize, nil), nil)
             }
             return (CTFontCreateWithName(name as CFString, pointSize, nil), nil)
         }
@@ -213,7 +226,31 @@ final class SceneResources {
         return object
     }
 
+    /// RG88 displacement maps store two independent coordinates. Converting
+    /// gray + alpha through premultiplied color destroys X where Y approaches zero.
+    func vectorMap(_ path: String) throws -> Texture {
+        let source = try image(path)
+        if let field = source.vectorField { return Texture(vector: field) }
+        guard source.texFormat == 8, !source.isAnimated,
+              let base = (source.decodedStill ?? source.first).cgImage,
+              base.bitsPerComponent == 8, base.bitsPerPixel == 16,
+              base.bytesPerRow == 2 * base.width,
+              base.height <= (Self.textureBudget - decodedBytes) / base.bytesPerRow,
+              let bytes = base.dataProvider?.data,
+              CFDataGetLength(bytes) == base.bytesPerRow * base.height else { return source }
+        let field = CIImage(bitmapData: bytes as Data, bytesPerRow: base.bytesPerRow,
+                            size: CGSize(width: base.width, height: base.height),
+                            format: .RG8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+        decodedBytes += CFDataGetLength(bytes)
+        textures[path]?.vectorField = field
+        return Texture(vector: field)
+    }
+
     func image(_ path: String) throws -> Texture {
+        try image(path, allowAuthoredMip: false)
+    }
+
+    private func image(_ path: String, allowAuthoredMip: Bool) throws -> Texture {
         if let existing = textures[path] { return existing }
         var remaining = Self.textureBudget - decodedBytes
         let texture: Texture
@@ -223,9 +260,11 @@ final class SceneResources {
             }
         }
         switch try archive.visual(at: path, decodedByteLimit: remaining, preferredDivisor: textureDivisor,
-                                  maximumDimension: maximumDimension) {
+                                  maximumDimension: maximumDimension,
+                                  additionalMipLimit: allowAuthoredMip ? remainingMipBytes : 0) {
         case let .texture(frames):
             texture = try Texture(decoded: frames, remaining: &remaining)
+            if let mip = frames.halfSizeImage { remainingMipBytes -= mip.bytesPerRow * mip.height }
         case let .video(bytes):
             // Even a tiny encoded movie reserves a codec session and its own
             // decode buffers in addition to the visible pixel memory budget.
@@ -287,8 +326,11 @@ final class SceneResources {
         }
     }
 
-    func material(_ path: String, bindings: Bindings, instance: Object? = nil, imageLayer: Bool = false) throws -> Material {
-        guard path.lowercased().hasSuffix(".json") else { return Material(texture: try image(path)) }
+    func material(_ path: String, bindings: Bindings, instance: Object? = nil, imageLayer: Bool = false,
+                  allowAuthoredMip: Bool = false) throws -> Material {
+        guard path.lowercased().hasSuffix(".json") else {
+            return Material(texture: try image(path, allowAuthoredMip: allowAuthoredMip))
+        }
         let model = try json(path)
         try model.rejectActive(["puppet", "mesh", "puppetwarp", "bones", "animationlayers"])
         let material: Object
@@ -373,7 +415,7 @@ final class SceneResources {
             result.spriteScale = 0.5
             if try bindings.scalar(flags, "REFRACT") != 0 {
                 let key = parameters["refractamount"] == nil ? "ui_editor_properties_refract_amount" : "refractamount"
-                result.distortion = try bindings.scalar(parameters, key, 1).clamped(to: -16...16)
+                result.distortion = try bindings.scalar(parameters, key, 0.05).clamped(to: -16...16)
                 if textures.count > 1, let normal = textures[1] as? String, !normal.isEmpty {
                     result.normals = try image(normal)
                 }
@@ -443,7 +485,7 @@ final class SceneResources {
         let lit = try bindings.scalar(flags, lighting, litShaders.contains(shader) ? 1 : 0) != 0
         let base: Texture
         if let name = textures.first as? String, !name.isEmpty {
-            base = try image(name)
+            base = try image(name, allowAuthoredMip: allowAuthoredMip)
         } else if solid || litShaders.contains(shader) {
             base = Texture(CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 1, height: 1)))
         } else {
@@ -517,9 +559,12 @@ struct Texture {
     private(set) var wrapped: CIImage?
     private(set) var texFormat: Int?
     private(set) var normalizedArtwork = false
+    private(set) var solidWhite = false
     // Keep the same pixels available before stretching a smaller mip to
     // authored coordinates. A lit plane samples them by normalized UV.
     private(set) var decodedStill: CIImage?
+    private(set) var authoredHalf: CIImage?
+    fileprivate var vectorField: CIImage?
     private(set) var repeatsAtEdges = false
     private(set) var nearestSampling = false
     private(set) var pageSize: CGSize?
@@ -560,6 +605,11 @@ struct Texture {
     var isVideo: Bool { video != nil }
 
     init(_ image: CIImage) { first = image }
+    // Only the two-channel RG8 bitmap from vectorMap has this guarantee.
+    fileprivate init(vector: CIImage) {
+        first = vector
+        normalizedArtwork = true
+    }
     init(video: SceneVideo) {
         first = video.first
         self.video = video
@@ -588,6 +638,20 @@ struct Texture {
         }
         guard !samples.isEmpty else {
             guard images.count == 1 else { throw SceneDrawingError.invalid("texture array") }
+            // Tiny solid images often back generated audio meters. A
+            // scrolling sampler cannot change a constant, opaque texture.
+            if normalizedArtwork, base.width <= 16, base.height <= 16, base.bitsPerPixel == 32,
+               base.bytesPerRow == base.width * 4, let bytes = base.dataProvider?.data,
+               CFDataGetLength(bytes) == base.bytesPerRow * base.height, let pixels = CFDataGetBytePtr(bytes) {
+                solidWhite = UnsafeBufferPointer(start: pixels, count: CFDataGetLength(bytes)).allSatisfy { $0 == 255 }
+            }
+            if let mip = decoded.halfSizeImage {
+                guard mip.height > 0, mip.bytesPerRow <= remaining / mip.height else {
+                    throw SceneDrawingError.budget("decoded mip memory")
+                }
+                remaining -= mip.bytesPerRow * mip.height
+                authoredHalf = CIImage(cgImage: mip)
+            }
             let size = decoded.logicalSize ?? CGSize(width: base.width, height: base.height)
             pageSize = decoded.pageSize
             if decoded.repeatsAtEdges, let padded = Self.extendingEdges(of: base, remaining: &remaining) {
@@ -720,7 +784,8 @@ struct Material {
     var programs: [MaterialStep] = []
     var readsCanvas = false
     var usesLayerColor = true
-    var distortion = 0.0
+    /// A zero amount still modulates particle artwork by the undisplaced scene.
+    var distortion: Double?
     var spriteScale = 1.0
     var caption: SceneCaption?
     var captionPadding: CGSize = .zero
@@ -748,7 +813,8 @@ struct Material {
         let rows = try bindings.scalar(object, "limitrows") == 0
             ? nil : bindings.track(object, "maxrows", .white)
         let ellipsis = try rows != nil && bindings.scalar(object, "limituseellipsis") != 0
-        let freeLabel = name.contains("/") && vertical == "center" &&
+        let isSceneFont = name.contains("/") || name.lowercased().hasPrefix("systemfont_")
+        let freeLabel = isSceneFont && vertical == "center" &&
             !limited && object["blockalign"] as? Bool != true &&
             object["opaquebackground"] as? Bool != true
         // Padding is a transparent border for the effect chain. It does not
@@ -999,12 +1065,25 @@ enum Blend {
 }
 
 extension CIImage {
-    /// Match clamp-to-edge sampling for enlarged axis-aligned sprites. A rotated
-    /// rectangle needs its transparent corners outside the transformed quad.
+    /// A fractional origin can snap to the integral clip when Core Image
+    /// renders directly into a texture. Pad the sampler by one texel so the
+    /// affine transform retains the subpixel position even at unit scale.
+    /// Rotated sprites need transparent corners outside the transformed quad.
     func placed(by transform: CGAffineTransform, croppedTo bounds: CGRect) -> CIImage {
-        let enlarge = transform.b == 0 && transform.c == 0 && (abs(transform.a) > 1 || abs(transform.d) > 1)
-        let source = enlarge ? clampedToExtent().cropped(to: extent.insetBy(dx: -1, dy: -1)) : self
-        return source.transformed(by: transform).cropped(to: bounds)
+        let aligned = transform.b == 0 && transform.c == 0
+        let fractional = transform.tx != transform.tx.rounded() || transform.ty != transform.ty.rounded()
+        let unit = abs(transform.a) == 1 && abs(transform.d) == 1
+        let clamp = aligned && (abs(transform.a) > 1 || abs(transform.d) > 1 || (unit && fractional))
+        let source = clamp ? clampedToExtent().cropped(to: extent.insetBy(dx: -1, dy: -1)) : self
+        var clip = bounds
+        if clamp && unit {
+            // Keep the padding outside the quad's covered pixel centers.
+            var quad = extent.applying(transform)
+            quad.origin = CGPoint(x: ceil(quad.minX - 0.5), y: ceil(quad.minY - 0.5))
+            clip = clip.intersection(quad)
+            guard !clip.isEmpty else { return .empty() }
+        }
+        return source.transformed(by: transform).cropped(to: clip)
     }
 
     func tint(_ color: Vector, alpha: Double) -> CIImage {

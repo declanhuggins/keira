@@ -31,13 +31,15 @@ struct SpriteTrail {
     private let minimum: Double
     private let maximum: Double
 
-    init(_ renderer: Object, bindings: Bindings) throws {
+    init(_ renderer: Object, bindings: Bindings, exported: Bool = false) throws {
         let orientation = try renderer.text("orientation", default: "screen")
         guard orientation == "screen", try bindings.scalar(renderer, "flags") == 0 else {
             throw SceneDrawingError.unsupported("sprite trail orientation")
         }
         length = try bindings.scalar(renderer, "length", 1)
-        minimum = try bindings.scalar(renderer, "minlength", 1)
+        // A stationary desktop trail collapses unless it has an explicit
+        // minimum. A separate sprite head, if present, stays visible.
+        minimum = try bindings.scalar(renderer, "minlength", exported ? 0 : 1)
         maximum = try bindings.scalar(renderer, "maxlength", 100)
         guard (0...1000).contains(length), (0...1000).contains(minimum),
               (minimum...1000).contains(maximum) else {

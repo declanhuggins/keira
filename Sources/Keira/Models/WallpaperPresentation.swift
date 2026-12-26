@@ -4,6 +4,27 @@ import Foundation
 /// Wallpaper Engine user properties remain untouched and continue to be forwarded verbatim.
 struct WallpaperPresentation: Codable, Equatable, Sendable {
     var scaling: WallpaperScaling = .fill
+    // Older saved presentations always specified a concrete scale. Only new
+    // presentations explicitly marked as inherited follow the playback default.
+    var inheritsScaling: Bool?
+    var muteOverride: Bool?
+
+    static func inheriting(scale: WallpaperScaling) -> Self {
+        var value = Self(scaling: scale)
+        value.inheritsScaling = true
+        return value
+    }
+
+    func resolved(scale: WallpaperScaling) -> Self {
+        var value = self
+        if inheritsScaling == true { value.scaling = scale }
+        return value
+    }
+
+    func audioMuted(defaultMuted: Bool) -> Bool {
+        (muteOverride ?? defaultMuted) || audioVolume <= 0.001
+    }
+
     var pictureMode: ApplePictureMode = .automatic
     var audioVolume = 1.0
     var playbackRate = 1.0
@@ -74,6 +95,7 @@ struct WallpaperPresentation: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
+        case inheritsScaling, muteOverride
         case scaling, pictureMode, audioVolume, playbackRate, horizontalPosition, verticalPosition, zoom
         case isFlippedHorizontally, imageFilter, imageFilterStrength, tintHex, tintStrength
         case brightness, contrast, saturation, hueShift
@@ -81,6 +103,8 @@ struct WallpaperPresentation: Codable, Equatable, Sendable {
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
+        inheritsScaling = try values.decodeIfPresent(Bool.self, forKey: .inheritsScaling)
+        muteOverride = try values.decodeIfPresent(Bool.self, forKey: .muteOverride)
         scaling = try values.decodeIfPresent(WallpaperScaling.self, forKey: .scaling) ?? .fill
         pictureMode = try values.decodeIfPresent(ApplePictureMode.self, forKey: .pictureMode) ?? .automatic
         audioVolume = try values.decodeIfPresent(Double.self, forKey: .audioVolume) ?? 1

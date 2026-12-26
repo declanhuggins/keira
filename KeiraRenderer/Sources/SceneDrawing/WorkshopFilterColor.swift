@@ -187,9 +187,14 @@ extension WorkshopFilter {
         guard strength > 0 else { return input }
         let pyramid = kind == .pyramidbloom
         let gamma = f.scalar("gamma", 1).clamped(to: 0.1...6)
+        let radius = f.scalar("radius", 3).clamped(to: 0...16)
         var highlights: CIImage
         if pyramid {
-            highlights = input.applyingFilter("CIColorMatrix", parameters: [
+            guard radius > 0 else { return input }
+            // The light map averages each 2x2 cell before thresholding.
+            highlights = input.clampedToExtent()
+                .transformed(by: CGAffineTransform(scaleX: 0.5, y: 0.5))
+                .applyingFilter("CIColorMatrix", parameters: [
                 "inputBiasVector": CIVector(x: -threshold, y: -threshold, z: -threshold, w: 0)
             ]).applyingFilter("CIColorClamp")
         } else {
@@ -204,29 +209,29 @@ extension WorkshopFilter {
         // Mask the highlights before blurring. The separate output mask in
         // apply() controls how far the resulting light can spread.
         if let sourceMask {
-            highlights = f.mix(highlights, over: CIImage(color: .clear), mask: f.fit(sourceMask))
+            let mask = f.fit(sourceMask)
+            highlights = f.mix(highlights, over: CIImage(color: .clear),
+                               mask: pyramid ? mask.transformed(by: CGAffineTransform(scaleX: 0.5, y: 0.5)) : mask)
         }
-        // The blur radius is in target texels, not a full-resolution sigma.
-        // Approximate the finite taps with two standard deviations of support.
-        let sigma = f.scalar("radius", 3).clamped(to: 0...16) / 2
-        func blurred(_ level: Double) -> CIImage {
-            highlights.clampedToExtent().transformed(by: CGAffineTransform(scaleX: 1/level, y: 1/level))
-                .applyingGaussianBlur(sigma: sigma).transformed(by: CGAffineTransform(scaleX: level, y: level))
-                .cropped(to: f.rect)
-        }
-        var light = blurred(pyramid ? 2 : 4)
+        let tint = v["tint"] ?? .white
+        let lit: CIImage
         if pyramid {
-            // The three upsample passes accumulate light into the finer levels.
-            // Averaging four independent screens makes wide halos disappear.
-            for level in [4.0, 8, 16] {
-                light = light.applyingFilter("CIAdditionCompositing", parameters: [kCIInputBackgroundImageKey: blurred(level)])
-            }
+            // The four reductions form one cascade. Each five-tap pass
+            // contributes 2 * (3r)^2 variance per axis. Resampling adds
+            // roughly 21 px of spread, measured with isolated white bars.
+            let sigma = sqrt(21 * 21 + 72 * radius * radius)
+            let halo = highlights.transformed(by: CGAffineTransform(scaleX: 0.5, y: 0.5))
+                .applyingGaussianBlur(sigma: sigma / 4)
+                .transformed(by: CGAffineTransform(scaleX: 4, y: 4))
+                .cropped(to: f.rect).tint(tint * (strength * radius / 2), alpha: 1)
+            lit = halo.applyingFilter("CILinearDodgeBlendMode", parameters: [kCIInputBackgroundImageKey: input])
+        } else {
+            let halo = highlights.clampedToExtent().transformed(by: CGAffineTransform(scaleX: 0.25, y: 0.25))
+                .applyingGaussianBlur(sigma: radius / 2)
+                .transformed(by: CGAffineTransform(scaleX: 4, y: 4))
+                .cropped(to: f.rect).tint(tint * (strength * f.factor("damping")), alpha: 1)
+            lit = halo.applyingFilter("CIScreenBlendMode", parameters: [kCIInputBackgroundImageKey: input])
         }
-        // Approximate the pyramid's upsample falloff. The single-level graph
-        // instead exposes its own brightness attenuation.
-        let gain = strength * (pyramid ? 0.75 : f.factor("damping"))
-        let halo = light.tint((v["tint"] ?? .white) * gain, alpha: 1)
-        let lit = halo.applyingFilter("CIScreenBlendMode", parameters: [kCIInputBackgroundImageKey: input])
         // Bloom on a cutout must not grow the layer's silhouette or turn its
         // transparent padding into a dark fringe over the background.
         return lit.applyingFilter("CISourceAtopCompositing", parameters: [kCIInputBackgroundImageKey: input])

@@ -135,6 +135,8 @@ final class SceneOptionsTests: XCTestCase {
                                 selecting: bindings, onDisabledScript: { disabled += 1 })
         }
         let live: Object = ["visible": ["script": "export function update() { return true; }", "value": false]]
+        let unknown: Object = ["script": String(repeating: "x", count: 149_527), "value": true]
+        XCTAssertThrowsError(try parse([["visible": unknown]]))
         let scene = try parse([layer, particles, live])
         let records = try XCTUnwrap(scene["objects"] as? [Object])
         XCTAssertEqual(disabled, 2)
@@ -362,6 +364,46 @@ final class SceneOptionsTests: XCTestCase {
 }
 
 extension SceneOptionsTests {
+    func testInterleavedFlatImagesOnlyShareTheModelBudgetAfterValidation() throws {
+        let plane: Object = ["image": "leaf.json", "size": "12 10", "castshadow": false,
+                             "parallaxDepth": "0.1 0.2", "effects": [["file": "tint"]]]
+        let records = [plane] + Array(repeating: Object(), count: SceneOptions.objectLimit - 1) + [plane]
+        XCTAssertNoThrow(try SceneOptions.checkModels(records) { _ in true })
+        XCTAssertThrowsError(try SceneOptions.checkModels(records) { $0 != 0 })
+        XCTAssertThrowsError(try SceneOptions.checkModels(records + [[:]]) { _ in true })
+    }
+
+    func testCompactLayerTableNeedsCompleteSavedValuesAboveLiveBindingLimit() throws {
+        let script = "export function update() { return 1 / 0; }"
+        let layers: [Object] = (0..<65).map { ["id": $0, "alpha": ["script": script, "value": 0.5]] }
+        var disabled = 0
+        func parse(_ items: [Object], enabled: Bool = true, fallback: Bool = true) throws -> [Object] {
+            let json = try JSONSerialization.data(withJSONObject: ["objects": items])
+            let bindings = try Bindings([:], sceneScriptEnabled: enabled)
+            let count: (() -> Void)? = fallback ? { disabled += 1 } : nil
+            let result = try document(json, limit: 1_048_576, sceneScriptEnabled: enabled,
+                                      selecting: bindings, onDisabledScript: count)
+            return try XCTUnwrap(result["objects"] as? [Object])
+        }
+        XCTAssertThrowsError(try parse(layers, fallback: false))
+        for enabled in [true, false] {
+            disabled = 0
+            let values = try parse(layers, enabled: enabled)
+            XCTAssertEqual(disabled, 65)
+            XCTAssertNil((values[0]["alpha"] as? Object)?["script"])
+            XCTAssertEqual(try Bindings([:]).scalar(values[64], "alpha"), 0.5)
+            var edited = layers
+            edited[0]["alpha"] = ["script": script]
+            XCTAssertThrowsError(try parse(edited, enabled: enabled))
+            edited[0]["alpha"] = ["script": String(repeating: "x", count: 16_385), "value": 1]
+            XCTAssertThrowsError(try parse(edited, enabled: enabled))
+            XCTAssertThrowsError(try parse(layers + [layers[0]], enabled: enabled))
+            let tooLarge = (0..<65).map { ["id": $0, "alpha": ["script": String(repeating: "x", count: 2048),
+                                                                 "value": 1]] as Object }
+            XCTAssertThrowsError(try parse(tooLarge, enabled: enabled))
+        }
+    }
+
     func testDenseImageRunsOnlyUseSavedBindingsAfterTheLiveBudget() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)

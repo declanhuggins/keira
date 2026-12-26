@@ -1,13 +1,55 @@
 import SwiftUI
 
+private enum SidebarPaneMetrics {
+  static let minimumHeight: CGFloat = 120
+  // Includes the toolbar and the gap below the Image row in Wallpaper Types.
+  static let dividerFromTop: CGFloat = 370
+}
+
 struct SidebarSplitView<Navigation: View, Filters: View>: View {
   let navigation: Navigation
   let filters: Filters
 
   var body: some View {
     VSplitView {
-      navigation.frame(maxWidth: .infinity, minHeight: 120, maxHeight: .infinity)
-      filters.frame(maxWidth: .infinity, minHeight: 120, maxHeight: .infinity)
+      navigation.frame(maxWidth: .infinity, minHeight: SidebarPaneMetrics.minimumHeight, maxHeight: .infinity)
+        .background(SidebarDividerInstaller())
+      filters.frame(maxWidth: .infinity, minHeight: SidebarPaneMetrics.minimumHeight, maxHeight: .infinity)
+    }
+  }
+}
+
+/// VSplitView divides flexible panes equally, ignoring their ideal heights.
+/// Seed its native divider after the first layout, then leave dragging to AppKit.
+private struct SidebarDividerInstaller: NSViewRepresentable {
+  func makeNSView(context: Context) -> Probe { Probe() }
+  func updateNSView(_ view: Probe, context: Context) {}
+
+  final class Probe: NSView {
+    private weak var configuredSplit: NSSplitView?
+
+    override func viewDidMoveToWindow() {
+      super.viewDidMoveToWindow()
+      guard window != nil else { return }
+      DispatchQueue.main.async { [weak self] in self?.positionDivider() }
+    }
+
+    private func positionDivider() {
+      guard let content = window?.contentView else { return }
+      var ancestor = superview
+      while let view = ancestor {
+        defer { ancestor = view.superview }
+        guard let split = view as? NSSplitView, !split.isVertical else { continue }
+        guard split !== configuredSplit, split.arrangedSubviews.count == 2 else { return }
+        let frame = split.convert(split.bounds, to: content)
+        let inset = content.isFlipped ? frame.minY : content.bounds.maxY - frame.maxY
+        let minimum = SidebarPaneMetrics.minimumHeight
+        let maximum = split.bounds.height - split.dividerThickness - minimum
+        guard maximum >= minimum else { return }
+        configuredSplit = split
+        split.setPosition(min(maximum, max(minimum, SidebarPaneMetrics.dividerFromTop - inset)), ofDividerAt: 0)
+        return
+      }
     }
   }
 }
@@ -182,9 +224,7 @@ struct SidebarView: View {
         guard let selection else { return }
         switch selection {
         case .discover:
-          if discoveryStore.isBrowsingCollections || discoveryStore.isViewingCollection || discoveryStore.isViewingYear {
-            discoveryStore.openCategory(nil)
-          }
+          discoveryStore.showWallpaperBrowser()
           destination = .discover
         case .workshopCollections:
           discoveryStore.openCollections()

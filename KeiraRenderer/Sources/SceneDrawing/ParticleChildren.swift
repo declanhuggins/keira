@@ -50,7 +50,7 @@ struct ParticleChild {
               system.material.programs.isEmpty, !system.material.readsCanvas else {
             throw SceneDrawingError.unsupported("child particle type or material")
         }
-        try item.rejectActive(["flags", "controlpointstartindex"])
+        try item.rejectActive(["flags"])
         let origin = try bindings.vector(item, "origin")
         let scale = try bindings.vector(item, "scale", .white)
         let angles = try bindings.vector(item, "angles")

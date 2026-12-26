@@ -15,9 +15,10 @@ a Steam account that owns Wallpaper Engine. For a Scene project, check
 
 ## Mac features
 
-- **File → Wallpaper Editor…** opens an independent [visual editor](WALLPAPER_EDITOR.md). Save editable drafts or export a local Web wallpaper. Right-click a downloaded 2D Scene and choose **Edit a Copy…** to preview changes live, add layers, edit effects and keyframes, and save a local version independent of Steam.
+- **File → Open Wallpaper Editor** opens an independent [visual editor](WALLPAPER_EDITOR.md). Save editable drafts or export a local Web wallpaper. Right-click a downloaded 2D Scene and choose **Edit a Copy…** to preview changes live, add layers, edit effects and keyframes, and save a local version independent of Steam.
 - **Wallpaper → Preview in New Window** and **Start Interactive Saver** play a selection without replacing the desktop. Control-click a Scene to export a Live Photo pair or Android MP4. See [Mac controls, automation and exports](MAC_WORKFLOWS.md).
-- **Settings → Automation** manages solar, appearance and session-only Space assignments. The Mac bundle includes Shortcuts and a Focus Filter.
+- **Settings → Automation** lets you choose a wallpaper for light mode, dark mode, sunrise, sunset or the current Space. Choose a city or use your current location once for sunrise and sunset. Space assignments last until Keira quits. The Mac bundle includes Shortcuts and a Focus Filter.
+- **Settings → Playback** sets default scaling and audio. Choose **Default** in a wallpaper’s inspector to follow these preferences, or set its scaling and audio independently.
 - **Settings → Performance** lets you cap Scene and Web wallpapers at 15, 30 (default), 60, or 120 FPS. Actual playback depends on display refresh rate, rendering load, and power and thermal limits. This page also shows individual Scene process readings and thermal controls. See the [matched benchmark jobs](BENCHMARK_WEEKEND.md).
 - [Steam downloads](STEAM_DOWNLOADS.md) covers one-click access to shared asset setup, supported single-base Workshop presets and optional update checks. [Importing local movies](LOCAL_VIDEO.md) explains the WebM and MKV fallback.
 - [Release preparation](MAC_RELEASES.md) covers signing, notarization, draft releases and optional signed updates. See [licensing](../LICENSING.md) for the scope of the MIT distribution.
@@ -53,9 +54,20 @@ Wallpaper also cancels the active collection. Play restarts the stopped
 wallpaper on its own during the current session. Quick Settings opens a specific
 settings page or applies a saved display profile.
 
-In the library, use the arrow keys while the grid has focus. Command-Option-Left
-and Command-Option-Right select the previous and next wallpaper from the
-Wallpaper menu. Command-Return applies the selection.
+## Keyboard navigation
+
+Press **⌘F** to search the Library, Discover or Settings. In Settings this also
+reveals a hidden sidebar. Press Escape to clear the search. Use **⌃⌘S** to show
+or hide the sidebar and **⌥⌘I** to show or hide the Library inspector.
+
+Use the arrow keys while the grid has focus. **⌥⌘←** and **⌥⌘→** select the
+previous and next wallpaper in the Library or Discover. In the Library,
+**⌘Return** applies one selected wallpaper. **File → New Collection…** (⇧⌘N)
+opens a collection editor with the current selection.
+
+**⌘R** refreshes the active browser. In Discover, use **View → Back** and
+**View → Forward** to revisit pages. Settings → Keyboard Shortcuts lists
+more commands and lets you configure global shortcuts.
 
 ## Current compatibility
 
@@ -91,7 +103,9 @@ Discover and Sets appear below Hidden. Choose how to use Steam on this Mac.
   after signing in, choose **Check Sign-In**. For dependencies or extra
   confirmations, **Review on Steam** opens the full item inside Keira.
 - **API Key** uses a personal Steam Web API key stored in Keychain for native
-  subscription buttons, creator pages and additional featured content.
+  subscription buttons, creator pages and additional featured content. Keira
+  asks for confirmation before unsubscribing with the API key because Steam
+  may remove downloaded files.
 
 All three support search, filters, rankings, recommendations, infinite scrolling
 and pasting a public Workshop link or item ID. Steam receives your search terms.
@@ -313,8 +327,8 @@ user to select a Keira item once in Wallpaper Settings and enable Show as Screen
 Saver. Choose the single **Keira** tile. It follows the current wallpaper as
 you switch in the app. The same tile appears in Screen Saver settings.
 The standalone saver is optional. Settings → Lock Screen & Saver shows one
-status for the selected integration. Installation and repair actions are under
-Setup and Repair.
+status for the selected integration. Use the System Settings links to select Keira. Expand
+Troubleshooting to repair the live wallpaper or install the optional saver.
 
 Keira also synchronizes a physical-native-resolution representative image through
 `NSWorkspace`, with the selected Fill/Fit/Stretch/Center composition baked for
@@ -382,13 +396,13 @@ You can also add a copied Workshop content folder or import an individual projec
 
 ## Web wallpaper services
 
-For music wallpapers, enable **Settings → Playback → Share media metadata**.
+For music wallpapers, enable **Settings → Wallpaper Access → Share media metadata**.
 Under **Media players**, choose which players to include. Apple Music and
 Spotify are selected initially. A playing app takes priority over paused apps.
 Choose **Browsers and other Now Playing apps** for system media, including
 browser sessions. Private windows can publish titles and covers. No browser
-installation is needed. Select the wallpaper and enable **Synced lyrics**
-and **Album artwork** independently under **Wallpaper Access**. Enable
+installation is needed. Use the switch beside each wallpaper under
+**Synced Lyrics** and **Album Artwork** independently. Enable
 **Include browsers and other players** to send music metadata from this
 source to LRCLIB. In Kinetic Lyrics choose **Auto** or **LRCLIB**.
 See [system playback and privacy](WEB_WALLPAPER_NETWORK.md#system-now-playing).

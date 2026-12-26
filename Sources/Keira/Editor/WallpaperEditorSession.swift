@@ -266,14 +266,23 @@ final class EditorSession {
         } catch { present(error); return false }
     }
 
+    static func replacementAlert(title: String, saveAction: String) -> NSAlert {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = "If you don’t save, your changes will be lost."
+        alert.addButton(withTitle: saveAction)
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        let discard = alert.addButton(withTitle: "Don’t Save")
+        discard.hasDestructiveAction = true
+        discard.keyEquivalent = ""
+        return alert
+    }
+
     func confirmReplacement(afterSaving: (() -> Void)? = nil) -> Bool {
         guard !busy else { return false }
         guard dirty else { return true }
         if let web {
-            let alert = NSAlert()
-            alert.messageText = "Export changes to “\(web.title)”?"
-            alert.informativeText = "Your unsaved source edits will be lost."
-            for title in ["Export…", "Cancel", "Don’t Save"] { alert.addButton(withTitle: title) }
+            let alert = Self.replacementAlert(title: "Export changes to “\(web.title)”?", saveAction: "Export…")
             switch alert.runModal() {
             case .alertFirstButtonReturn:
                 web.export(afterSaving: afterSaving ?? { [weak self] in self?.window?.performClose(nil) })
@@ -283,10 +292,7 @@ final class EditorSession {
             return false
         }
         if let packed {
-            let alert = NSAlert()
-            alert.messageText = "Save “\(packed.title)” to your library?"
-            alert.informativeText = "Unsaved edits will be lost."
-            for title in ["Save Copy", "Cancel", "Don’t Save"] { alert.addButton(withTitle: title) }
+            let alert = Self.replacementAlert(title: "Save “\(packed.title)” to your library?", saveAction: "Save Copy")
             switch alert.runModal() {
             case .alertFirstButtonReturn:
                 packed.publish(afterSaving: afterSaving ?? { [weak self] in self?.window?.performClose(nil) })
@@ -295,10 +301,7 @@ final class EditorSession {
             }
             return false
         }
-        let alert = NSAlert()
-        alert.messageText = "Save changes to “\(project.scene.title)”?"
-        alert.informativeText = "Unsaved edits will be lost."
-        for title in ["Save", "Cancel", "Don’t Save"] { alert.addButton(withTitle: title) }
+        let alert = Self.replacementAlert(title: "Save changes to “\(project.scene.title)”?", saveAction: "Save")
         switch alert.runModal() {
         case .alertFirstButtonReturn: return save()
         case .alertThirdButtonReturn: return true
