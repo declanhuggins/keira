@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 2,
+  "componentIdentifier": "com.keiraengine.keira.scene-renderer",
+  "componentVersion": "0.1.0",
+  "protocolVersion": 1,
+  "implementation": "KeiraRenderer",
+  "license": "MIT"
+}

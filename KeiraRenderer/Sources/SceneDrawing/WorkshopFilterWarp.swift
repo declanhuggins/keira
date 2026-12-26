@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: MIT
+
+import CoreImage
+
+extension SurfaceRenderer {
+    static let refractionMode: Float = 43
+
+    /// Keep both the ripple output and its backdrop on the rendering queue.
+    /// The general tiled and animated map cases still use Core Image.
+    func refract(_ input: CIImage, over canvas: CIImage, frame: WorkshopFrame,
+                 map: Texture, mask: Texture?) throws -> CIImage? {
+        let scale = frame.values["scale"] ?? .white
+        guard scale.x == 1, scale.y == 1 else { return nil }
+        let amount = frame.scalar("strength", 0.1).clamped(to: -1...1)
+        let width = Double(frame.rect.width)
+        let distance = (2 * amount * abs(amount) * width).clamped(to: -256...256)
+        var u = [SIMD4<Float>](repeating: .zero, count: 12)
+        u[0] = [Self.refractionMode, 0, 1, mask == nil ? 0 : 1]
+        u[2].x = Float(distance)
+        let formats: UInt32 = (map.normalizedArtwork ? 2 : 0) | (mask?.normalizedArtwork == true ? 1 : 0)
+        return try apply([input, mask?.decodedStill ?? mask?.first, map.decodedStill ?? map.first, canvas],
+                         uniforms: u, immutableMaps: 3, normalizedMaps: formats)
+    }
+}
+
+extension WorkshopFilter {
+    func warp(_ input: CIImage, frame f: WorkshopFrame, canvas: CIImage, map: CIImage?) throws -> CIImage {
+        let b = f.rect, v = f.values
+        let w = Double(b.width), h = Double(b.height)
+        func shifted(_ x: Double, _ y: Double) -> CIImage {
+            input.clampedToExtent().transformed(by: CGAffineTransform(translationX: x * w, y: y * h))
+        }
+        switch kind {
+        case .depthmap:
+            guard let map else { throw SceneDrawingError.invalid("depth map") }
+            let origin = f.factor("centered", 1) * 0.5
+            let x = Double(f.pointer.x) - origin
+            let y = 1 - Double(f.pointer.y) - origin
+            let invert = f.factor("invert", 0)
+            let mid = f.factor("midlevel", 0.5)
+            let amount = (f.scalar("strength", 0.1) * min(w, h) * 0.2).clamped(to: -256...256)
+            // Interpolate four translated depth planes. A constant map must
+            // still move with the pointer, including at pure black or white.
+            let field = f.fit(map)
+            func plane(_ z: Double) -> CIImage {
+                let delta = (invert + (1 - 2 * invert) * z - mid) * amount
+                return shifted(x * delta / w, y * delta / h).cropped(to: b)
+            }
+            var image = plane(0)
+            for step in 0..<3 {
+                let bias = -Double(step)
+                let mask = field.applyingFilter("CIColorMatrix", parameters: [
+                    "inputRVector": CIVector(x: 3, y: 0, z: 0, w: 0),
+                    "inputGVector": CIVector(x: 0, y: 3, z: 0, w: 0),
+                    "inputBVector": CIVector(x: 0, y: 0, z: 3, w: 0),
+                    "inputBiasVector": CIVector(x: bias, y: bias, z: bias, w: 0)
+                ]).applyingFilter("CIColorClamp")
+                image = f.mix(plane(Double(step + 1) / 3), over: image, mask: mask)
+            }
+            return image
+        case .transform:
+            let offset = v["offset"] ?? .zero, scale = v["scale"] ?? .white
+            let sx = scale.x.clamped(to: -32...32), sy = scale.y.clamped(to: -32...32)
+            guard abs(sx) >= 0.001, abs(sy) >= 0.001 else { throw SceneDrawingError.invalid("effect scale") }
+            let move = CGAffineTransform(translationX: b.midX + offset.x.clamped(to: -8...8) * w,
+                                         y: b.midY - offset.y.clamped(to: -8...8) * h)
+                .rotated(by: -f.scalar("angle")).scaledBy(x: sx, y: sy).translatedBy(x: -b.midX, y: -b.midY)
+            let source = flags["REPEAT"] == 1 ? input.applyingFilter("CIAffineTile") : input
+            return source.transformed(by: move)
+        case .skew:
+            let left = f.scalar("left").clamped(to: -1...1), right = f.scalar("right").clamped(to: -1...1)
+            let top = f.scalar("top").clamped(to: -1...1), bottom = f.scalar("bottom").clamped(to: -1...1)
+            let x = CGAffineTransform(translationX: b.midX + w * (top + bottom) / 2,
+                                      y: b.midY - h * (left + right) / 2)
+            let shear = CGAffineTransform(a: 1, b: (left - right) * h / w,
+                                          c: (top - bottom) * w / h, d: 1, tx: 0, ty: 0)
+            guard abs(shear.a * shear.d - shear.b * shear.c) > 0.01 else {
+                throw SceneDrawingError.invalid("skew transform")
+            }
+            let source = flags["REPEAT"] == 1 ? input.applyingFilter("CIAffineTile") : input
+            return source.transformed(by: CGAffineTransform(translationX: -b.midX, y: -b.midY)
+                .concatenating(shear).concatenating(x))
+        case .irismovement:
+            let scale = (v["cursorscale"] ?? .white) * (v["cursorscalemultiplier"] ?? .white)
+            let cap = v["cursorscalelimit"] ?? .white
+            let dx = abs(cap.x).clamped(to: 0...4), dy = abs(cap.y).clamped(to: 0...4)
+            // The signed cursor spans -1...1. A unit of iris travel moves
+            // one thousandth of the layer, in the image's own coordinates.
+            return shifted(((2 * Double(f.pointer.x) - 1) * scale.x).clamped(to: -dx...dx) * 0.001,
+                           ((2 * Double(f.pointer.y) - 1) * scale.y).clamped(to: -dy...dy) * 0.001)
+        case .refraction:
+            guard let map, canvas.extent.width > 0, canvas.extent.height > 0, !canvas.extent.isInfinite else {
+                throw SceneDrawingError.invalid("refraction input")
+            }
+            let scale = v["scale"] ?? .white
+            let texture = f.fit(map).applyingFilter("CIAffineTile", parameters: [
+                kCIInputTransformKey: CGAffineTransform(scaleX: 1 / abs(scale.x).clamped(to: 0.05...64),
+                                                        y: 1 / abs(scale.y).clamped(to: 0.05...64))
+            ])
+            let background = input.composited(over: f.fit(canvas)).clampedToExtent()
+            // The stock control is signed quadratic in layer UV units.
+            // Keep the signed scale identical to the resident height-map pass.
+            let strength = f.scalar("strength", 0.1).clamped(to: -1...1)
+            return background.applyingFilter("CIDisplacementDistortion", parameters: [
+                "inputDisplacementImage": texture, kCIInputScaleKey: (2 * strength * abs(strength) * w).clamped(to: -256...256)
+            ])
+        case .periodicshake:
+            let duration = f.scalar("duration", 1).clamped(to: 0.001...1000)
+            let cycle = duration + f.scalar("period", 1).clamped(to: 0...1000)
+            let t = abs(f.time * f.scalar("timescale", 1) + f.scalar("offset")).truncatingRemainder(dividingBy: cycle)
+            if t >= duration { return input }
+            let weight = pow(max(0, sin(.pi * t / duration)), f.scalar("easing", 1).clamped(to: 0.01...10))
+            let phase = t * f.scalar("speed", 1) * 2 * .pi
+            let friction = v["friction"] ?? .white, bounds = v["bounds"] ?? Vector(-1,1,0,0)
+            let amplitude = f.scalar("strength", 0.1).clamped(to: -1...1) * weight * 0.1
+            func offset(_ angle: Double, _ axis: Double) -> Double {
+                let wave = bounds.x + (bounds.y - bounds.x) * (0.5 + 0.5 * sin(angle))
+                return amplitude * wave.clamped(to: -2...2) * axis.clamped(to: -2...2)
+            }
+            let moved = shifted(offset(phase, friction.x), offset(phase * 1.37, friction.y))
+            if let map { return f.mix(moved, over: input, mask: f.fit(map)) }
+            return moved
+        default: throw SceneDrawingError.invalid("warp type")
+        }
+    }
+}

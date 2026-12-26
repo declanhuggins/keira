@@ -1,0 +1,51 @@
+name: Checks
+on:
+  # Protected main requires both checks on up-to-date pull requests.
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: read
+concurrency:
+  group: checks-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  source:
+    name: Source and release checks
+    runs-on: >-
+      ${{ github.event.repository.private && github.repository == 'declanhuggins/keira' &&
+          github.actor == github.repository_owner &&
+          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
+          vars.KEIRA_LINUX_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ./script/Tests/ReleaseTests.sh
+      - run: python3 -m unittest script/Tests/test_compare_workshop_scenes.py script/Tests/test_recorded_renderer_reference.py
+      - run: npm test --prefix Companion
+      - run: node --test script/Tests/app-links.test.mjs
+
+  mac:
+    name: Mac, renderer and iOS
+    runs-on: >-
+      ${{ github.event.repository.private && github.repository == 'declanhuggins/keira' &&
+          github.actor == github.repository_owner &&
+          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
+          vars.KEIRA_MAC_RUNNER || 'xcode-27' }}
+    timeout-minutes: 65
+    env:
+      KEIRA_RENDERER: mit
+      KEIRA_SIGNING_IDENTITY: "-"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: xcodebuild -version && ./script/setup.sh
+      - run: python3 -m unittest script/Tests/test_playback_benchmark.py script/Tests/test_profile_desktop_playback.py
+      - name: Test native components and build the signed bundles
+        env:
+          KEIRA_RUNNER: ${{ runner.environment }}
+        run: ./script/check.sh --full

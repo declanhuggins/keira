@@ -1,0 +1,110 @@
+name: Prepare signed Mac release
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version without the v prefix (for example, 1.2.3)
+        required: true
+        type: string
+      create_draft:
+        description: Create a GitHub draft after verification (leave off for a full notarization rehearsal)
+        type: boolean
+        default: false
+      include_updates:
+        description: Include Sparkle and its third-party components for signed automatic updates
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: mac-distribution
+  cancel-in-progress: false
+jobs:
+  checks:
+    if: github.ref == 'refs/heads/main' && github.repository == 'declanhuggins/keira'
+    uses: ./.github/workflows/check.yml
+
+  distribution:
+    needs: checks
+    runs-on: xcode-27
+    timeout-minutes: 75
+    environment: distribution
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ inputs.version }}
+      KEIRA_WITH_SPARKLE: ${{ inputs.include_updates && '1' || '0' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify the signing runner
+        env:
+          KEIRA_RUNNER: ${{ runner.environment }}
+        run: |
+          [[ "$KEIRA_RUNNER" == github-hosted && "$(uname -m)" == arm64 ]] ||
+            { echo 'Signing requires a GitHub-hosted Apple silicon runner.' >&2; exit 1; }
+      - name: Check the version, published feed and draft releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            python3 script/release_notes.py "$VERSION" --updates "$KEIRA_WITH_SPARKLE" > "$RUNNER_TEMP/notes.md"
+      - name: Sign, notarize, staple and verify the Mac application
+        env:
+          CERTIFICATE: ${{ secrets.DEVELOPER_ID_P12_BASE64 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.DEVELOPER_ID_PASSWORD }}
+          NOTARY_KEY: ${{ secrets.NOTARY_KEY_BASE64 }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+          SPARKLE_PRIVATE_KEY: ${{ inputs.include_updates && secrets.SPARKLE_PRIVATE_KEY || '' }}
+          KEIRA_SPARKLE_PUBLIC_KEY: ${{ vars.SPARKLE_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          : "${CERTIFICATE:?Missing DEVELOPER_ID_P12_BASE64}" "${CERTIFICATE_PASSWORD:?Missing DEVELOPER_ID_PASSWORD}"
+          : "${NOTARY_KEY:?Missing NOTARY_KEY_BASE64}" "${NOTARY_KEY_ID:?}" "${NOTARY_ISSUER_ID:?}"
+          if [[ "$KEIRA_WITH_SPARKLE" == 1 ]]; then
+            : "${SPARKLE_PRIVATE_KEY:?}" "${KEIRA_SPARKLE_PUBLIC_KEY:?}"
+          fi
+          umask 077
+          temp=$(mktemp -d "$RUNNER_TEMP/keira.XXXXXXXX")
+          kc="$temp/signing.keychain-db"
+          trap 'security delete-keychain "$kc" || true; rm -rf "$temp"' EXIT
+          export NOTARY_KEY_FILE="$temp/key.p8"
+          printf '%s' "$NOTARY_KEY" | base64 -D > "$NOTARY_KEY_FILE"
+          printf '%s' "$CERTIFICATE" | base64 -D > "$temp/certificate.p12"
+          password=$(openssl rand -hex 32)
+          security create-keychain -p "$password" "$kc"
+          security set-keychain-settings -lut 6300 "$kc"
+          security unlock-keychain -p "$password" "$kc"
+          security import "$temp/certificate.p12" -k "$kc" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$kc" >/dev/null
+          security list-keychains -d user -s "$kc"
+          unset CERTIFICATE CERTIFICATE_PASSWORD NOTARY_KEY password
+          export KEIRA_SIGNING_IDENTITY="$(security find-identity -v -p codesigning "$kc" | awk -F'"' '/"Developer ID Application:/ {print $2}')"
+          [[ -n "$KEIRA_SIGNING_IDENTITY" && "$KEIRA_SIGNING_IDENTITY" != *$'\n'* ]] ||
+            { echo 'Expected exactly one valid Developer ID Application identity.' >&2; exit 1; }
+          xcrun notarytool history --key "$NOTARY_KEY_FILE" --key-id "$NOTARY_KEY_ID" \
+            --issuer "$NOTARY_ISSUER_ID" --output-format json >/dev/null
+          ./script/release.sh "$VERSION"
+      - name: Verify archives and record notarization
+        run: |
+          set -euo pipefail
+          cd "dist/release-$VERSION"
+          shasum -a 256 -c SHA256SUMS
+          submission=$(plutil -extract id raw ../notary-result.json)
+          echo "Keira $VERSION at $GITHUB_SHA passed Gatekeeper. Apple submission $submission." >> "$GITHUB_STEP_SUMMARY"
+      - name: Create a draft for manual review
+        if: inputs.create_draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "dist/release-$VERSION"
+          artifacts=("Keira-$VERSION-macOS-arm64.zip" "Keira-$VERSION-source.tar.gz" SHA256SUMS)
+          if [[ "$KEIRA_WITH_SPARKLE" == 1 ]]; then artifacts+=(appcast.xml); fi
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \
+            --title "Keira $VERSION" --notes-file "$RUNNER_TEMP/notes.md" --generate-notes "${artifacts[@]}"
