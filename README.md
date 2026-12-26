@@ -39,6 +39,10 @@ Keep a favorite scene on your MacBook. On your external display, [schedule a col
 
 You can also use built-in macOS wallpapers, including Apple Aerials, or [import your own videos](docs/LOCAL_VIDEO.md) without Steam.
 
+## Share a wallpaper
+
+In the current [source build](#build-from-source), right-click a wallpaper in your Library and choose **Share…** to [send a copy](docs/WALLPAPER_SHARING.md) via AirDrop or Messages. Your friend can open the file in Keira to import it.
+
 ## Support
 
 If a wallpaper is missing, check [Steam downloads](docs/STEAM_DOWNLOADS.md). If playback stops, check the [menu bar and playback rules](docs/MAC_GUIDE.md#menu-bar) before filing a report.
