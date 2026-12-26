@@ -7,8 +7,7 @@ in the website checkout. Record the running Release app on a clean
 test desktop for walkthroughs. Capture the selection, the action and its result
 in one take. Keep the original video, a clean still and the precise build
 revision together outside Git. For comparisons, match the source projects and
-verify timing again before encoding. The offsets below belong to the previous
-recordings.
+verify timing again before encoding. The offsets below apply to the December 25 recordings.
 
 ## Paired recordings on keiraengine.com
 
@@ -22,9 +21,18 @@ The homepage features five Steam Workshop Scene projects. Each title links to th
 | [Hope](https://steamcommunity.com/sharedfiles/filedetails/?id=3423436775) | JL_Mavrick | [SamDoesArts](https://www.patreon.com/samdoesarts/) |
 | [Abandoned Airport in Summer](https://steamcommunity.com/sharedfiles/filedetails/?id=1704469491) | Mélu-Chan 2027 | [Tokyo Genso, Haneda Airport](https://www.pixiv.net/en/artworks/5385435) |
 
-On December 16, 2026 we rendered these five projects on macOS with [Keira’s built-in Swift renderer](SCENE_RENDERER_COMPONENT.md). Each project JSON and scene package matched the SHA-256 hashes from the December 12 Windows recording. The Windows side uses the upper left 1280 × 720 quadrant of that review’s original grid, recorded in Wallpaper Engine 2.8.0.42.
+The December 25, 2026 gallery opens with Hope. For each scene, the Mac and
+Windows copies of both `project.json` and `scene.pkg` matched by SHA-256.
+The Mac side uses [Keira’s Swift renderer](SCENE_RENDERER_COMPONENT.md)
+at a fixed 30 fps. The Windows side comes from a new 360-frame Wallpaper
+Engine capture at 1280 × 720. The two recordings share one playback clock
+after encoding. Their frame offsets approximate the same point in each
+animation. Camera shake and particles can differ.
 
-The Mac export used the MIT renderer’s Release build. A local driver called `SceneFrames.image(at:)` once for each of 360 frames, advancing the scene clock by 1/30 second per frame. It used a 1280 × 720 preview surface with SceneScript and system audio disabled. We compared samples with the signed Release executable and kept the full output of each frame, including the bright highlights in Altitude and stretched edges in Sea. The video shows the rendered scenes at a fixed cadence. It does not measure real-time playback performance.
+The standard clips use no audio or pointer input. Selecting **Cursor effects**
+switches to a separate Keira recording for Hope, Sea or Altitude. A smooth
+pointer path drives the renderer and positions the visible cursor. Opening
+a comparison restores the standard recording.
 
 ### Reproducing the Mac frames
 
@@ -44,7 +52,7 @@ renderer sources. If using a custom `--build-root`, pass it to both commands.
 KEIRA_RENDERER=mit ./script/build_scene_renderer.sh build --configuration Release
 review="$(mktemp -d)"
 ./script/export_scene_sequence.py --project "$copy/1926677846" --assets "$copy/assets" \
-  --frames 102 177 251 --output "$review/fuji"
+  --frames 60 135 209 --output "$review/fuji"
 python3 -m unittest script/Tests/test_export_scene_sequence.py
 ```
 
@@ -57,17 +65,16 @@ H.264 encoding. The tool leaves the website and current desktop untouched.
 
 ### Matching the recordings
 
-These are zero-based frame numbers. The Mac column starts from scene time zero. The Windows column starts from the first frame of the 240-frame review grid, which already includes a startup trim.
+Both columns use zero-based indices into the full recordings. Subtract one
+from a one-based Windows filename to get its index.
 
 | Scene | First Mac frame | First Windows frame | Output frames at 30 fps |
 | --- | ---: | ---: | ---: |
-| Mt. Fuji Japan | 102 | 90 | 150 |
-| Altitude | 107 | 87 | 150 |
-| Sea | 43 | 32 | 189 |
-| Hope | 86 | 70 | 168 |
-| Abandoned Airport in Summer | 27 | 16 | 220 |
-
-We estimated elapsed scene time at the start of each Windows clip using the archived fixed-step references and their startup trims. We checked feature motion and changes in brightness across the beginning, middle and end of each interval. In Hope, subtracting camera motion from the subject’s movement independently confirmed the offset to within a frame. For the other four scenes the estimates rely on the reference captures. Camera paths, particles and individual effects can still differ between renderers.
+| Hope | 60 | 48 | 168 |
+| Mt. Fuji Japan | 60 | 51 | 150 |
+| Altitude | 60 | 37 | 150 |
+| Sea | 60 | 52 | 189 |
+| Abandoned Airport in Summer | 60 | 51 | 220 |
 
 Preserve both sources at their original speed. Trim by frame index and set both input time bases with `settb=1/30,setpts=N` before stacking the frames. Put Keira on the left and Windows on the right in a single 2560 × 720 video track. Encode the same Keira interval separately for the expanded viewer. Use silent H.264 with BT.709, 4:2:0, the slow preset and fast start. The five-second Mt. Fuji loop uses two passes at 1,323 kbps with eight B-frames and SSIM tuning to preserve subtle motion within the 1 MiB opening media budget. Its expanded version uses CRF 19. The other scenes use CRF 22. Generate the WebP posters and thumbnails from each side’s first selected frame.
 
@@ -78,12 +85,12 @@ Check the frame count and presentation timestamps of both exports against the ta
 The [frame scorer](../script/score_scene_frames.py) uses NumPy and Pillow
 in a separate analysis environment. Give it two directories of 1280 × 720
 RGB PNG files named `frame-NNNN.png`. The offset is the Mac index minus
-the Windows index. For example, a Fuji comparison with Mac frames 102,
-177 and 251 needs Windows frames 90, 165 and 239.
+the Windows index. For example, a Fuji comparison with Mac frames 60,
+135 and 209 needs Windows frames 51, 126 and 200.
 
 ```sh
 python3 script/score_scene_frames.py --reference "$review/windows-fuji" \
-  --candidate "$review/fuji" --offset 12
+  --candidate "$review/fuji" --offset 9
 ```
 
 The command rejects missing or extra numbered frames. Add `--json` for
@@ -95,18 +102,30 @@ RGB values across the entire frame.
 
 For a five-scene review, take nine samples per interval including both
 endpoints. Add `round(i * (length - 1) / 8)` to each first frame for
-`i = 0…8`, rounding ties to even. Use the same Windows indices for the old
-Mac helper in the upper right of the original grid. Keep the full frame and
-the fixed offsets. Check package hashes before comparing. Video compression,
+`i = 0…8`, rounding ties to even. Keep the full frame and the fixed offsets. Check package hashes before comparing. Video compression,
 cursor history, random particle placement and clock differences can all
 reduce agreement. Check movement, unsupported projects and live frame rates
 separately. Do not interpret the bar as a percentage of engine features.
 
-### Mac feature screenshots
+### Mac screenshots and walkthroughs
 
-The December 16 captures under `public/media/action/` are native Keira windows. The collection editor shows a temporary Daydreams collection with five thumbnails from Favorites. The Displays pane uses the Mac’s built-in screen with a sample Landscapes assignment and two temporary profiles. Both use isolated preferences. The Discover window shows Seyul’s Steam Workshop page in the running app, with Fujiyoshida selected. These three captures show only the app windows. CSS adds the desktop backgrounds. The other six images show the library, compact view and settings at two sizes.
+The [Mac guide](https://keiraengine.com/guide/) contains nine silent,
+on-demand recordings. The December 25 session used an instrumented copy
+of the native app with isolated preferences and pairing disabled. The Library
+included 255 macOS wallpapers, Keira’s bundled example and a curated set
+of projects and videos. Other windows were hidden during capture.
 
-On December 16, 2026, the maintainer approved the five credited comparisons and nine app screenshots for [keiraengine.com](https://keiraengine.com/). Keep the credits with the recordings and review replacement media before publishing it. The site does not distribute Workshop source packages. The [private comparison workflow](SCENE_AB_TESTING.md) remains separate from the website export.
+The desktop walkthroughs play local video exports of the featured scenes.
+The menu recording uses Keira’s menu controls in a native popover.
+The other walkthroughs cover Apple Aerials, Discover, compact browsing,
+collections, display profiles, the editor and playback rules. The six window
+stills preserve the native window edges. Hope provides the desktop background
+around the three feature shots.
+
+Keep the credits with each recording and review replacement media before
+publishing it. The site does not distribute Workshop project packages. Keep
+the [private comparison workflow](SCENE_AB_TESTING.md) separate from the
+website export.
 
 ## Earlier Wallpaper Engine examples
 

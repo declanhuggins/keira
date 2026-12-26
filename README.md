@@ -28,6 +28,8 @@ Play supported Wallpaper Engine projects, build collections and choose what play
 
 ## What you can do
 
+[Watch Keira switch wallpapers](https://keiraengine.com/guide/#apply) or [compare five scenes with Wallpaper Engine](https://keiraengine.com/#browse). For Hope, Sea and Altitude, the cursor button shows how the scene moves with the pointer.
+
 - **Play Workshop scenes on Mac.** Keira’s [Swift and Metal renderer](docs/SCENE_RENDERER_COMPONENT.md) reads the project’s layers, materials and animations. Scene playback is opt-in. Some shaders, scripts and effects render differently.
 - **Keep a different wallpaper on each display.** Put a collection on your external monitor and keep one wallpaper on your MacBook. Save the layout as a display profile.
 - **Organize your library.** Drag selected wallpapers into a collection. Start it from the menu bar and skip ahead without opening the library.
