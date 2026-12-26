@@ -1,0 +1,172 @@
+name: Verify private Mac rehearsal
+on:
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: Full reviewed main SHA
+        type: string
+        required: true
+      phase:
+        description: Build an artifact or test the bytes already on the private draft
+        type: choice
+        options: [build, readback]
+        required: true
+      zip_sha256:
+        description: Required for readback, copied from the verified build
+        type: string
+
+# No tag, release, branch or feed writes. Only the build sees distribution secrets.
+permissions:
+  contents: read
+concurrency:
+  group: mac-distribution
+  cancel-in-progress: false
+
+jobs:
+  guard:
+    permissions:
+      actions: read
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require private reviewed main and an unused tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVIEWED: ${{ inputs.expected_sha }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = declanhuggins/keira
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_SHA" = "$REVIEWED"
+          test "$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)" = true
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$REVIEWED"
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/check.yml/runs?event=push&branch=main&head_sha=$REVIEWED" |
+            jq -e --arg sha "$REVIEWED" '.workflow_runs[0] | .head_sha == $sha and .conclusion == "success"'
+          gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v0.0.2" |
+            jq -e 'all(.[]; .ref != "refs/tags/v0.0.2")'
+
+  build:
+    if: inputs.phase == 'build'
+    needs: guard
+    runs-on: xcode-27
+    timeout-minutes: 75
+    environment: distribution
+    env:
+      VERSION: 0.0.2
+      KEIRA_WITH_SPARKLE: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the signing host and clean checkout
+        env:
+          HOST: ${{ runner.environment }}
+        run: |
+          test "$HOST" = github-hosted
+          test "$(uname -m)" = arm64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain)"
+      - name: Sign, notarize, staple and verify the Mac application
+        env:
+          CERTIFICATE: ${{ secrets.DEVELOPER_ID_P12_BASE64 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.DEVELOPER_ID_PASSWORD }}
+          NOTARY_KEY: ${{ secrets.NOTARY_KEY_BASE64 }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          : "${CERTIFICATE:?Missing DEVELOPER_ID_P12_BASE64}" "${CERTIFICATE_PASSWORD:?Missing DEVELOPER_ID_PASSWORD}"
+          : "${NOTARY_KEY:?Missing NOTARY_KEY_BASE64}" "${NOTARY_KEY_ID:?}" "${NOTARY_ISSUER_ID:?}"
+          umask 077
+          temp=$(mktemp -d "$RUNNER_TEMP/keira.XXXXXXXX")
+          kc="$temp/signing.keychain-db"
+          trap 'security delete-keychain "$kc" || true; rm -rf "$temp"' EXIT
+          export NOTARY_KEY_FILE="$temp/key.p8"
+          printf '%s' "$NOTARY_KEY" | base64 -D > "$NOTARY_KEY_FILE"
+          printf '%s' "$CERTIFICATE" | base64 -D > "$temp/certificate.p12"
+          password=$(openssl rand -hex 32)
+          security create-keychain -p "$password" "$kc"
+          security set-keychain-settings -lut 6300 "$kc"
+          security unlock-keychain -p "$password" "$kc"
+          security import "$temp/certificate.p12" -k "$kc" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$kc" >/dev/null
+          security list-keychains -d user -s "$kc"
+          unset CERTIFICATE CERTIFICATE_PASSWORD NOTARY_KEY password
+          export KEIRA_SIGNING_IDENTITY="$(security find-identity -v -p codesigning "$kc" | awk -F'"' '/"Developer ID Application:/ {print $2}')"
+          [[ -n "$KEIRA_SIGNING_IDENTITY" && "$KEIRA_SIGNING_IDENTITY" != *$'\n'* ]] ||
+            { echo 'Expected exactly one valid Developer ID Application identity.' >&2; exit 1; }
+          xcrun notarytool history --key "$NOTARY_KEY_FILE" --key-id "$NOTARY_KEY_ID" \
+            --issuer "$NOTARY_ISSUER_ID" --output-format json >/dev/null
+          ./script/release.sh "$VERSION"
+      - name: Verify archives and record notarization
+        run: |
+          set -euo pipefail
+          cd "dist/release-$VERSION"
+          shasum -a 256 -c SHA256SUMS
+          submission=$(plutil -extract id raw ../notary-result.json)
+          echo "Keira $VERSION at $GITHUB_SHA passed Gatekeeper. Apple submission $submission." >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rehearsal-${{ github.sha }}
+          path: |
+            dist/release-0.0.2/Keira-0.0.2-macOS-arm64.zip
+            dist/release-0.0.2/Keira-0.0.2-source.tar.gz
+            dist/release-0.0.2/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  install:
+    needs: [guard, build]
+    if: >-
+      !cancelled() && needs.guard.result == 'success' &&
+      (needs.build.result == 'success' || inputs.phase == 'readback')
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.phase == 'build'
+        with:
+          name: rehearsal-${{ github.sha }}
+          path: dist/rehearsal
+      - name: Download exact files from the unpublished draft
+        if: inputs.phase == 'readback'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED: ${{ inputs.zip_sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED" =~ ^[0-9a-f]{64}$ ]]
+          mkdir -p dist/rehearsal
+          cd dist/rehearsal
+          api="repos/$GITHUB_REPOSITORY/releases"
+          gh api "$api/497986921" | jq -e --arg sha "$GITHUB_SHA" '
+            select(.tag_name == "v0.0.2" and .draft == true and .target_commitish == $sha)
+            ' > "$RUNNER_TEMP/draft.json"
+          for name in Keira-0.0.2-macOS-arm64.zip Keira-0.0.2-source.tar.gz SHA256SUMS; do
+            id=$(jq -er --arg name "$name" '.assets[] | select(.name==$name and .state=="uploaded") | .id' "$RUNNER_TEMP/draft.json")
+            [[ "$id" =~ ^[0-9]+$ ]]
+            gh api -H "Accept: application/octet-stream" "$api/assets/$id" > "$name"
+          done
+          echo "$EXPECTED  Keira-0.0.2-macOS-arm64.zip" | shasum -a 256 -c -
+      - name: Install on a fresh Mac and open a shared wallpaper
+        env:
+          HOST: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          test "$HOST" = github-hosted
+          test "$(uname -m)" = arm64
+          [[ "$(sw_vers -productVersion)" == 26.* ]]
+          sw_vers
+          cd dist/rehearsal
+          shasum -a 256 Keira-0.0.2-macOS-arm64.zip Keira-0.0.2-source.tar.gz | tee computed
+          cmp computed SHA256SUMS
+          ditto -x -k Keira-0.0.2-macOS-arm64.zip unpacked
+          app=unpacked/Keira.app
+          codesign --verify --deep --strict "$app"
+          xcrun stapler validate "$app"
+          spctl --assess --type execute --verbose=4 "$app"
+          python3 ../../script/Tests/smoke_private_mac.py
