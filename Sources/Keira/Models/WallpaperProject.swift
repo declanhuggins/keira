@@ -12,6 +12,8 @@ public struct WallpaperProject: Identifiable, Equatable, Sendable {
     public let entryURL: URL?
     public let previewURL: URL?
     public let workshopID: String?
+    /// Attribution only. This never participates in Steam identity or permissions.
+    let sourceWorkshopID: String?
     public let properties: [WallpaperProperty]
     public let fileSize: Int64?
     public let contentRating: WallpaperContentRating
@@ -36,6 +38,7 @@ public struct WallpaperProject: Identifiable, Equatable, Sendable {
         entryURL: URL? = nil,
         previewURL: URL? = nil,
         workshopID: String? = nil,
+        sourceWorkshopID: String? = nil,
         properties: [WallpaperProperty] = [],
         fileSize: Int64? = nil,
         contentRating: WallpaperContentRating = .mature,
@@ -51,6 +54,7 @@ public struct WallpaperProject: Identifiable, Equatable, Sendable {
         self.entryURL = entryURL
         self.previewURL = previewURL
         self.workshopID = workshopID
+        self.sourceWorkshopID = sourceWorkshopID
         self.properties = properties
         self.fileSize = fileSize
         self.contentRating = contentRating

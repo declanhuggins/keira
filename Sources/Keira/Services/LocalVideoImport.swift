@@ -70,6 +70,10 @@ struct LocalVideoImport: Sendable {
 
 extension WallpaperStore {
     func importSelectedWallpapers(_ urls: [URL]) {
+        let archives = urls.filter(WallpaperSharing.isArchive)
+        if !archives.isEmpty { importWallpaperArchives(archives) }
+        let urls = urls.filter { !WallpaperSharing.isArchive($0) }
+        guard !urls.isEmpty else { return }
         let existingCount = settings.customLibraryRoots.count
         var movies = [URL]()
         for url in urls {

@@ -589,7 +589,7 @@ final class VideoWallpaperRendererTests: XCTestCase {
         return try XCTUnwrap(context.makeImage())
     }
 
-    private static func writeMovie(to url: URL, frameCount: Int = 6) async throws {
+    static func writeMovie(to url: URL, frameCount: Int = 6) async throws {
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.h264,

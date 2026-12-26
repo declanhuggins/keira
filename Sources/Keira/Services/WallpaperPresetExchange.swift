@@ -70,7 +70,7 @@ enum WallpaperPresetExchange {
         )
     }
 
-    private static func validate(_ preset: WallpaperPreset) throws {
+    static func validate(_ preset: WallpaperPreset) throws {
         guard WallpaperPreset.validatedName(preset.name) == preset.name,
               preset.properties.count <= ProjectParser.maximumPropertyCount,
               preset.properties.allSatisfy({ !$0.key.isEmpty && isPortable($0.value) }) else {

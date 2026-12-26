@@ -60,6 +60,7 @@ struct WallpaperFileActions: View {
         WallpaperEditorWindowController.shared.show(store: store, editing: project)
       }
     }
+    WallpaperSharingActions(store: store, projects: [project])
     Button("Show in Finder", systemImage: "folder") { store.reveal(project) }
     if let id = project.workshopID, let links = WorkshopLinks(id) {
       Menu("Steam Workshop", systemImage: "storefront") {
@@ -78,7 +79,7 @@ struct WallpaperFileActions: View {
         title: project.title, translation: project.translatesTitle ? store.titleIndex.translations[project.title] : nil,
         copy: store.copyWallpaperTitle
       )
-      if let id = project.workshopID { WorkshopCopyActions(id: id) }
+      if let id = project.workshopID ?? project.sourceWorkshopID { WorkshopCopyActions(id: id) }
       Divider()
       Button("Wallpaper Identifier") { store.copyIdentifier(for: project) }
       Button("File Path") { store.copyPath(for: project) }

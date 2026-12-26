@@ -92,6 +92,7 @@ public struct ProjectParser: Sendable {
             entryURL: entryURL,
             previewURL: previewURL,
             workshopID: workshopID,
+            sourceWorkshopID: normalizedWorkshopID(root["keiraSourceWorkshopID"]),
             properties: parseProperties(from: root),
             fileSize: mode == .library ? directorySize(at: directoryURL) : nil,
             contentRating: WallpaperContentRating(projectValue: root["contentrating"]?.stringValue),

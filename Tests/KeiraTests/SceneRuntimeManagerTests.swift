@@ -560,6 +560,24 @@ final class SceneRuntimeManagerTests: XCTestCase {
         }
     }
 
+    func testManagerAcceptsLooseSceneOnlyWhenMatchingPackageIsAbsent() async throws {
+        try await withTemporaryDirectory { home in
+            let project = try makeSceneProject(in: home, directoryName: "unpacked", entryFile: "loose.json")
+            let entry = try XCTUnwrap(project.entryURL)
+            try writeUTF8(#"{"objects":[]}"#, to: entry)
+            XCTAssertTrue(project.canApply)
+            let applicationURL = try makeProviderApplication(in: home, marked: true)
+            let assetsURL = try makeAssets(in: home)
+            let manager = SceneRuntimeManager(locator: SceneRuntimeLocator(homeDirectory: home))
+            defer { manager.stopAndRelease() }
+            try await apply(project, to: manager, runtimePath: applicationURL.path, assetsPath: assetsURL.path)
+            XCTAssertTrue(manager.isRunning)
+            let package = try XCTUnwrap(project.scenePackageURL)
+            try FileManager.default.createSymbolicLink(at: package, withDestinationURL: entry)
+            XCTAssertFalse(project.canApply)
+        }
+    }
+
     func testManagerRequiresPackageMatchingManifestSelectedEntry() async throws {
         try await withTemporaryDirectory { home in
             let project = try makeSceneProject(
