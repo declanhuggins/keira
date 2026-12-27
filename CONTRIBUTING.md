@@ -4,9 +4,11 @@ For a wallpaper that looks wrong, [search issues](https://github.com/declanhuggi
 
 ## Pull requests
 
-Start a branch from the latest `main`. If you’re proposing a feature or changing the renderer protocol, open an issue first so we can agree on the behavior.
+Use `dev` for ongoing work. Start topic branches from the latest `dev` and target `dev` when opening a pull request. Reserve pull requests to `main` for [new releases](docs/MAC_RELEASES.md).
 
-Explain what changed, how to reproduce the original problem and which checks you ran. Add a regression test for a fix. For visual changes, include the Mac model, macOS version and before-and-after images if you can share them. Keep the branch up to date with `main` while it’s under review.
+If you’re proposing a feature or changing the renderer protocol, open an issue first so we can agree on the behavior.
+
+Explain what changed, how to reproduce the original problem and which checks you ran. Add a regression test for a fix. For visual changes, include the Mac model, macOS version and before-and-after images if you can share them. Keep the branch up to date with its target while it’s under review.
 
 ## Tests
 

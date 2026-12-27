@@ -16,6 +16,8 @@ For automatic updates, run `"$(./script/lib/prepare_sparkle.sh)/bin/generate_key
 
 ## Prepare a draft
 
+When the next version is ready, review the changes on `dev` and open a release pull request to `main`. After it merges, prepare the draft from the merged commit.
+
 1. Check the intended commit on `main` against the [required checks](../.github/workflows/check.yml). Verify `./script/test.sh --full` on a physical Apple silicon Mac. GitHub-hosted Macs may lack working WebKit canvas readback or Metal features needed for [renderer tests](SCENE_RENDERER_COMPONENT.md). Confirm the editor and wallpaper sharing tests ran on the physical Mac.
 2. Start **Prepare signed Mac release** from `main`. Enter an unused, increasing version such as `1.2.3`, without a leading `v`. The workflow rejects existing releases and drafts with the same version. Build numbers are 10000 × major + 100 × minor + patch + 10, up to version 999.99.99.
 3. Select **Create a GitHub draft** to retain the artifacts. Leave it unchecked to test signing and notarization without creating a release. Select **Include Sparkle** if the app should support automatic updates.
