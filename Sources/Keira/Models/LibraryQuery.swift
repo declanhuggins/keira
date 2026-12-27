@@ -315,7 +315,7 @@ public struct LibraryQuery: Equatable, Codable, Sendable {
     /// The filter state shown the first time the library opens. Users can
     /// remove this facet normally with the checkbox or Clear Filters.
     public static var libraryDefault: LibraryQuery {
-        LibraryQuery(selectedContentRatings: [.everyone])
+        LibraryQuery(selectedContentRatings: [.everyone], sortField: .dateSubscribed, sortDirection: .descending)
     }
 
     public var selectedKinds: Set<WallpaperKind>

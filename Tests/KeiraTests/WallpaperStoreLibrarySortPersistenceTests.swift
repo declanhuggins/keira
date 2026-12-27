@@ -5,7 +5,7 @@ import XCTest
 
 final class WallpaperStoreLibrarySortPersistenceTests: XCTestCase {
     @MainActor
-    func testStoreRestoresAndPersistsLibrarySortOrder() async throws {
+    func testStoreStartsWithNewestSubscriptionsAndPersistsCustomSortOrder() async throws {
         try await withTemporaryDirectory { root in
             let suiteName = "Keira.LibrarySortPersistenceTests.\(UUID().uuidString)"
             let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
@@ -17,8 +17,6 @@ final class WallpaperStoreLibrarySortPersistenceTests: XCTestCase {
             let settings = UserSettings(defaults: defaults)
             settings.automaticallyRefresh = false
             settings.addLibraryRoot(library)
-            settings.librarySortField = .dateSubscribed
-            settings.librarySortDirection = .descending
 
             let store = WallpaperStore(
                 settings: settings,

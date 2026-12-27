@@ -214,4 +214,4 @@ combined passes. Its exact tracking artifacts and noise pattern can differ.
 
 ## Media and permissions
 
-The host supplies frequency amplitudes over a pipe when the user enables audio response. The helper has no system audio capture, microphone or JIT entitlement. SceneScript and Now Playing access have separate controls. The [Lock Screen bridge](SCENE_LOCKSCREEN_BRIDGE.md) uses IOSurface identifiers with local visibility.
+The host supplies frequency amplitudes over a pipe when audio response is enabled. The helper has no system audio capture, microphone or JIT entitlement. SceneScript and Now Playing access have separate controls. The [Lock Screen bridge](SCENE_LOCKSCREEN_BRIDGE.md) uses IOSurface identifiers with local visibility.

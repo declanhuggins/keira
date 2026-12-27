@@ -6,7 +6,7 @@ Some effects may look different from the Windows version or be missing.
 Some projects won’t play.
 
 [Scene playback](MAC_GUIDE.md#your-first-workshop-wallpaper) is on by default. Self-contained projects work offline. Some projects need Wallpaper Engine’s [shared assets](STEAM_DOWNLOADS.md#shared-scene-assets).
-SceneScript and system audio response are separate opt-ins.
+New installs enable SceneScript and audio-responsive visuals. You can disable them independently in **Settings → Scene Wallpapers**.
 
 See the [format table](MAC_GUIDE.md#current-compatibility) for other wallpaper
 types. The Mac download includes [animated Lock Screen support and a standalone screen saver](MAC_GUIDE.md#screen-saver-and-lock-screen).

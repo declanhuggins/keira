@@ -28,11 +28,11 @@ final class UserSettingsTests: XCTestCase {
 
     let settings = UserSettings(defaults: defaults)
 
-    XCTAssertEqual(settings.visibleApplicationBehavior, .keepRunning)
+    XCTAssertEqual(settings.visibleApplicationBehavior, .pause)
     XCTAssertEqual(settings.windowCoverageThresholdPercent, 60)
     XCTAssertEqual(settings.fullscreenApplicationBehavior, .pause)
     XCTAssertEqual(settings.audioPlayingBehavior, .keepRunning)
-    XCTAssertEqual(settings.batteryPowerBehavior, .pause)
+    XCTAssertEqual(settings.batteryPowerBehavior, .keepRunning)
     XCTAssertEqual(settings.lowBatteryRule, LowBatteryPlaybackRule())
     XCTAssertNil(settings.playbackPreferences.lowBatteryRule)
     XCTAssertFalse(settings.reducesRenderingOnBattery)
@@ -51,13 +51,17 @@ final class UserSettingsTests: XCTestCase {
     XCTAssertEqual(settings.displayMode, .allDisplays)
     XCTAssertTrue(settings.displayAssignments.isEmpty)
     XCTAssertTrue(settings.displayProfiles.isEmpty)
-    XCTAssertEqual(settings.librarySortField, .title)
-    XCTAssertEqual(settings.librarySortDirection, .ascending)
+    XCTAssertEqual(settings.librarySortField, .dateSubscribed)
+    XCTAssertEqual(settings.librarySortDirection, .descending)
     XCTAssertTrue(settings.hidesDockIcon)
     XCTAssertTrue(settings.includesMacOSWallpapers)
     XCTAssertFalse(settings.showsMatureContent)
     XCTAssertTrue(settings.hidesMatureContent)
-    XCTAssertFalse(settings.enablesWorkshopDiscovery)
+    XCTAssertTrue(settings.enablesWorkshopDiscovery)
+    XCTAssertTrue(settings.allowsInteraction)
+    XCTAssertTrue(settings.allowsWebAudioResponse)
+    XCTAssertTrue(settings.muteAudio)
+    XCTAssertFalse(settings.allowsWebMediaIntegration)
     #if DEBUG
     XCTAssertTrue(settings.allowsMobileCompanionHosting)
     #endif
@@ -66,6 +70,26 @@ final class UserSettingsTests: XCTestCase {
       RenderResolutionScale.allCases.map(\.factor),
       [1.0, 0.5, 2.0 / 3.0, 0.75, 1.0]
     )
+  }
+
+  @MainActor
+  func testFirstLaunchPlaysOnBatteryAndPausesOnlyCoveredDisplays() throws {
+    let suiteName = "Keira.PlaybackDefaults.\(UUID())"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+    let settings = UserSettings(defaults: defaults)
+    let state = PlaybackPolicyState(
+      displayWindowCoverages: [
+        DisplayWindowCoverage(displayID: 1, displayName: "Main", coveredFraction: 0.60),
+        DisplayWindowCoverage(displayID: 2, displayName: "Other", coveredFraction: 0.59),
+      ],
+      isOnBatteryPower: true
+    )
+    for preferences in [settings.playbackPreferences, PlaybackPreferences()] {
+      let decision = PlaybackPolicyEvaluator.evaluate(state: state, preferences: preferences)
+      XCTAssertEqual(decision.action(forDisplayID: 1), .pause)
+      XCTAssertEqual(decision.action(forDisplayID: 2), .play)
+    }
   }
 
   @MainActor
@@ -181,7 +205,7 @@ final class UserSettingsTests: XCTestCase {
     settings?.windowCoverageThresholdPercent = 73
     settings?.fullscreenApplicationBehavior = .stopAndRelease
     settings?.audioPlayingBehavior = .pause
-    settings?.batteryPowerBehavior = .keepRunning
+    settings?.batteryPowerBehavior = .pause
     settings?.frameRate = .fps120
     settings?.reducesRenderingOnBattery = true
     settings?.batteryRenderLimits = BatteryRenderLimits(frameRate: .fps30, resolutionScale: .threeQuarters)
@@ -197,9 +221,11 @@ final class UserSettingsTests: XCTestCase {
     settings?.lockScreenWallpaperMotion = .still
     settings?.renderResolutionScale = .half
     settings?.displayMode = .primaryDisplay
-    settings?.librarySortField = .dateSubscribed
-    settings?.librarySortDirection = .descending
-    settings?.enablesWorkshopDiscovery = true
+    settings?.librarySortField = .title
+    settings?.librarySortDirection = .ascending
+    settings?.enablesWorkshopDiscovery = false
+    settings?.allowsInteraction = false
+    settings?.allowsWebAudioResponse = false
     #if DEBUG
     settings?.allowsMobileCompanionHosting = false
     #endif
@@ -213,7 +239,7 @@ final class UserSettingsTests: XCTestCase {
     XCTAssertEqual(reloaded.windowCoverageThresholdPercent, 73)
     XCTAssertEqual(reloaded.fullscreenApplicationBehavior, .stopAndRelease)
     XCTAssertEqual(reloaded.audioPlayingBehavior, .pause)
-    XCTAssertEqual(reloaded.batteryPowerBehavior, .keepRunning)
+    XCTAssertEqual(reloaded.batteryPowerBehavior, .pause)
     XCTAssertEqual(reloaded.playbackPreferences.frameRate, .fps120)
     XCTAssertTrue(reloaded.reducesRenderingOnBattery)
     XCTAssertEqual(
@@ -232,9 +258,11 @@ final class UserSettingsTests: XCTestCase {
     XCTAssertEqual(reloaded.lockScreenWallpaperMotion, .still)
     XCTAssertEqual(reloaded.renderResolutionScale, .half)
     XCTAssertEqual(reloaded.displayMode, .primaryDisplay)
-    XCTAssertEqual(reloaded.librarySortField, .dateSubscribed)
-    XCTAssertEqual(reloaded.librarySortDirection, .descending)
-    XCTAssertTrue(reloaded.enablesWorkshopDiscovery)
+    XCTAssertEqual(reloaded.librarySortField, .title)
+    XCTAssertEqual(reloaded.librarySortDirection, .ascending)
+    XCTAssertFalse(reloaded.enablesWorkshopDiscovery)
+    XCTAssertFalse(reloaded.allowsInteraction)
+    XCTAssertFalse(reloaded.allowsWebAudioResponse)
     #if DEBUG
     XCTAssertFalse(reloaded.allowsMobileCompanionHosting)
     #endif
@@ -245,7 +273,7 @@ final class UserSettingsTests: XCTestCase {
   }
 
   @MainActor
-  func testInvalidLibrarySortPreferencesFallBackToTitleAscending() throws {
+  func testInvalidLibrarySortPreferencesFallBackToNewestSubscriptionFirst() throws {
     let suiteName = "Keira.UserSettingsTests.\(UUID().uuidString)"
     let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
     defer { defaults.removePersistentDomain(forName: suiteName) }
@@ -254,8 +282,8 @@ final class UserSettingsTests: XCTestCase {
 
     let settings = UserSettings(defaults: defaults)
 
-    XCTAssertEqual(settings.librarySortField, .title)
-    XCTAssertEqual(settings.librarySortDirection, .ascending)
+    XCTAssertEqual(settings.librarySortField, .dateSubscribed)
+    XCTAssertEqual(settings.librarySortDirection, .descending)
   }
 
   @MainActor
@@ -281,13 +309,13 @@ final class UserSettingsTests: XCTestCase {
     let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
     defer { defaults.removePersistentDomain(forName: suiteName) }
     defaults.set("stopAndRelease", forKey: "playback.fullscreenBehavior")
-    defaults.set(false, forKey: "playback.pauseOnBattery")
+    defaults.set(true, forKey: "playback.pauseOnBattery")
     defaults.set(true, forKey: "playback.pauseInLowPowerMode")
 
     let settings = UserSettings(defaults: defaults)
 
     XCTAssertEqual(settings.fullscreenApplicationBehavior, .stopAndRelease)
-    XCTAssertEqual(settings.batteryPowerBehavior, .keepRunning)
+    XCTAssertEqual(settings.batteryPowerBehavior, .pause)
     XCTAssertEqual(settings.lowPowerModeBehavior, .pause)
   }
 

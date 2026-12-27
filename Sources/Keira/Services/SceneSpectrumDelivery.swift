@@ -3,7 +3,7 @@ import Darwin
 import Foundation
 import KeiraAudioBridge
 
-/// A shared, opt-in Core Audio lease, held only while a listening Scene is
+/// A shared Core Audio lease, held only while a listening Scene is
 /// playing. The child sees quantized amplitudes, never PCM or a capture handle.
 @MainActor
 final class SceneSpectrumDelivery {

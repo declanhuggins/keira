@@ -10,6 +10,17 @@ final class LibraryQueryTests: XCTestCase {
         XCTAssertTrue(query.hasActiveFacets)
     }
 
+    func testLibraryStartsWithNewestSubscriptionsThenUndatedWallpapers() {
+        let projects = [makeProject(id: "a", title: "Alpha"), makeProject(id: "b", title: "Beta"),
+                        makeProject(id: "z", title: "Zulu")]
+        let metadata = [
+            "b": LibraryProjectMetadata(source: .workshop, steamSubscribedAt: Date(timeIntervalSince1970: 1)),
+            "z": LibraryProjectMetadata(source: .workshop, steamSubscribedAt: Date(timeIntervalSince1970: 2)),
+        ]
+        let sorted = LibraryQuery.libraryDefault.sortedForDisplay(projects, translatedTitles: [:], metadataByProjectID: metadata)
+        XCTAssertEqual(sorted.map(\.id), ["z", "b", "a"])
+    }
+
     func testDefaultQueryKeepsEveryProjectAndSortsByTitle() {
         let projects = [
             makeProject(id: "z", title: "Zulu"),

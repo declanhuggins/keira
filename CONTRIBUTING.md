@@ -24,7 +24,7 @@ Use synthetic fixtures in temporary directories. Tests should run without a pers
 
 ## Code and assets
 
-Treat wallpaper archives, shaders, URLs and companion responses as untrusted. Preserve file size limits, path checks and network restrictions. Scene playback is enabled by default. Keep SceneScript, system audio response and media sharing opt-in.
+Treat wallpaper archives, shaders, URLs and companion responses as untrusted. Preserve file size limits, path checks and network restrictions. New installs enable Scene playback, SceneScript and audio-responsive visuals. Honor saved choices and macOS permissions. Keep Now Playing metadata sharing opt-in.
 
 Review [licensing](LICENSING.md) when adding dependencies or assets, and check [bundle identity](docs/IDENTITY.md) before changing identifiers.
 

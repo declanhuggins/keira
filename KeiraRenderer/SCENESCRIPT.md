@@ -4,7 +4,7 @@ The in-tree renderer accepts a limited subset of
 [SceneScript](https://docs.wallpaperengine.io/en/scene/scenescript/reference.html)
 on scalar, vector and text tracks. Examples include layer position, rotation, scale,
 visibility, tint, opacity, path progress, and animated parameters of supported
-effects. Script evaluation requires explicit SceneScript permission.
+effects. Script evaluation requires the host to enable SceneScript.
 When permission is off, the provider can request a counted fallback pass.
 It validates document complexity, script types, sizes and counts, then keeps
 only each scripted property's serialized value. Missing values use the

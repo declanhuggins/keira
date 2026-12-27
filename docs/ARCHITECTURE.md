@@ -297,14 +297,14 @@ The implemented local protocol v1 works as follows:
 4. `SIGUSR1` pauses and `SIGUSR2` resumes a ready provider. Stop/free-memory terminates the owned child; a later play may relaunch only a previously ready configuration.
 5. The selected helper owns authored sound layers. The host suppresses extra
    copies on other displays and keeps previews and exports muted. The Swift
-   helper receives a bounded 128-bin spectrum only with explicit audio opt-in
-   and an active scene listener. Capture remains in the host.
+   helper receives a bounded 128-bin spectrum only when audio response is enabled
+   and a scene listener is active. Capture remains in the host.
 
 [KeiraRenderer](../KeiraRenderer/) uses Swift, Core Image and Metal. It validates
 host-issued destinations and native session tokens. A new project warms its
 own graph off the presentation thread before replacing a live graph. The old
 scene remains available when loading or drawing the first frame fails.
-An opt-in [property interpreter](../KeiraRenderer/SCENESCRIPT.md) operates
+The [property interpreter](../KeiraRenderer/SCENESCRIPT.md) operates
 on bounded expressions. There is no shell, unrestricted JavaScript or
 system audio tap in the helper. See the [renderer guide](SCENE_RENDERER_COMPONENT.md)
 for the current limits.

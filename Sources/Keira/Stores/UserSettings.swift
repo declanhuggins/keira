@@ -79,12 +79,13 @@ final class UserSettings {
 
   init(defaults: UserDefaults = .standard) {
     self.defaults = defaults
+    let playbackDefaults = PlaybackPreferences()
     visibleApplicationBehavior =
       Self.value(
         AutomaticPlaybackBehavior.self,
         key: Keys.visibleApplicationBehavior,
         defaults: defaults
-      ) ?? .keepRunning
+      ) ?? playbackDefaults.visibleApplicationBehavior
     windowCoverageThresholdPercent =
       defaults.object(forKey: Keys.windowCoverageThresholdPercent)
       .map { _ in min(max(defaults.integer(forKey: Keys.windowCoverageThresholdPercent), 1), 100) }
@@ -111,8 +112,8 @@ final class UserSettings {
         key: Keys.batteryPowerBehavior,
         defaults: defaults
       )
-      ?? ((defaults.object(forKey: Keys.legacyPauseOnBattery) as? Bool ?? true)
-        ? .pause : .keepRunning)
+      ?? (defaults.object(forKey: Keys.legacyPauseOnBattery) as? Bool).map { $0 ? .pause : .keepRunning }
+      ?? playbackDefaults.batteryPowerBehavior
     lowBatteryRule =
       Self.decode(
         LowBatteryPlaybackRule.self,
@@ -154,8 +155,8 @@ final class UserSettings {
       ) ?? .automatic
     scaling = Self.value(WallpaperScaling.self, key: Keys.scaling, defaults: defaults) ?? .fill
     muteAudio = defaults.object(forKey: Keys.muteAudio) as? Bool ?? true
-    allowsInteraction = defaults.object(forKey: Keys.allowsInteraction) as? Bool ?? false
-    allowsWebAudioResponse = defaults.object(forKey: Keys.allowsWebAudioResponse) as? Bool ?? false
+    allowsInteraction = defaults.object(forKey: Keys.allowsInteraction) as? Bool ?? true
+    allowsWebAudioResponse = defaults.object(forKey: Keys.allowsWebAudioResponse) as? Bool ?? true
     webMediaPlayers = WebMediaPlayer.allowed(in: defaults)
     allowsWebMediaIntegration =
       defaults.object(forKey: Keys.allowsWebMediaIntegration) as? Bool ?? false
@@ -173,13 +174,13 @@ final class UserSettings {
         LibrarySortField.self,
         key: Keys.librarySortField,
         defaults: defaults
-      ) ?? .title
+      ) ?? LibraryQuery.libraryDefault.sortField
     librarySortDirection =
       Self.value(
         LibrarySortDirection.self,
         key: Keys.librarySortDirection,
         defaults: defaults
-      ) ?? .ascending
+      ) ?? LibraryQuery.libraryDefault.sortDirection
     hidesDockIcon =
       defaults.object(forKey: Keys.hidesDockIcon) as? Bool
       ?? (defaults.object(forKey: Keys.legacyShowsDockIcon) as? Bool).map { !$0 }
@@ -263,14 +264,11 @@ final class UserSettings {
       defaults.object(
         forKey: Keys.enablesExperimentalSceneRuntime
       ) as? Bool ?? true
-    allowsSceneScripts = defaults.object(forKey: Keys.allowsSceneScripts) as? Bool ?? false
+    allowsSceneScripts = defaults.object(forKey: Keys.allowsSceneScripts) as? Bool ?? true
     allowsSceneMediaIntegration = defaults.object(forKey: Keys.allowsSceneMediaIntegration) as? Bool ?? false
-    allowsSceneAudioResponse =
-      defaults.object(
-        forKey: Keys.allowsSceneAudioResponse
-      ) as? Bool ?? false
+    allowsSceneAudioResponse = defaults.object(forKey: Keys.allowsSceneAudioResponse) as? Bool ?? true
     enablesWorkshopDiscovery =
-      defaults.object(forKey: Keys.enablesWorkshopDiscovery) as? Bool ?? false
+      defaults.object(forKey: Keys.enablesWorkshopDiscovery) as? Bool ?? true
     customLibraryRoots = (defaults.stringArray(forKey: Keys.customLibraryRoots) ?? [])
       .map { URL(fileURLWithPath: $0, isDirectory: true).standardizedFileURL }
     lastAppliedProjectID = defaults.string(forKey: Keys.lastAppliedProjectID)

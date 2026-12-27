@@ -8,16 +8,18 @@ Already using Keira? [Customize a wallpaper](#preview-and-customize-a-wallpaper)
 
 ## Your first Workshop wallpaper
 
-1. In **Settings → Steam Workshop**, turn on **Show Discover in the sidebar**. Open **Discover** and search for a wallpaper or paste its Workshop link. You can browse as a guest.
+1. Open **Discover → Wallpapers** and search for a wallpaper or paste its Workshop link. You can browse as a guest. If Discover is hidden, turn on **Show Discover in the sidebar** in **Settings → Steam Workshop**.
 2. Choose **Download**. [Sign in for downloads](#download-a-local-copy-without-the-steam-desktop-app) with a Steam account that owns Wallpaper Engine. Shared assets are optional for self-contained projects.
 3. If a wallpaper needs shared assets, open **Settings → Scene Wallpapers**. Choose **Install from Steam…** or select your existing Wallpaper Engine `assets` folder. [What are shared assets?](STEAM_DOWNLOADS.md#shared-scene-assets)
 4. Select the wallpaper in **Library**. Press **⇧⌘P** to preview it in a window or **⌘Return** to apply it to your desktop.
 
-If a wallpaper looks different from the Workshop preview, check [compatibility](COMPATIBILITY.md). SceneScript and audio response are separate options in **Settings → Scene Wallpapers**. Turn them on only for projects you trust.
+If a wallpaper looks different from the Workshop preview, check [compatibility](COMPATIBILITY.md). New installs enable SceneScript and audio-responsive visuals. You can turn either off in **Settings → Scene Wallpapers**. Web wallpapers have their own audio response switch in **Settings → Playback**. Sharing Now Playing details is off by default.
 
 Already have the files? [Import the project](#use-an-existing-workshop-download) and continue from step 3.
 
 ## Discover and the library
+
+The Library starts with **Date Subscribed** in descending order. Wallpapers with known Steam subscription dates appear newest first, followed by wallpapers without a date. Discover and its recommendations are visible by default. You can hide either in **Settings → Steam Workshop**.
 
 **Discover** searches Steam Workshop. **Library** shows the wallpapers available on your Mac. Select a wallpaper to see its details. Use the heart to add it to Favorites. A colored outline marks the selection, while a playback badge shows which wallpaper is running.
 
@@ -92,6 +94,8 @@ Double-click a `.keirawallpaper` file to import it. For ZIP files, use **File �
 ## Menu bar
 
 Click the Keira icon to check what’s playing. Choose a thumbnail to apply it, or choose a collection and press **Play**. **Stop Rotation** leaves the current wallpaper running. Choose **More → Stop Live Wallpaper** to stop playback too.
+
+On a new install, wallpapers respond to the mouse and keep playing on battery power. They pause on a display when windows cover at least 60% of it. Low Power Mode has its own pause rule.
 
 If a wallpaper pauses unexpectedly, check **Settings → Playback** and [Application Rules](APPLICATION_RULES.md). Choose **Resume** to play until the current rule ends. Choose **More → Use Playback Rules** to restore it sooner. **Settings → Performance** lets you change frame rate and rendering quality.
 

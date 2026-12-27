@@ -110,11 +110,11 @@ struct PlaybackPreferences: Codable, Equatable, Sendable {
     var lowBatteryRule: LowBatteryPlaybackRule?
 
     init(
-        visibleApplicationBehavior: AutomaticPlaybackBehavior = .keepRunning,
+        visibleApplicationBehavior: AutomaticPlaybackBehavior = .pause,
         windowCoverageThresholdPercent: Int = 60,
         fullscreenApplicationBehavior: AutomaticPlaybackBehavior = .pause,
         audioPlayingBehavior: AutomaticPlaybackBehavior = .keepRunning,
-        batteryPowerBehavior: AutomaticPlaybackBehavior = .pause,
+        batteryPowerBehavior: AutomaticPlaybackBehavior = .keepRunning,
         lowPowerModeBehavior: AutomaticPlaybackBehavior = .pause,
         displaySleepBehavior: AutomaticPlaybackBehavior = .stopAndRelease,
         frameRate: PlaybackFrameRate = .fps30,
@@ -141,7 +141,7 @@ struct PlaybackPreferences: Codable, Equatable, Sendable {
     /// automatic-playback settings.
     init(
         fullscreenBehavior: FullscreenPlaybackBehavior,
-        pauseOnBattery: Bool = true,
+        pauseOnBattery: Bool = false,
         pauseInLowPowerMode: Bool = true,
         frameRate: PlaybackFrameRate = .fps30,
         quality: PlaybackQuality = .high

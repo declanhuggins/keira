@@ -19,7 +19,7 @@ hinted rasterizer and its fallback.
 
 Keira opens self-contained projects without Steam. It uses [shared assets](../docs/STEAM_DOWNLOADS.md#shared-scene-assets) from Wallpaper Engine when available. The Mac app starts a helper for each assigned display and waits for the first frame before marking a wallpaper active.
 
-The [feature map](../docs/SCENE_FEATURE_COVERAGE.md) lists supported effects, models, timelines and interactions. The [renderer architecture](../docs/SCENE_RENDERER_COMPONENT.md) describes GPU scheduling, memory limits, material handling and compositing. The [SceneScript interpreter](SCENESCRIPT.md) runs supported bindings only when the user enables scripts.
+The [feature map](../docs/SCENE_FEATURE_COVERAGE.md) lists supported effects, models, timelines and interactions. The [renderer architecture](../docs/SCENE_RENDERER_COMPONENT.md) describes GPU scheduling, memory limits, material handling and compositing. The [SceneScript interpreter](SCENESCRIPT.md) runs supported bindings only when SceneScript is enabled.
 
 ## Development
 

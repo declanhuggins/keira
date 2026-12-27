@@ -21,7 +21,7 @@ Keira plays exported projects with the features listed below. Follow the links t
 
 ## SceneScript
 
-Script evaluation requires explicit permission. The [bounded Swift interpreter](../KeiraRenderer/SCENESCRIPT.md) runs property bindings. The provider can retain serialized values when scripts are disabled or for selected unsupported bindings. A skipped binding counts as a fallback. Unrecognized syntax, invalid values and exhausted budgets can still reject a project or frame.
+Script evaluation requires SceneScript to be enabled. The [bounded Swift interpreter](../KeiraRenderer/SCENESCRIPT.md) runs property bindings. The provider can retain serialized values when scripts are disabled or for selected unsupported bindings. A skipped binding counts as a fallback. Unrecognized syntax, invalid values and exhausted budgets can still reject a project or frame.
 
 | API family | Status | Player behavior |
 | --- | --- | --- |
