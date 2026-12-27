@@ -112,6 +112,7 @@ final class EditorModelRigTests: XCTestCase {
     }
 
     func testWebGLMovesSkinnedTriangleAndRestoresRestPose() async throws {
+        try await requireEditorCanvas()
         let session = EditorSession()
         session.newDocument()
         let canvas = WallpaperEditorCanvas(session:session)

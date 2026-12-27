@@ -8,7 +8,7 @@
 <h1 align="center">Your Wallpaper Engine library on Mac</h1>
 
 <p align="center">
-  <a href="https://keiraengine.com/download/"><strong>Download for Mac</strong></a> ·
+  <a href="https://github.com/declanhuggins/keira/releases/latest/download/Keira.dmg"><strong>Download for Mac</strong></a> ·
   <a href="https://keiraengine.com/#browse">Compare with Wallpaper Engine</a> ·
   <a href="docs/MAC_GUIDE.md">User guide</a>
 </p>
@@ -21,7 +21,7 @@ You can also [make your own wallpaper](docs/WALLPAPER_EDITOR.md), import a video
 
 ## Get Keira
 
-Keira requires **macOS 26 or later**. Open the downloaded ZIP and drag **Keira.app** to **Applications**.
+Keira requires **macOS 26 or later**. Open **Keira.dmg**, drag **Keira** to **Applications**, eject the disk image and open Keira from Applications.
 
 You can browse as a guest. To download wallpapers from Steam Workshop, sign in with a Steam account that owns Wallpaper Engine. If you already have a project, choose **File → Import Wallpapers…**.
 

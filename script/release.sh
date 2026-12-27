@@ -75,7 +75,9 @@ else
   [[ ! -e "$app/Contents/Frameworks/Sparkle.framework" ]]
   if otool -L "$app/Contents/MacOS/Keira" | grep -q Sparkle; then exit 1; fi
 fi
-archive="$out/Keira-$version-macOS-arm64.zip"
+# Only Sparkle needs a distributable ZIP. Always test a clean extraction.
+archive="$PWD/dist/stapled-app.zip"
+if [[ "$with_updates" == 1 ]]; then archive="$out/Keira-$version-macOS-arm64.zip"; fi
 notarize "$app" dist/notarization.zip dist/notary-result.json
 ditto -c -k --sequesterRsrc --keepParent "$app" "$archive"
 # Verify the bytes a user will extract after stapling.
@@ -105,11 +107,16 @@ if [[ "$with_updates" == 1 ]]; then
   grep -q 'sparkle:edSignature=' "$out/appcast.xml"
   grep -Fq "v$version/$(basename "$archive")" "$out/appcast.xml"
 fi
+
+# Keep the stable GitHub Latest asset out of the Sparkle feed generator.
+env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" \
+  ./script/lib/build_dmg.sh "$app" "$out/Keira.dmg"
+./script/lib/sign_dmg.sh "$out/Keira.dmg" "$PWD/dist/dmg-notary-result.json"
 (
   python3 script/lib/source_archive.py --prefix "Keira-$version" --output "$out/Keira-$version-source.tar.gz"
   cd "$out"
-  files=(*.zip *.tar.gz)
-  if [[ "$with_updates" == 1 ]]; then files+=(appcast.xml); fi
+  files=(Keira.dmg *.tar.gz)
+  if [[ "$with_updates" == 1 ]]; then files+=("Keira-$version-macOS-arm64.zip" appcast.xml); fi
   shasum -a 256 "${files[@]}" > SHA256SUMS
   shasum -a 256 -c SHA256SUMS
 )

@@ -4,6 +4,15 @@ import XCTest
 @testable import Keira
 
 final class LibraryWindowChromeReporterTests: XCTestCase {
+  // The reporter enqueues its repair on the main dispatch queue. Yielding a
+  // Swift task alone can resume before that queued work has run.
+  @MainActor
+  private func flushChromeUpdates() async {
+    await withCheckedContinuation { continuation in
+      DispatchQueue.main.async { continuation.resume() }
+    }
+  }
+
   @MainActor
   func testChromeUpdatesPreserveNativeWindowButtonsAndBehavior() async throws {
     let window = NSWindow(
@@ -23,12 +32,12 @@ final class LibraryWindowChromeReporterTests: XCTestCase {
     let delegate = CloseDelegate()
     window.delegate = delegate
     window.contentView = LibraryWindowChromeReporter.ReportingView(frame: .zero)
-    await Task.yield()
+    await flushChromeUpdates()
 
     // SwiftUI may rebuild chrome during compact/full and Settings updates.
     for _ in 0..<3 {
       NotificationCenter.default.post(name: NSWindow.didUpdateNotification, object: window)
-      await Task.yield()
+      await flushChromeUpdates()
       for (index, type) in types.enumerated() {
         let button = try XCTUnwrap(window.standardWindowButton(type))
         XCTAssertTrue(button === buttons[index])
@@ -66,7 +75,7 @@ final class LibraryWindowChromeReporterTests: XCTestCase {
     )
     let reporter = LibraryWindowChromeReporter.ReportingView(frame: .zero)
     window.contentView = reporter
-    await Task.yield()
+    await flushChromeUpdates()
 
     XCTAssertTrue(window.styleMask.contains(.fullSizeContentView))
     XCTAssertTrue(window.titlebarAppearsTransparent)
@@ -82,7 +91,7 @@ final class LibraryWindowChromeReporterTests: XCTestCase {
       name: NSWindow.didUpdateNotification,
       object: window
     )
-    await Task.yield()
+    await flushChromeUpdates()
 
     XCTAssertTrue(window.styleMask.contains(.fullSizeContentView))
     XCTAssertTrue(window.titlebarAppearsTransparent)

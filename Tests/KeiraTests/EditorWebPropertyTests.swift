@@ -74,6 +74,7 @@ final class EditorWebPropertyTests: XCTestCase {
 
     private func waitForPixel(_ view: WKWebView, x: Double = 0.5, y: Double = 0.5,
                               _ matches: ([Int]) -> Bool) async throws {
+        try await requireEditorCanvas()
         let deadline = ContinuousClock.now.advanced(by: .seconds(8))
         let sample = """
         (() => {
