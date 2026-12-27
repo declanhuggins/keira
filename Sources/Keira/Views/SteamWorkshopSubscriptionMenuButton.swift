@@ -4,7 +4,7 @@ import SwiftUI
 @MainActor
 @Observable
 final class SteamWorkshopSubscriptionMenuState {
-  // A key change can switch Steam accounts. An in-flight completion must
+  // A sign-in or mode change can switch Steam accounts. An in-flight completion must
   // only update the session that submitted the request.
   private static var session: (revision: Int, state: SteamWorkshopSubscriptionMenuState)?
   static var shared: SteamWorkshopSubscriptionMenuState {
@@ -15,12 +15,37 @@ final class SteamWorkshopSubscriptionMenuState {
     return state
   }
 
+  private(set) var checked: [String: Bool] = [:]
   private(set) var overrides: [String: Bool] = [:]
   private(set) var changingItemIDs: Set<String> = []
   private(set) var errors: [String: String] = [:]
 
   func isSubscribed(to publishedFileID: String, default defaultValue: Bool) -> Bool {
     overrides[publishedFileID] ?? defaultValue
+  }
+
+  func check(_ id: String) async {
+    guard self === Self.shared, !changingItemIDs.contains(id),
+          let client = SteamWorkshopCredentials.shared.subscriptions else { return }
+    let original = overrides[id]
+    errors[id] = nil
+    do {
+      let subscribed = try await client.subscribedIDs([id]).contains(id)
+      guard !Task.isCancelled, self === Self.shared, !changingItemIDs.contains(id),
+            overrides[id] == original else { return }
+      checked[id] = subscribed
+      if case .steam = client.account { overrides[id] = nil }
+    } catch {
+      guard !Task.isCancelled, self === Self.shared, !changingItemIDs.contains(id),
+            overrides[id] == original else { return }
+      if case .apiKey = client.account {
+        // API keys don't grant read access to the account's subscription list.
+        checked[id] = false
+      } else {
+        checked[id] = nil
+        errors[id] = error.localizedDescription
+      }
+    }
   }
 
   func unsubscribeTargets(_ ids: [String], subscribed: Set<String>? = nil) -> [String] {
@@ -62,12 +87,18 @@ final class SteamWorkshopSubscriptionMenuState {
       do {
         library.workshopAcquisition.invalidate(itemID: id)
         try await send(id)
+        guard isCurrentSession() else {
+          library.releaseWorkshopSelection(id)
+          failure = "The Steam account changed. Check your subscriptions before retrying."
+          break
+        }
         overrides[id] = false
         completed += 1
       } catch {
         library.releaseWorkshopSelection(id)
         errors[id] = error.localizedDescription
         failure = error.localizedDescription
+        if error is SteamSubscriptions.SubscriptionError || error is WorkshopDownloadError { break }
         if let apiError = error as? SteamWorkshopAPIError,
            [.accessDenied, .invalidAPIKey, .rateLimited].contains(apiError) { break }
       }
@@ -86,7 +117,7 @@ final class SteamWorkshopSubscriptionMenuState {
   static func unsubscribeAlert(title: String) -> NSAlert {
     let alert = NSAlert()
     alert.messageText = "Unsubscribe from “\(title)”?"
-    alert.informativeText = "This changes the Steam account linked to your API key. Steam may remove the downloaded files."
+    alert.informativeText = "Steam may remove the downloaded files it manages. Keira keeps independent local copies."
     alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
     let unsubscribe = alert.addButton(withTitle: "Unsubscribe")
     unsubscribe.hasDestructiveAction = true
@@ -114,10 +145,7 @@ final class SteamWorkshopSubscriptionMenuState {
     // A stale confirmation must never switch accounts or reverse the requested action.
     guard self === Self.shared, !changingItemIDs.contains(publishedFileID),
           overrides[publishedFileID] != shouldSubscribe else { return }
-    guard let apiKey = SteamWorkshopCredentials.shared.apiKey else {
-      errors[publishedFileID] = "Add a Steam Web API key in Settings → Steam Workshop first."
-      return
-    }
+    guard let client = SteamWorkshopCredentials.shared.subscriptions else { return }
 
     let revision = SteamWorkshopCredentials.shared.keyRevision
     let request = shouldSubscribe ? item.map {
@@ -133,19 +161,16 @@ final class SteamWorkshopSubscriptionMenuState {
     Task {
       defer { changingItemIDs.remove(publishedFileID) }
       do {
-        let client = SteamWorkshopAPIClient()
-        if let item {
-          try await client.setSubscription(to: shouldSubscribe, for: item, apiKey: apiKey)
-        } else {
-          try await client.setSubscription(to: shouldSubscribe, forPublishedFileID: publishedFileID, apiKey: apiKey)
-        }
-        guard revision == SteamWorkshopCredentials.shared.keyRevision else { return }
+        guard self === Self.shared else { throw CancellationError() }
+        try await client.set(shouldSubscribe, id: publishedFileID, item: item)
+        guard revision == SteamWorkshopCredentials.shared.keyRevision else { throw CancellationError() }
         overrides[publishedFileID] = shouldSubscribe
         if let request {
           library.workshopAcquisition.subscribed(request, library: library, revision: revision)
         }
       } catch {
         if !shouldSubscribe { library.releaseWorkshopSelection(publishedFileID) }
+        guard self === Self.shared else { return }
         errors[publishedFileID] = error.localizedDescription
       }
     }
@@ -160,18 +185,43 @@ struct SteamWorkshopSubscriptionMenuButton: View {
   private var state: SteamWorkshopSubscriptionMenuState { .shared }
 
   var body: some View {
-    let isSubscribed = state.isSubscribed(
-      to: publishedFileID,
-      default: isLocallySubscribed
-    )
-    let isChanging = state.changingItemIDs.contains(publishedFileID)
-
     let session = state
-    Button(isChanging ? "Updating Subscription…" : isSubscribed ? "Unsubscribe…" : "Subscribe",
-           role: isSubscribed ? .destructive : nil) {
-      session.requestSubscription(!isSubscribed, publishedFileID: publishedFileID, library: library, project: project)
+    let known = session.overrides[publishedFileID] ?? session.checked[publishedFileID]
+    let isChanging = session.changingItemIDs.contains(publishedFileID)
+    if let subscribed = known ?? (SteamWorkshopCredentials.shared.hasAPIKey ? isLocallySubscribed : nil) {
+      Button(isChanging ? "Updating Subscription…" : subscribed ? "Unsubscribe…" : "Subscribe",
+             role: subscribed ? .destructive : nil) {
+        session.requestSubscription(!subscribed, publishedFileID: publishedFileID, library: library, project: project)
+      }
+      .disabled(isChanging)
+    } else {
+      Button("Manage Subscription…") {
+        Task {
+          await session.check(publishedFileID)
+          guard session === SteamWorkshopSubscriptionMenuState.shared else { return }
+          guard let subscribed = session.checked[publishedFileID] else {
+            if let error = session.errors[publishedFileID] {
+              library.presentNotice(UserNotice(message: error, style: .warning))
+            }
+            return
+          }
+          if subscribed {
+            session.requestSubscription(false, publishedFileID: publishedFileID, library: library, project: project)
+          } else if let window = NSApp.keyWindow ?? NSApp.mainWindow, window.attachedSheet == nil {
+            let alert = NSAlert()
+            alert.messageText = "Subscribe to “\(project.title)”?"
+            alert.addButton(withTitle: "Cancel")
+            alert.addButton(withTitle: "Subscribe")
+            alert.beginSheetModal(for: window) { result in
+              if result == .alertSecondButtonReturn {
+                session.requestSubscription(true, publishedFileID: publishedFileID, library: library, project: project)
+              }
+            }
+          }
+        }
+      }
+      .disabled(isChanging)
     }
-    .disabled(isChanging || SteamWorkshopCredentials.shared.apiKey == nil)
 
     if let error = state.errors[publishedFileID] {
       Button(error) {}
@@ -187,45 +237,48 @@ struct WorkshopSubscriptionButton: View {
   var item: SteamWorkshopItem?
   var secondary = false
   private var state: SteamWorkshopSubscriptionMenuState { .shared }
-  @State private var localStatus: Bool?
+  @State private var retry = 0
   @State private var showsLogin = false
 
   var body: some View {
     Group {
-      if SteamWorkshopCredentials.shared.hasAPIKey {
+      if SteamWorkshopCredentials.shared.canManageSubscriptions {
         subscriptionButton
-      } else if SteamWorkshopCredentials.shared.usesCommunity, let links = WorkshopLinks(publishedFileID) {
-        SteamCommunitySubscription(links: links, library: library, item: item, project: project)
-          .id(publishedFileID)
       } else {
         Button { showsLogin = true } label: {
-          Text("Sign In to Steam…")
+          Text(SteamWorkshopCredentials.shared.needsSteamSignIn ? "Sign In to Steam…" : "Use Steam…")
             .lineLimit(1).minimumScaleFactor(0.8).frame(maxWidth: .infinity)
         }
         .keiraGlassButtonStyle()
         .controlSize(.large)
-        .help("Sign in to manage this subscription here")
+        .disabled(SteamWorkshopCredentials.shared.downloadBusy)
+        .help("Use Steam to manage subscriptions and downloads")
       }
     }
     .sheet(isPresented: $showsLogin) {
-      SteamCommunitySheet(signInTitle: item?.title ?? project?.title)
+      WorkshopDownloadSheet(forSubscriptions: true)
     }
   }
 
   private var subscriptionButton: some View {
-    let subscribed = state.isSubscribed(to: publishedFileID, default: localStatus ?? false)
+    let status = state.overrides[publishedFileID] ?? state.checked[publishedFileID]
+    let subscribed = status == true
     let busy = state.changingItemIDs.contains(publishedFileID)
-    let checking = localStatus == nil && state.overrides[publishedFileID] == nil
-    let title = busy ? "Updating…" : checking ? "Checking…" : subscribed ? "Unsubscribe…" : "Subscribe"
+    let checking = status == nil && state.errors[publishedFileID] == nil
+    let title = if busy { "Updating…" }
+      else if checking { "Checking…" }
+      else if status == nil { "Retry" }
+      else { subscribed ? "Unsubscribe…" : "Subscribe" }
     let session = state
     let button = Button {
+      guard status != nil else { retry += 1; return }
       session.requestSubscription(!subscribed, publishedFileID: publishedFileID,
                                   library: library, project: project, item: item)
     } label: {
       Text(title).lineLimit(1).minimumScaleFactor(0.82).frame(maxWidth: .infinity)
     }
     .disabled(checking || busy)
-    .help("\(title) with the Steam account linked to your API key")
+    .help("Manage this Workshop subscription on Steam")
     return Group {
       if secondary || project != nil || subscribed {
         button.keiraGlassButtonStyle()
@@ -234,16 +287,9 @@ struct WorkshopSubscriptionButton: View {
       }
     }
     .controlSize(.large)
-    .task(id: SteamWorkshopCredentials.shared.keyRevision) {
-      localStatus = nil
-      guard SteamWorkshopCredentials.shared.hasAPIKey else { return }
-      let id = publishedFileID
-      try? await Task.sleep(for: .milliseconds(120))
-      guard !Task.isCancelled else { return }
-      let status = await Task.detached(priority: .utility) {
-        SteamWorkshopSubscriptionLookup().isSubscribed(to: id)
-      }.value
-      if !Task.isCancelled { localStatus = status }
+    .task(id: "\(publishedFileID)-\(SteamWorkshopCredentials.shared.keyRevision)-\(retry)") {
+      do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+      await session.check(publishedFileID)
     }
   }
 }

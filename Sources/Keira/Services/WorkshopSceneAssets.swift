@@ -5,7 +5,7 @@ extension WorkshopDownload {
         paths.applicationSupportRoot.appendingPathComponent("WallpaperEngine/assets", isDirectory: true)
     }
 
-    func installSceneAssets(session: WorkshopDownloadSession, report: @escaping Report) async throws -> URL {
+    func installSceneAssets(session: WorkshopSteamSession, report: @escaping Report) async throws -> URL {
         let fm = FileManager.default
         if fm.fileExists(atPath: sharedAssets.path) {
             await report(.verifying)

@@ -183,23 +183,23 @@ A separately opened set supports up to 10,000 members. The catalog stays in
 memory for six hours. Fallback search and filters run locally. Pasted
 Workshop links contribute only their numeric IDs to public metadata requests.
 
-Steam mode opens Steam Community in an isolated persistent WebKit store.
-Only Steam HTTPS destinations can navigate the main frame. A redirect from
-Steam's own profile shortcut confirms the browser session for UI routing.
-Steam handles account credentials and subscription requests. The inspector
-embeds the original Workshop control on the canonical item page. A WebKit
-content rule blocks gallery media, fonts and stylesheets in this small view.
-An isolated script verifies the item and app IDs and observes the control for
-a user click followed by the matching state change. The only messages are
-control states. The host never reads login cookies or submits browser forms.
-Dependency prompts and unrecognized controls use the full in-app sheet. Sign Out
-clears that store. Guest pauses the browser, local downloads and Web API key
-use, including background subscription requests. Switching back restores the
-chosen connection. Existing Keychain users default to API Key mode.
+Steam mode uses one native Steam Guard session for subscriptions, downloads
+and shared assets. The inspector checks membership with
+`PublishedFile.AreFilesInSubscriptionList` and changes it with
+`PublishedFile.Subscribe` or `PublishedFile.Unsubscribe`. These calls are
+scoped to Wallpaper Engine (431960). Bulk removal checks the selected IDs
+against the signed-in account before confirmation. Account changes close the
+subscription connection and invalidate pending confirmations. Guest pauses
+saved connections. Explicit API Key mode retains its Web API controls and
+uses the Steam desktop subscription ledger for status.
+
+The native session keeps its existing Keychain reference. Keira retires the
+dedicated Steam Community WebKit store without reading cookies. An old
+browser login alone cannot authorize the native client.
 
 ## Local Workshop downloads on macOS
 
-The [native download client](../Sources/Keira/Services/Steam/) implements
+The [native Steam client](../Sources/Keira/Services/Steam/) implements
 a small subset of the [Steam client messages](https://github.com/SteamTracking/Protobufs/tree/master/steam).
 Only explicit setup requests a QR challenge. Keira obtains a connection manager
 from Steam’s directory and uses a TLS WebSocket to a Steam server. Core Image
@@ -207,7 +207,7 @@ draws Steam’s challenge locally. After Steam Guard approval, the client logs
 on with the returned account name and refresh token and checks access to
 the Wallpaper Engine Windows depot. Keira stores the refresh token in Keychain,
 separate from the Web API key. Preferences hold the account name, session
-format and a random identifier. Disconnect removes just that connection.
+format and a random identifier. Sign Out removes that session and its token.
 Legacy connections require a new QR approval. Keira never opens their
 credential files or runs the old executable.
 

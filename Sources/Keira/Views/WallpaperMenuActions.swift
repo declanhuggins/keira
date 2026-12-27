@@ -67,7 +67,7 @@ struct WallpaperFileActions: View {
     if let id = project.workshopID, let links = WorkshopLinks(id) {
       Menu("Steam Workshop", systemImage: "storefront") {
         WorkshopOpenActions(links: links)
-        if SteamWorkshopCredentials.shared.hasAPIKey {
+        if SteamWorkshopCredentials.shared.canManageSubscriptions {
           Divider()
           SteamWorkshopSubscriptionMenuButton(
             library: store, project: project, publishedFileID: id,

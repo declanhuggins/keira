@@ -7,7 +7,7 @@ enum WorkshopDownloadError: LocalizedError {
         switch self {
         case .unsupported: "Only individual Scene, Video and Web wallpapers can be downloaded."
         case .keychain: "Keira couldn’t access your Steam sign-in in Keychain."
-        case .signIn: "Reconnect Local Downloads in Steam Workshop settings and approve the sign-in with Steam Guard."
+        case .signIn: "Sign in to Steam again with Steam Guard in Settings → Steam Workshop."
         case .license: "Steam denied access. Use an account that owns Wallpaper Engine."
         case .failed: "Steam couldn’t download this item. Check your connection and that your account owns Wallpaper Engine."
         case .invalid: "The downloaded project was incomplete or didn’t match this wallpaper."
@@ -22,7 +22,7 @@ enum WorkshopDownloadError: LocalizedError {
 
 /// Only the account name and a Keychain reference belong in preferences.
 /// Older sessions refer to a private helper directory. Never read its secrets.
-struct WorkshopDownloadSession: Codable, Equatable, Sendable {
+struct WorkshopSteamSession: Codable, Equatable, Sendable {
     let name: String
     let id: UUID
     private let version: Int?
@@ -96,7 +96,7 @@ struct WorkshopDownload: Sendable {
                                                 attributes: [.posixPermissions: 0o700])
     }
 
-    func connect(report: @escaping Report) async throws -> WorkshopDownloadSession {
+    func connect(report: @escaping Report) async throws -> WorkshopSteamSession {
         let network = SteamTransfer.network()
         defer { network.invalidateAndCancel() }
         await report(.connecting)
@@ -108,7 +108,7 @@ struct WorkshopDownload: Sendable {
             try Task.checkCancellation()
             try await connection.logOn(login)
             _ = try await connection.depotKey(.assets)
-            let session = WorkshopDownloadSession(name: login.name, id: UUID())
+            let session = WorkshopSteamSession(name: login.name, id: UUID())
             try Task.checkCancellation()
             try session.save(login.token)
             return session
@@ -119,7 +119,7 @@ struct WorkshopDownload: Sendable {
         }
     }
 
-    func download(_ item: SteamWorkshopItem, session: WorkshopDownloadSession,
+    func download(_ item: SteamWorkshopItem, session: WorkshopSteamSession,
                   showsMatureContent: Bool, report: @escaping Report) async throws {
         guard Self.supports(item), item.isVisible(showsMatureContent: showsMatureContent) else {
             throw WorkshopDownloadError.unsupported

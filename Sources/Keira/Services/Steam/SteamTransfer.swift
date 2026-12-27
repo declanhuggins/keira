@@ -17,7 +17,7 @@ enum SteamTransfer {
     case workshop(SteamWorkshopItem)
     case assets
 
-    func fetch(into directory: URL, session: WorkshopDownloadSession, report: @escaping WorkshopDownload.Report) async throws {
+    func fetch(into directory: URL, session: WorkshopSteamSession, report: @escaping WorkshopDownload.Report) async throws {
         let depot: SteamDepot
         let limit: Int64
         let requested: UInt64?

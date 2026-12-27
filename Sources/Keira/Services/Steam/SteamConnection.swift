@@ -3,7 +3,7 @@ import KeiraSteamArchive
 
 /// One short-lived TLS connection, with one outstanding request at a time.
 /// No Steam client files, browser cookies, password login or game session.
-final class SteamConnection {
+actor SteamConnection {
     private typealias P = SteamMessage
     private static let version: UInt64 = 65581
     private static let macOS: Int32 = ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27 ? -67 : -69
@@ -17,7 +17,7 @@ final class SteamConnection {
         socket.resume()
     }
 
-    func close() { socket.cancel(with: .goingAway, reason: nil) }
+    nonisolated func close() { socket.cancel(with: .goingAway, reason: nil) }
 
     static func endpoint(_ address: String) -> URL? {
         guard address.wholeMatch(of: /[a-z0-9-]+\.steamserver\.net:443/) != nil else { return nil }
@@ -116,10 +116,16 @@ final class SteamConnection {
         let reply = try await request(identity.isEmpty ? 9804 : 151, expecting: 147, method: method, body: body)
         switch reply.header.number(13) {
         case 1: return reply.body
+        case 84: throw SteamWorkshopAPIError.rateLimited
         case 15: throw WorkshopDownloadError.license
-        case 5, 63, 65, 84, 87: throw WorkshopDownloadError.signIn
+        case 5, 63, 65, 87: throw WorkshopDownloadError.signIn
         default: throw WorkshopDownloadError.failed
         }
+    }
+
+    func subscription(_ request: SteamSubscriptionRequest) async throws -> SteamMessage {
+        guard !identity.isEmpty else { throw WorkshopDownloadError.signIn }
+        return try await call(request.method, request.body)
     }
 
     struct Login: Sendable {
@@ -151,7 +157,7 @@ final class SteamConnection {
             let poll = try await call("Authentication.PollAuthSessionStatus", P.uint(1, client) + P.data(2, requestID))
             if let token = try? poll.bytes(3), !token.isEmpty {
                 let name = try poll.text(6)
-                guard WorkshopDownloadSession.validName(name), token.count <= 4096 else { throw WorkshopDownloadError.signIn }
+                guard WorkshopSteamSession.validName(name), token.count <= 4096 else { throw WorkshopDownloadError.signIn }
                 return Login(name: name, token: token)
             }
             if poll.number(1) != 0 { client = poll.number(1) }

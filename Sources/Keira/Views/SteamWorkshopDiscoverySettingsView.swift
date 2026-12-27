@@ -9,8 +9,6 @@ struct SteamWorkshopDiscoverySettingsView: View {
     @State private var feedback: Feedback?
     @State private var isTesting = false
     @State private var showLogin = false
-    @State private var signingOut = false
-    @State private var showDownloadSetup = false
     @State private var disconnectFailed = false
     @State private var replacingKey = false
     @State private var showsRemoveConfirmation = false
@@ -23,14 +21,14 @@ struct SteamWorkshopDiscoverySettingsView: View {
             Toggle("Show Discover in the sidebar", isOn: $settings.enablesWorkshopDiscovery)
             if settings.enablesWorkshopDiscovery {
                 Toggle("Show recommendations", isOn: $recommendations)
-                if recommendations && (credentials.hasAPIKey || credentials.usesCommunity) {
+                if recommendations && credentials.canManageSubscriptions {
                     Toggle("Personalize topics from my library", isOn: $personalizeTopics)
                 }
             }
         } header: {
             Text("Discover")
         } footer: {
-            if settings.enablesWorkshopDiscovery && (credentials.hasAPIKey || credentials.usesCommunity) && recommendations && personalizeTopics {
+            if settings.enablesWorkshopDiscovery && credentials.canManageSubscriptions && recommendations && personalizeTopics {
                 Text("Keira chooses topics on this Mac. Steam receives your search terms.")
             }
         }
@@ -46,28 +44,26 @@ struct SteamWorkshopDiscoverySettingsView: View {
                 Text("Steam").tag(WorkshopAccess.steam)
                 Text("API Key").tag(WorkshopAccess.apiKey)
             }
-            .disabled(signingOut || credentials.downloadBusy || isTesting)
-            switch credentials.access {
-            case .guest: EmptyView()
-            case .steam:
-                if credentials.communityConnected {
-                    LabeledContent("Steam Community") {
-                        Button("Sign Out") {
-                            signingOut = true
-                            Task {
-                                await SteamCommunitySite.signOut()
-                                signingOut = false
-                            }
-                        }
-                        .settingsButton().disabled(signingOut || credentials.downloadBusy)
+            .disabled(credentials.downloadBusy || isTesting)
+            if credentials.access == .apiKey { keyControls }
+            if credentials.access != .guest || credentials.steamSession != nil {
+                LabeledContent(credentials.access == .guest ? "Saved Steam account" : "Steam account") {
+                    if let session = credentials.steamSession {
+                        Text(verbatim: session.name).foregroundStyle(.secondary).lineLimit(1)
                     }
-                } else {
-                    SettingsActionRow("Steam Community", "Sign In…", "Sign in on Steam Community") { showLogin = true }
-                        .sheet(isPresented: $showLogin) {
-                            SteamCommunitySheet(onSignIn: { settings.enablesWorkshopDiscovery = true })
+                    if credentials.access != .guest && credentials.needsSteamSignIn {
+                        Button("Sign In…") { showLogin = true }
+                            .settingsButton()
+                            .accessibilityLabel("Sign in with Steam Guard")
+                    }
+                    if credentials.steamSession != nil {
+                        Button("Sign Out") {
+                            do { try credentials.signOutOfSteam() } catch { disconnectFailed = true }
                         }
+                        .settingsButton()
+                    }
                 }
-            case .apiKey: keyControls
+                .disabled(credentials.downloadBusy || isTesting)
             }
         } header: {
             Text("Steam Workshop")
@@ -76,44 +72,22 @@ struct SteamWorkshopDiscoverySettingsView: View {
             case .guest:
                 Text("Browse wallpapers and collections. Guest mode pauses saved connections.")
             case .steam:
-                Text("Sign in through Steam to manage subscriptions from wallpaper details.")
+                if credentials.needsSteamSignIn {
+                    Text("Sign in once with Steam Guard to subscribe and download. Use the account that owns Wallpaper Engine.")
+                } else {
+                    Text("Use this account to subscribe or download a local copy without subscribing.")
+                }
             case .apiKey:
-                Text("Manage subscriptions and browse creators. Your key stays in Keychain and goes only to Steam.")
+                Text("Your API key manages subscriptions and creator profiles. Downloads use the Steam account that owns Wallpaper Engine.")
             }
         }
-
-        Section {
-            if let session = credentials.downloadSession {
-                LabeledContent("Steam account") {
-                    Text(verbatim: session.name)
-                    Button("Disconnect") {
-                        do { try credentials.disconnectDownload() } catch { disconnectFailed = true }
-                    }.settingsButton().disabled(credentials.downloadBusy)
+        .sheet(isPresented: $showLogin) {
+            WorkshopDownloadSheet()
+                .onDisappear {
+                    if credentials.activeSteamSession != nil { settings.enablesWorkshopDiscovery = true }
                 }
-            }
-            if credentials.needsDownloadSetup {
-                SettingsActionRow("Download without subscribing", "Set Up…", "Authorize local downloads") {
-                    showDownloadSetup = true
-                }
-                .sheet(isPresented: $showDownloadSetup) {
-                    WorkshopDownloadSheet()
-                        .onDisappear {
-                            if credentials.activeDownload != nil { settings.enablesWorkshopDiscovery = true }
-                        }
-                }
-            }
-        } header: {
-            Text("Local Downloads")
-        } footer: {
-            if credentials.downloadSession?.isLegacy == true {
-                Text("Set up Local Downloads again to connect directly to Steam.")
-            } else if credentials.downloadSession != nil && credentials.access == .guest {
-                Text("Downloads are paused. Select Steam or API Key to use this account.")
-            } else {
-                Text("Use a Steam account that owns Wallpaper Engine. Presets may also download the original wallpaper.")
-            }
         }
-        .alert("Couldn’t remove the local download session.", isPresented: $disconnectFailed) {}
+        .alert("Couldn’t sign out of Steam on this Mac.", isPresented: $disconnectFailed) {}
     }
 
     @ViewBuilder private var keyControls: some View {

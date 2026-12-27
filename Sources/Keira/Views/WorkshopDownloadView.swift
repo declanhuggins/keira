@@ -27,7 +27,7 @@ struct WorkshopDownloadActions: View {
                     Text("Waiting for Steam to download…")
                 }.font(.callout).foregroundStyle(.secondary)
             } else if credentials.access == .guest {
-                Text("Sign in to download a local copy or subscribe through Steam.")
+                Text("Use one Steam sign-in to subscribe and download.")
                     .font(.callout).foregroundStyle(.secondary)
             }
         } else {
@@ -59,7 +59,7 @@ struct WorkshopDownloadSheet: View {
     var transfer: WorkshopAcquisition.Request?
     var library: WallpaperStore?
     var installAssets = false
-    @State private var reconnect = false
+    var forSubscriptions = false
     @State private var includeAssets = false
     @State private var installingAssets = false
     private var credentials: SteamWorkshopCredentials { .shared }
@@ -69,20 +69,20 @@ struct WorkshopDownloadSheet: View {
     @State private var job: Task<Void, Never>?
     @State private var stopping = false
 
-    private var needsSetup: Bool { reconnect || credentials.needsDownloadSetup }
-    private var resuming: Bool { credentials.access == .guest && !needsSetup }
+    private var needsSetup: Bool { credentials.needsSteamSignIn }
+    private var resuming: Bool { (credentials.access == .guest || forSubscriptions) && !needsSetup }
     private var offerAssets: Bool {
         transfer?.item.wallpaperType == "Scene" && library?.sceneRuntimeAvailability.assetsDirectoryURL == nil
     }
 
     private var heading: String {
         if installAssets { return "Install Shared Scene Assets" }
-        if transfer == nil { return "Set Up Local Downloads" }
+        if transfer == nil { return resuming ? "Use Saved Steam Account" : "Sign In to Steam" }
         return needsSetup ? "Sign In to Download" : "Download Wallpaper"
     }
 
     private var actionTitle: String {
-        if resuming { return "Use Steam and Download" }
+        if resuming { return forSubscriptions ? "Use Steam" : "Use Steam and Download" }
         if !needsSetup { return failure != nil ? "Retry" : installAssets ? "Install Assets" : "Download" }
         return "Continue to Steam"
     }
@@ -103,17 +103,21 @@ struct WorkshopDownloadSheet: View {
                         .font(.callout).foregroundStyle(.secondary)
                 }
                 if transfer?.subscribed == true && needsSetup {
-                    Text("Subscribed. To download here without waiting for the Steam app, connect Local Downloads.")
+                    Text("Subscribed. Sign in with Steam Guard to download here without waiting for the Steam app.")
                 }
-                if resuming, let session = credentials.downloadSession {
-                    Text("Leave Guest mode and download using the saved Steam account \(session.name)?")
+                if resuming, let session = credentials.steamSession {
+                    Text(forSubscriptions
+                        ? "Use \(session.name) for Workshop subscriptions and downloads?"
+                        : "Leave Guest mode and download using the saved Steam account \(session.name)?")
                 } else if needsSetup {
-                    Text("Use Steam Guard to scan a QR code with the account that owns Wallpaper Engine. Keira saves your sign-in in Keychain on this Mac.")
-                    if credentials.downloadSession?.isLegacy == true {
+                    Text("Scan the QR code with Steam Guard using the account that owns Wallpaper Engine. Keira saves your sign-in in Keychain on this Mac.")
+                    if credentials.steamSession?.isLegacy == true {
                         Text("Approving replaces your old helper sign-in and removes its saved session from this Mac.")
                             .font(.callout).foregroundStyle(.secondary)
                     }
-                    Text("You can disconnect in Steam Workshop settings. Setup switches Guest to Steam.")
+                    Text(credentials.hasAPIKey && !forSubscriptions
+                        ? "This account downloads wallpapers. Your API key still manages subscriptions."
+                        : "One sign-in covers subscriptions and downloads. You can sign out in Steam Workshop settings.")
                         .font(.callout).foregroundStyle(.secondary)
                 }
                 if let transfer, needsSetup || resuming {
@@ -168,7 +172,7 @@ struct WorkshopDownloadSheet: View {
             let availability = library?.sceneRuntimeAvailability
             includeAssets = offerAssets && availability?.setupError == .assetsNotFound
             // Don't prompt on every download when shared files are optional.
-            if transfer != nil, credentials.activeDownload != nil,
+            if transfer != nil, credentials.activeSteamSession != nil,
                !offerAssets || availability?.supportsStandaloneScenes == true {
                 start()
             }
@@ -203,14 +207,14 @@ struct WorkshopDownloadSheet: View {
                     do {
                         try Task.checkCancellation()
                         try credentials.remember(session)
-                        reconnect = false
+                        if forSubscriptions && credentials.access != .steam { credentials.select(.steam) }
                     } catch {
                         try? session.remove(in: .current)
                         throw error
                     }
                 }
                 guard let library else { dismiss(); return }
-                guard let session = credentials.activeDownload else { throw WorkshopDownloadError.signIn }
+                guard let session = credentials.activeSteamSession else { throw WorkshopDownloadError.signIn }
                 if installAssets || (offerAssets && includeAssets) {
                     installingAssets = true
                     let url = try await download.installSceneAssets(session: session) { next in
@@ -238,7 +242,9 @@ struct WorkshopDownloadSheet: View {
             } catch {
                 if Task.isCancelled { dismiss() }
                 else {
-                    if error as? WorkshopDownloadError == .signIn { reconnect = true }
+                    if error as? WorkshopDownloadError == .signIn, let session = credentials.activeSteamSession {
+                        credentials.expire(session)
+                    }
                     failure = error.localizedDescription
                 }
             }

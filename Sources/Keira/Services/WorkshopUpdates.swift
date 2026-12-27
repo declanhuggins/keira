@@ -93,7 +93,7 @@ final class WorkshopUpdateMonitor {
 
     func check(library: WallpaperStore, automatic: Bool) async {
         let credentials = SteamWorkshopCredentials.shared
-        guard let session = credentials.activeDownload, !checking else { return }
+        guard let session = credentials.activeSteamSession, !checking else { return }
         if automatic, let lastCheck, Date().timeIntervalSince(lastCheck) < 86_400 { return }
         checking = true
         defer { checking = false }
@@ -101,15 +101,15 @@ final class WorkshopUpdateMonitor {
         let mature = library.settings.showsMatureContent
         do {
             let results = try await WorkshopReceipt.updates(for: projects, paths: .current, showsMatureContent: mature) { ids in
-                guard await MainActor.run(body: { credentials.activeDownload == session }) else { throw CancellationError() }
+                guard await MainActor.run(body: { credentials.activeSteamSession == session }) else { throw CancellationError() }
                 return try await SteamWorkshopAPIClient().publicDetails(ids)
             }
-            guard !Task.isCancelled, credentials.activeDownload == session else { return }
+            guard !Task.isCancelled, credentials.activeSteamSession == session else { return }
             pending = results
             failed = false
             lastCheck = .now
         } catch {
-            if !Task.isCancelled, credentials.activeDownload == session { failed = true }
+            if !Task.isCancelled, credentials.activeSteamSession == session { failed = true }
         }
     }
 }

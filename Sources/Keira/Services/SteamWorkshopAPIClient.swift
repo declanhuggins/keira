@@ -1032,7 +1032,7 @@ extension SteamWorkshopAPIClient {
 }
 
 // The public listing embeds a JSON snapshot. Never run the page's scripts,
-// attach credentials or reuse the Steam sign-in browser for these requests.
+// attach Steam credentials or cookies to these requests.
 extension SteamWorkshopAPIClient {
     static func communityRequest(_ query: SteamWorkshopQuery) throws -> URLRequest {
         switch query.scope {

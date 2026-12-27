@@ -1,5 +1,6 @@
 import Foundation
 import XCTest
+import WebKit
 @testable import Keira
 
 final class SteamWorkshopAccessTests: XCTestCase {
@@ -15,63 +16,109 @@ final class SteamWorkshopAccessTests: XCTestCase {
         }
     }
 
-    @MainActor func testGuestPausesBothSavedSessionsAndDisconnectPersists() async throws {
+    @MainActor func testExistingNativeLoginIsSharedAndGuestPausesIt() async throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        defaults.set(WorkshopAccess.guest.rawValue, forKey: WorkshopAccess.preference)
+        defaults.set("steam", forKey: WorkshopAccess.preference)
+        defaults.set(true, forKey: "workshop.communityConnected")
+        let session = WorkshopSteamSession(name: "example", id: UUID())
+        defaults.set(try JSONEncoder().encode(session), forKey: "workshop.localSession")
         let account = SteamWorkshopCredentials(defaults: defaults)
-        let session = WorkshopDownloadSession(name: "example", id: UUID())
-        account.setCommunityConnected(true)
-        try account.remember(session)
-        XCTAssertTrue(account.usesCommunity)
-        XCTAssertEqual(account.activeDownload, session)
+        let oldClient = try XCTUnwrap(account.subscriptions)
+        XCTAssertEqual(oldClient.account, .steam(session))
+        XCTAssertEqual(account.activeSteamSession, session)
         XCTAssertTrue(account.beginDownload())
         XCTAssertFalse(account.beginDownload())
+        try account.signOutOfSteam()
+        XCTAssertEqual(account.activeSteamSession, session)
         account.finishDownload()
         account.select(.guest)
+        do {
+            try await oldClient.set(false, id: "123")
+            XCTFail("A paused account cannot unsubscribe")
+        } catch is CancellationError {}
         let restored = SteamWorkshopCredentials(defaults: defaults)
         XCTAssertNil(restored.apiKey)
-        XCTAssertNil(restored.activeDownload)
-        XCTAssertFalse(restored.usesCommunity)
+        XCTAssertNil(restored.activeSteamSession)
+        XCTAssertNil(restored.subscriptions)
         restored.select(.steam)
-        XCTAssertTrue(restored.usesCommunity)
-        XCTAssertEqual(restored.activeDownload, session)
-        try withTemporaryDirectory { root in
-            try restored.disconnectDownload(paths: .init(homeDirectory: root.resolvingSymlinksInPath()))
-        }
-        restored.setCommunityConnected(false)
+        XCTAssertEqual(restored.subscriptions?.account, .steam(session))
+        XCTAssertEqual(restored.activeSteamSession, session)
+        let revision = restored.keyRevision
+        try restored.signOutOfSteam()
+        XCTAssertGreaterThan(restored.keyRevision, revision)
         let disconnected = SteamWorkshopCredentials(defaults: defaults)
         XCTAssertEqual(disconnected.access, .guest)
-        XCTAssertNil(disconnected.downloadSession)
-        XCTAssertFalse(disconnected.communityConnected)
+        XCTAssertNil(disconnected.steamSession)
+        XCTAssertNil(disconnected.subscriptions)
     }
 
-    func testSteamBrowserDestinationRestrictions() throws {
-        XCTAssertNil(SteamSubscriptionControl.script(id: "1'); bad()", inline: true))
-        XCTAssertTrue(SteamCommunitySite.permits(SteamCommunitySite.profile))
-        XCTAssertTrue(SteamCommunitySite.isProfile(URL(string: "https://steamcommunity.com/id/name/")!))
-        XCTAssertFalse(SteamCommunitySite.isProfile(URL(string: "https://steamcommunity.com/login/home/")!))
-        for url in ["http://steamcommunity.com/my/", "https://steamcommunity.com.example.org/",
-                    "https://user@steamcommunity.com/", "steam://open/main", "https://steamcommunity.com:9000/"] {
-            XCTAssertFalse(SteamCommunitySite.permits(try XCTUnwrap(URL(string: url))))
-        }
+    @MainActor func testClearingRetiredWebSessionKeepsNativeSignIn() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("steam", forKey: WorkshopAccess.preference)
+        defaults.set(true, forKey: "workshop.communityConnected")
+        let session = WorkshopSteamSession(name: "example", id: UUID())
+        let data = try JSONEncoder().encode(session)
+        defaults.set(data, forKey: "workshop.localSession")
+        let credentials = SteamWorkshopCredentials(defaults: defaults)
+        let browser = WKWebsiteDataStore.nonPersistent()
+        let cookie = try XCTUnwrap(HTTPCookie(properties: [
+            .name: "test", .value: "fixture", .domain: "example.org", .path: "/"
+        ]))
+        await browser.httpCookieStore.setCookie(cookie)
+        let initial = await browser.httpCookieStore.allCookies()
+        XCTAssertEqual(initial.count, 1)
+        await credentials.clearLegacyBrowser(browser)
+        let remaining = await browser.httpCookieStore.allCookies()
+        XCTAssertTrue(remaining.isEmpty)
+        XCTAssertNil(defaults.object(forKey: "workshop.communityConnected"))
+        XCTAssertEqual(defaults.data(forKey: "workshop.localSession"), data)
+        XCTAssertEqual(credentials.subscriptions?.account, .steam(session))
+        XCTAssertEqual(credentials.activeSteamSession, session)
     }
 
-    private func legacySession() throws -> WorkshopDownloadSession {
+    @MainActor func testBrowserAloneCannotAuthenticateAndExpiredNativeLoginNeedsApproval() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("steam", forKey: WorkshopAccess.preference)
+        defaults.set(true, forKey: "workshop.communityConnected")
+        let credentials = SteamWorkshopCredentials(defaults: defaults)
+        XCTAssertFalse(credentials.canManageSubscriptions)
+        XCTAssertTrue(credentials.needsSteamSignIn)
+        let session = WorkshopSteamSession(name: "example", id: UUID())
+        try credentials.remember(session)
+        XCTAssertEqual(credentials.subscriptions?.account, .steam(session))
+        credentials.expire(.init(name: "previous", id: UUID()))
+        XCTAssertTrue(credentials.canManageSubscriptions)
+        credentials.expire(session)
+        XCTAssertNil(credentials.activeSteamSession)
+        XCTAssertNil(credentials.subscriptions)
+        XCTAssertTrue(credentials.needsSteamSignIn)
+        XCTAssertEqual(credentials.steamSession, session)
+        let next = WorkshopSteamSession(name: "new", id: UUID())
+        try credentials.remember(next)
+        XCTAssertEqual(credentials.subscriptions?.account, .steam(next))
+        XCTAssertEqual(credentials.activeSteamSession, next)
+    }
+
+    private func legacySession() throws -> WorkshopSteamSession {
         let data = Data(#"{"name":"example","id":"\#(UUID().uuidString)"}"#.utf8)
-        return try JSONDecoder().decode(WorkshopDownloadSession.self, from: data)
+        return try JSONDecoder().decode(WorkshopSteamSession.self, from: data)
     }
 
     func testLocalSignInIsInKeychainAndDisconnectRemovesIt() throws {
-        let session = WorkshopDownloadSession(name: "example", id: UUID())
+        let session = WorkshopSteamSession(name: "example", id: UUID())
         defer { try? session.remove(in: .current) }
         let token = Data("test-refresh-token".utf8)
         try session.save(token)
         let saved = try JSONEncoder().encode(session)
         XCTAssertEqual(Set(try XCTUnwrap(JSONSerialization.jsonObject(with: saved) as? [String: Any]).keys),
                        ["name", "id", "version"])
-        let restored = try JSONDecoder().decode(WorkshopDownloadSession.self, from: saved)
+        let restored = try JSONDecoder().decode(WorkshopSteamSession.self, from: saved)
         XCTAssertEqual(try restored.login().token, token)
         try restored.remove(in: .current)
         XCTAssertThrowsError(try restored.login())
@@ -85,16 +132,16 @@ final class SteamWorkshopAccessTests: XCTestCase {
         defaults.set(WorkshopAccess.steam.rawValue, forKey: WorkshopAccess.preference)
         defaults.set(try JSONEncoder().encode(old), forKey: "workshop.localSession")
         let account = SteamWorkshopCredentials(defaults: defaults)
-        XCTAssertNil(account.activeDownload)
-        XCTAssertTrue(try XCTUnwrap(account.downloadSession).isLegacy)
+        XCTAssertNil(account.activeSteamSession)
+        XCTAssertTrue(try XCTUnwrap(account.steamSession).isLegacy)
         XCTAssertThrowsError(try old.login())
         try withTemporaryDirectory { root in
             let paths = KeiraFileSystemPaths(homeDirectory: root.resolvingSymlinksInPath())
             try WorkshopDownload.prepareDirectory(old.home(in: paths))
-            let current = WorkshopDownloadSession(name: "example", id: UUID())
+            let current = WorkshopSteamSession(name: "example", id: UUID())
             try account.remember(current, paths: paths)
             XCTAssertFalse(FileManager.default.fileExists(atPath: old.home(in: paths).path))
-            XCTAssertEqual(account.activeDownload, current)
+            XCTAssertEqual(account.activeSteamSession, current)
         }
     }
 

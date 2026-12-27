@@ -2,7 +2,7 @@
 
 You can browse Steam Workshop as a guest in **Discover**. To download a
 wallpaper, choose **Download** and sign in with a Steam account that owns
-Wallpaper Engine. With [Local Downloads](MAC_GUIDE.md#download-a-local-copy-without-the-steam-desktop-app),
+Wallpaper Engine. With [Download](MAC_GUIDE.md#download-a-local-copy-without-the-steam-desktop-app),
 you can save a copy in your Library without subscribing or installing the Steam desktop app.
 
 ## Shared Scene assets
@@ -21,8 +21,8 @@ Once the assets are ready, select the wallpaper in your Library and press **⌘R
 
 ### What Keira downloads
 
-Keira reuses your Local Downloads sign-in or asks you to set it up with
-Steam Guard. For shared assets, it requests the Windows depot’s
+Keira uses the same Steam Guard sign-in for subscriptions, wallpaper downloads
+and shared assets. For shared assets, it requests the Windows depot’s
 `assets/` tree for app 431960 excluding the editor models in `assets/datasets/`.
 Playback uses the exported artwork. Existing asset folders are left intact.
 Keira reads Steam’s list of files for the current public Windows build.
@@ -65,7 +65,7 @@ In **Settings → Steam Workshop → Wallpaper Updates**, choose **Check Now**
 or enable **Check when Discover opens**. Automatic checks run at most once
 per 24 hours while Keira stays open. Guest mode pauses checks.
 
-Checks use the Workshop IDs of visible Local Downloads with Steam timestamps
+Checks use the Workshop IDs of visible local downloads with Steam timestamps
 recorded by this version, including their base wallpapers. Requests go to
 Steam's public details endpoint in batches of up to 100 IDs. Keira compares
 the response to small receipts stored under

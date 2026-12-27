@@ -9,7 +9,7 @@ Already using Keira? [Customize a wallpaper](#preview-and-customize-a-wallpaper)
 ## Your first Workshop wallpaper
 
 1. Open **Discover → Wallpapers** and search for a wallpaper or paste its Workshop link. You can browse as a guest. If Discover is hidden, turn on **Show Discover in the sidebar** in **Settings → Steam Workshop**.
-2. Choose **Download**. [Sign in for downloads](#download-a-local-copy-without-the-steam-desktop-app) with a Steam account that owns Wallpaper Engine. Shared assets are optional for self-contained projects.
+2. Choose **Download**. [Sign in with Steam Guard](#download-a-local-copy-without-the-steam-desktop-app) with a Steam account that owns Wallpaper Engine. Shared assets are optional for self-contained projects.
 3. If a wallpaper needs shared assets, open **Settings → Scene Wallpapers**. Choose **Install from Steam…** or select your existing Wallpaper Engine `assets` folder. [What are shared assets?](STEAM_DOWNLOADS.md#shared-scene-assets)
 4. Select the wallpaper in **Library**. Press **⇧⌘P** to preview it in a window or **⌘Return** to apply it to your desktop.
 
@@ -32,8 +32,8 @@ Open **Workshop Collections** to browse public Steam collections. Double-click a
 In **Settings → Steam Workshop**, choose how you want to browse.
 
 - **Guest** searches public listings and pauses saved Steam connections.
-- **Steam** lets you manage subscriptions through Steam Community. If the sign-in window stays open after you sign in, choose **Check Sign-In**.
-- **API Key** adds creator profiles and native subscription controls. Keira stores your Steam Web API key in Keychain. The key does not authorize downloads.
+- **Steam** uses one Steam Guard sign-in for subscriptions, wallpaper downloads and shared Scene assets. Choose **Subscribe** to follow a wallpaper on Steam or **Download** to save an independent copy.
+- **API Key** uses your Web API key for creator profiles and subscriptions. Keira keeps the key in Keychain. To download files in this mode, use your Steam account.
 
 Steam receives your searches. With **Personalize topics from my library** enabled, Keira chooses keywords from your installed Workshop items on your Mac and sends those queries to Steam. In API Key mode, Keira may also send nearby Workshop item IDs to Steam to look up creators.
 
@@ -41,11 +41,11 @@ For translated titles, descriptions and property labels, choose a language in **
 
 ## Download a local copy without the Steam desktop app
 
-Choose **Download** on a Workshop item or open **Settings → Steam Workshop → Local Downloads → Set Up…**. Choose **Continue to Steam** and scan the QR code in Steam Guard with the account that owns Wallpaper Engine. Approve only a sign-in you started for **Keira on Mac**.
+Choose **Download** on a Workshop item or open **Settings → Steam Workshop**, select **Steam** and choose **Sign In…**. Choose **Continue to Steam** and scan the QR code in Steam Guard with the account that owns Wallpaper Engine. Approve only a sign-in you started for **Keira on Mac**.
 
-**Download** saves a copy in your Library without subscribing. Keira connects directly to Steam and keeps your download sign-in in Keychain. You don’t need the Steam desktop app, a Web API key or a separate download tool.
+Keira keeps your sign-in in Keychain. If you already connected Local Downloads with Steam Guard, select **Steam** to use that account for both subscriptions and downloads. If you previously signed in only through the embedded browser or the old download helper, sign in once with Steam Guard.
 
-If you used the old download helper, approve a new sign-in once. After Steam confirms access, Keira removes the old connection’s saved session. Your downloaded wallpapers stay in your Library. **Disconnect** removes the download sign-in from this Mac. **Sign Out** signs out of the separate Steam Community browser.
+**Sign Out** removes the saved Steam sign-in from this Mac and leaves downloaded wallpapers and Steam subscriptions intact. To pause access and keep the sign-in, choose **Guest**.
 
 Use **Settings → Steam Workshop → Wallpaper Updates → Check Now** to [look for updates](STEAM_DOWNLOADS.md#checking-for-updates). Checking leaves your local copy intact.
 

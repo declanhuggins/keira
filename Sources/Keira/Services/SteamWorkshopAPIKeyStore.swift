@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import Security
+import WebKit
 
 enum SteamWorkshopAPIKeyStoreError: Error, Equatable, LocalizedError, Sendable {
     case invalidKey
@@ -66,7 +67,7 @@ struct SteamWorkshopAPIKeyStore: Sendable {
     }
 }
 
-/// API keys and Local Downloads use different services and account IDs.
+/// API keys and Steam Guard sessions use different services and account IDs.
 struct SteamKeychainItem: Sendable {
     let service: String
     let account: String
@@ -230,12 +231,31 @@ enum WorkshopAccess: String, CaseIterable {
 @MainActor
 @Observable
 final class SteamWorkshopCredentials {
-    static let shared = SteamWorkshopCredentials()
+    static let shared: SteamWorkshopCredentials = {
+        let credentials = SteamWorkshopCredentials()
+        // Retire only the old, isolated Steam sign-in store. Never read its
+        // cookies or touch Safari, the Steam app or a wallpaper's web data.
+        if credentials.defaults.object(forKey: "workshop.communityConnected") != nil {
+            Task { @MainActor in
+                let storeID = UUID(uuidString: "850A8098-7966-4DA8-A817-AB89316BF5D5")!
+                await credentials.clearLegacyBrowser(WKWebsiteDataStore(forIdentifier: storeID))
+            }
+        }
+        return credentials
+    }()
+
+    // Clear data through an initialized store, as the old Sign Out action did.
+    // Removing a store by identifier during cold launch can crash WebKit.
+    func clearLegacyBrowser(_ store: WKWebsiteDataStore) async {
+        await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
+        defaults.removeObject(forKey: "workshop.communityConnected")
+    }
 
     private(set) var access: WorkshopAccess
-    private(set) var communityConnected: Bool
-    private(set) var downloadSession: WorkshopDownloadSession?
+    private(set) var subscriptions: SteamSubscriptions?
+    private(set) var steamSession: WorkshopSteamSession?
     private(set) var downloadBusy = false
+    private var expired = false
     private(set) var keyRevision = 0
     private(set) var errorMessage: String?
     private var savedKey: String?
@@ -245,9 +265,8 @@ final class SteamWorkshopCredentials {
     init(keyStore: SteamWorkshopAPIKeyStore = SteamWorkshopAPIKeyStore(), defaults: UserDefaults = .standard) {
         self.keyStore = keyStore
         self.defaults = defaults
-        communityConnected = defaults.bool(forKey: "workshop.communityConnected")
         if let data = defaults.data(forKey: "workshop.localSession") {
-            downloadSession = try? JSONDecoder().decode(WorkshopDownloadSession.self, from: data)
+            steamSession = try? JSONDecoder().decode(WorkshopSteamSession.self, from: data)
         }
         let key: String?
         // On first launch preserve existing API key users. Once Guest or
@@ -256,14 +275,18 @@ final class SteamWorkshopCredentials {
         catch { key = nil; errorMessage = error.localizedDescription }
         savedKey = key
         access = WorkshopAccess.selected(in: defaults, hasKey: key != nil)
+        updateSubscriptions()
     }
 
     var apiKey: String? { access == .apiKey ? savedKey : nil }
     var hasAPIKey: Bool { apiKey != nil }
-    var usesCommunity: Bool { access == .steam && communityConnected }
+    var canManageSubscriptions: Bool { subscriptions != nil }
 
-    var needsDownloadSetup: Bool { downloadSession == nil || downloadSession?.isLegacy == true }
-    var activeDownload: WorkshopDownloadSession? { access == .guest || needsDownloadSetup ? nil : downloadSession }
+    var needsSteamSignIn: Bool {
+        guard let steamSession else { return true }
+        return expired || steamSession.isLegacy || !WorkshopSteamSession.validName(steamSession.name)
+    }
+    var activeSteamSession: WorkshopSteamSession? { access == .guest || needsSteamSignIn ? nil : steamSession }
 
     func beginDownload() -> Bool {
         guard !downloadBusy else { return false }
@@ -273,19 +296,22 @@ final class SteamWorkshopCredentials {
 
     func finishDownload() { downloadBusy = false }
 
-    func remember(_ session: WorkshopDownloadSession, paths: KeiraFileSystemPaths = .current) throws {
+    func remember(_ session: WorkshopSteamSession, paths: KeiraFileSystemPaths = .current) throws {
         let data = try JSONEncoder().encode(session)
-        if let previous = downloadSession, previous.id != session.id { try previous.remove(in: paths) }
+        if let previous = steamSession, previous.id != session.id { try previous.remove(in: paths) }
         defaults.set(data, forKey: "workshop.localSession")
-        downloadSession = session
-        if access == .guest { select(.steam) }
+        steamSession = session
+        expired = false
+        select(access == .guest ? .steam : access)
     }
 
-    func disconnectDownload(paths: KeiraFileSystemPaths = .current) throws {
+    func signOutOfSteam(paths: KeiraFileSystemPaths = .current) throws {
         guard !downloadBusy else { return }
-        try downloadSession?.remove(in: paths)
+        try steamSession?.remove(in: paths)
         defaults.removeObject(forKey: "workshop.localSession")
-        downloadSession = nil
+        steamSession = nil
+        expired = false
+        select(access == .steam ? .guest : access)
     }
 
     func select(_ choice: WorkshopAccess) {
@@ -296,14 +322,30 @@ final class SteamWorkshopCredentials {
             catch { errorMessage = error.localizedDescription }
         }
         access = choice
+        updateSubscriptions()
         keyRevision &+= 1
     }
 
-    func setCommunityConnected(_ connected: Bool) {
-        communityConnected = connected
-        defaults.set(connected, forKey: "workshop.communityConnected")
-        if connected { select(.steam) }
-        else if access == .steam { select(.guest) }
+    func expire(_ session: WorkshopSteamSession) {
+        guard session == activeSteamSession else { return }
+        expired = true
+        if access == .steam {
+            updateSubscriptions()
+            keyRevision &+= 1
+        }
+    }
+
+    private func updateSubscriptions() {
+        subscriptions?.close()
+        if let apiKey {
+            subscriptions = SteamSubscriptions(account: .apiKey(apiKey))
+        } else if access == .steam, let activeSteamSession {
+            subscriptions = SteamSubscriptions(account: .steam(activeSteamSession), onExpired: { [weak self] in
+                self?.expire(activeSteamSession)
+            })
+        } else {
+            subscriptions = nil
+        }
     }
 
     var maskedAPIKey: String? {

@@ -19,7 +19,7 @@ struct SteamSetupView: View {
     var body: some View {
         Form {
             SteamWorkshopDiscoverySettingsView(settings: store.settings)
-            if SteamWorkshopCredentials.shared.activeDownload != nil {
+            if SteamWorkshopCredentials.shared.activeSteamSession != nil {
                 updateChecks
             }
             Section("Shared Scene Assets") {

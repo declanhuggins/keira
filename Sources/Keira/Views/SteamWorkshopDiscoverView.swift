@@ -89,7 +89,7 @@ struct WorkshopDiscoveryLoader: View {
   private var updateSession: UUID? {
     guard automaticChecks, library.settings.enablesWorkshopDiscovery, !library.isRefreshing,
           !library.projects.isEmpty else { return nil }
-    return credentials.activeDownload?.id
+    return credentials.activeSteamSession?.id
   }
 
   var body: some View {
@@ -125,7 +125,7 @@ struct WorkshopDiscoveryLoader: View {
       query: store.querySignature,
       keyRevision: credentials.keyRevision,
       refreshRevision: store.refreshRevision, recommendations: recommendations,
-      libraryRevision: (credentials.hasAPIKey || credentials.usesCommunity) && recommendations && personalizeTopics && store.isDiscoverHome
+      libraryRevision: credentials.canManageSubscriptions && recommendations && personalizeTopics && store.isDiscoverHome
         ? .init(library: library, store: store)
         : nil
     )
@@ -417,7 +417,7 @@ struct SteamWorkshopDiscoverView: View {
           }
         }
         .refreshable {
-          let personalized = (credentials.hasAPIKey || credentials.usesCommunity) && recommendations && personalizeTopics && store.isDiscoverHome
+          let personalized = credentials.canManageSubscriptions && recommendations && personalizeTopics && store.isDiscoverHome
           await store.refresh(apiKey: credentials.apiKey, communityPages: true, recommendations: recommendations, force: true,
                               projects: personalized ? library.projects : [],
                               revision: personalized ? .init(library: library, store: store) : nil)
@@ -1299,7 +1299,7 @@ struct RemovedWorkshopInspector: View {
           WorkshopSubscriptionButton(library: library, publishedFileID: publishedFileID)
           WorkshopSubscriptionError(publishedFileID: publishedFileID)
         }
-        if SteamWorkshopCredentials.shared.hasAPIKey, let links = WorkshopLinks(publishedFileID) {
+        if let links = WorkshopLinks(publishedFileID) {
           Link("Open Workshop Page", destination: links.page)
         }
       }

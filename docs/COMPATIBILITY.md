@@ -144,12 +144,11 @@ selections remain with the wallpaper.
 
 Guest and Steam modes use Steam Community's public listing format. Changes
 to that format may temporarily limit Discover to featured items and direct
-links. Steam mode displays Steam's subscription control in the inspector.
-When the page requires extra confirmation or its layout is unrecognized,
-Keira offers the full Steam page inside the app. The API Key option adds
-native subscription controls, creator profiles and curated rankings. Browsing and previews
-require no Wallpaper Engine license. Neither a browser login nor a Web API
-key authorizes Local Downloads.
+links. Browsing and previews require no Wallpaper Engine license. Steam mode
+uses a single Steam Guard sign-in for native subscription controls and
+downloads. Use an account that owns Wallpaper Engine. The optional API
+Key mode adds creator profiles and curated rankings. It uses your Web API
+key for subscriptions and your Steam account for file downloads.
 
 ## Local Workshop downloads
 

@@ -30,15 +30,19 @@ final class WallpaperActionDialogs {
     checkingSubscriptions = true
     Task {
       defer { checkingSubscriptions = false }
-      let ledger = await Task.detached(priority: .userInitiated) {
-        SteamWorkshopSubscriptionLookup().subscribedItemIDs()
-      }.value
+      guard let client = SteamWorkshopCredentials.shared.subscriptions else { return }
+      let ledger: Set<String>
+      do {
+        ledger = try await client.subscribedIDs(candidates)
+      } catch {
+        guard session === SteamWorkshopSubscriptionMenuState.shared else { return }
+        store.presentNotice(UserNotice(message: error.localizedDescription, style: .warning))
+        return
+      }
       guard session === SteamWorkshopSubscriptionMenuState.shared else { return }
-      let ids = session.unsubscribeTargets(candidates, subscribed: ledger ?? [])
+      let ids = session.unsubscribeTargets(candidates, subscribed: ledger)
       guard !ids.isEmpty else {
-        let message = ledger == nil
-          ? "Couldn’t read Steam subscriptions. Open Steam and try again."
-          : "No selected wallpapers are currently subscribed."
+        let message = "No selected wallpapers are currently subscribed."
         store.presentNotice(UserNotice(message: message, style: .warning))
         return
       }
@@ -48,16 +52,15 @@ final class WallpaperActionDialogs {
 
   func unsubscribe(_ request: UnsubscribeRequest, store: WallpaperStore) {
     guard request.session === SteamWorkshopSubscriptionMenuState.shared,
-          let key = SteamWorkshopCredentials.shared.apiKey else {
+          let client = SteamWorkshopCredentials.shared.subscriptions else {
       store.presentNotice(UserNotice(message: "Steam account changed. Select the wallpapers again.", style: .warning))
       return
     }
     Task {
-      let client = SteamWorkshopAPIClient()
       await request.session.unsubscribe(request.ids, library: store, isCurrentSession: {
         request.session === SteamWorkshopSubscriptionMenuState.shared
       }) { id in
-        try await client.setSubscription(to: false, forPublishedFileID: id, apiKey: key)
+        try await client.set(false, id: id)
       }
     }
   }
@@ -81,7 +84,7 @@ struct WallpaperActionPresenter: ViewModifier {
       } message: { request in
         let skipped = request.selectionCount - request.ids.count
         let extra = skipped > 0 ? " Only \(request.ids.count) of the \(request.selectionCount) selected wallpapers will be affected." : ""
-        Text("This changes the Steam account linked to your API key. Steam may remove the downloaded files.\(extra)")
+        Text("Steam may remove the downloaded files it manages. Keira keeps independent local copies.\(extra)")
       }
   }
 }
@@ -138,13 +141,13 @@ struct WallpaperSelectionActions: View {
       Divider()
       WallpaperSelectionFileActions(store: store, projects: projects)
     }
-    if !candidates.isEmpty && SteamWorkshopCredentials.shared.hasAPIKey {
+    if !candidates.isEmpty && SteamWorkshopCredentials.shared.canManageSubscriptions {
       Divider()
       Button(dialogs.checkingSubscriptions ? "Checking Subscriptions…" : "Unsubscribe from Workshop…",
              systemImage: "minus.circle", role: .destructive) {
         dialogs.prepareUnsubscribe(store: store, candidates: candidates, selectionCount: projectIDs.count, session: session)
       }
-      .disabled(dialogs.checkingSubscriptions || !SteamWorkshopCredentials.shared.hasAPIKey)
+      .disabled(dialogs.checkingSubscriptions || !SteamWorkshopCredentials.shared.canManageSubscriptions)
     }
   }
 }
